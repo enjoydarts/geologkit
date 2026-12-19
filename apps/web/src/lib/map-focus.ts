@@ -3,8 +3,8 @@ import type { LocationRecord } from '$lib/track';
 export function isValidLocation(point: LocationRecord | undefined): point is LocationRecord {
   return Boolean(
     point?.data.status === 'ok' &&
-      Number.isFinite(point.data.lat) &&
-      Number.isFinite(point.data.lon),
+    Number.isFinite(point.data.lat) &&
+    Number.isFinite(point.data.lon),
   );
 }
 

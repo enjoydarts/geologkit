@@ -19,8 +19,20 @@ test('uses the summary fix when the fetched history page contains only no-fix re
 });
 
 test('waits for the first valid fix, but never overrides a user map interaction', () => {
-  assert.equal(shouldApplyInitialFocus({ hasFix: false, handled: false, userInteracted: false }), false);
-  assert.equal(shouldApplyInitialFocus({ hasFix: true, handled: false, userInteracted: false }), true);
-  assert.equal(shouldApplyInitialFocus({ hasFix: true, handled: false, userInteracted: true }), false);
-  assert.equal(shouldApplyInitialFocus({ hasFix: true, handled: true, userInteracted: false }), false);
+  assert.equal(
+    shouldApplyInitialFocus({ hasFix: false, handled: false, userInteracted: false }),
+    false,
+  );
+  assert.equal(
+    shouldApplyInitialFocus({ hasFix: true, handled: false, userInteracted: false }),
+    true,
+  );
+  assert.equal(
+    shouldApplyInitialFocus({ hasFix: true, handled: false, userInteracted: true }),
+    false,
+  );
+  assert.equal(
+    shouldApplyInitialFocus({ hasFix: true, handled: true, userInteracted: false }),
+    false,
+  );
 });

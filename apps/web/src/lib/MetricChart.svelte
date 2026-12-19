@@ -12,6 +12,8 @@
     humidity_pct: '--glk-humidity',
     pressure_hpa: '--glk-pressure',
     battery_pct: '--glk-battery',
+    battery_v: '--glk-battery',
+    battery_current_ma: '--glk-track',
     rsrp_dbm: '--glk-track',
   };
   const titles: Record<string, string> = {
@@ -19,6 +21,8 @@
     humidity_pct: '相対湿度',
     pressure_hpa: '気圧',
     battery_pct: '電池残量',
+    battery_v: 'バッテリー電圧',
+    battery_current_ma: 'バッテリー電流',
     rsrp_dbm: '受信電力',
   };
   const title = $derived(titles[metric] ?? metric);

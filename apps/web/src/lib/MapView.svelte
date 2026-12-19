@@ -116,8 +116,7 @@
       const lat1 = (lat * Math.PI) / 180;
       const lon1 = (lon * Math.PI) / 180;
       const lat2 = Math.asin(
-        Math.sin(lat1) * Math.cos(angular) +
-          Math.cos(lat1) * Math.sin(angular) * Math.cos(bearing),
+        Math.sin(lat1) * Math.cos(angular) + Math.cos(lat1) * Math.sin(angular) * Math.cos(bearing),
       );
       const lon2 =
         lon1 +
@@ -127,7 +126,11 @@
         );
       return [(lon2 * 180) / Math.PI, (lat2 * 180) / Math.PI] as [number, number];
     });
-    return { type: 'Feature' as const, geometry: { type: 'Polygon' as const, coordinates: [circle] }, properties: {} };
+    return {
+      type: 'Feature' as const,
+      geometry: { type: 'Polygon' as const, coordinates: [circle] },
+      properties: {},
+    };
   }
 
   function updateFixOverlay(map: import('maplibre-gl').Map, point: LocationRecord | undefined) {
@@ -168,8 +171,10 @@
       });
     }
     const color = themeColor(style?.color ?? '--glk-track');
-    if (map.getLayer('fix-accuracy-fill')) map.setPaintProperty('fix-accuracy-fill', 'fill-color', color);
-    if (map.getLayer('fix-accuracy-outline')) map.setPaintProperty('fix-accuracy-outline', 'line-color', color);
+    if (map.getLayer('fix-accuracy-fill'))
+      map.setPaintProperty('fix-accuracy-fill', 'fill-color', color);
+    if (map.getLayer('fix-accuracy-outline'))
+      map.setPaintProperty('fix-accuracy-outline', 'line-color', color);
   }
 
   onMount(() => {
@@ -264,7 +269,12 @@
     updateFixOverlay(map, fix);
     if (shouldApplyInitialFocus({ hasFix: !!fix, handled: initialFixHandled, userInteracted })) {
       initialFixHandled = true;
-      if (!large || points.filter(isValidLocation).length + (focusPoint && isValidLocation(focusPoint) ? 1 : 0) <= 1) {
+      if (
+        !large ||
+        points.filter(isValidLocation).length +
+          (focusPoint && isValidLocation(focusPoint) ? 1 : 0) <=
+          1
+      ) {
         map.jumpTo({ center: [fix!.data.lon!, fix!.data.lat!], zoom: 14 });
       }
     }

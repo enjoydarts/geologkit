@@ -65,6 +65,48 @@ const environmentData = z.strictObject({
   quality_flags: z.array(z.string().max(48)).max(32).optional(),
 });
 const counter = z.number().int().nonnegative();
+const powerMode = z.enum([
+  'normal_moving',
+  'stationary',
+  'high_accuracy',
+  'eco_moving',
+  'low_power',
+  'usb_power',
+  'critical_reserve',
+  'unknown',
+]);
+const powerQualityFlags = z.array(z.string().min(1).max(64)).max(32);
+const timerState = <const T extends string>(keys: readonly T[]) =>
+  z.strictObject({
+    requested: z.boolean().optional(),
+    granted: z.boolean().nullable().optional(),
+    ...Object.fromEntries(keys.map((key) => [key, optionalNullable(nonNegative)])),
+  });
+const powerData = z.strictObject({
+  battery_current_ma: optionalNullable(z.number().finite()),
+  battery_temp_c: optionalNullable(boundedNumber(-50, 100)),
+  soc_pct: optionalNullable(boundedNumber(0, 100)),
+  soc_quality: z
+    .enum(['measured', 'estimated', 'initializing', 'unavailable', 'stale', 'error'])
+    .optional(),
+  model_id: z.string().max(64).nullable().optional(),
+  power_source: z.enum(['battery', 'usb', 'unknown']).optional(),
+  charging_state: z.enum(['charging', 'not_charging', 'charged', 'unknown']).optional(),
+  elapsed_battery_only_s: counter.max(Number.MAX_SAFE_INTEGER).nullable().optional(),
+  battery_full_capacity_mah: optionalNullable(boundedNumber(0.001, 100000)),
+  charge_delta_estimated_mah: optionalNullable(z.number().finite()),
+  current_sample_count: counter.max(100000).optional(),
+  current_coverage_ratio: optionalNullable(boundedNumber(0, 1)),
+  requested_mode: powerMode.optional(),
+  effective_mode: powerMode.optional(),
+  mode_reason: z.string().max(64).optional(),
+  policy_version: z.number().int().positive().max(65535).optional(),
+  psm: timerState(['tau_s', 'active_time_s'] as const).optional(),
+  edrx: timerState(['cycle_s', 'ptw_s'] as const).optional(),
+  gnss_active_ms: counter.max(Number.MAX_SAFE_INTEGER).nullable().optional(),
+  gnss_blocked_ms: counter.max(Number.MAX_SAFE_INTEGER).nullable().optional(),
+  quality_flags: powerQualityFlags.optional(),
+});
 const qualityFlags = z
   .array(
     z.enum([
@@ -140,6 +182,7 @@ const healthData = z.strictObject({
   test_run_id: z.string().max(128).nullable().optional(),
   attach_ms: counter.nullable().optional(),
   session_failures_total: counter.optional(),
+  power: powerData.optional(),
 });
 const eventData = {
   button_marker: z.strictObject({
@@ -275,6 +318,36 @@ const eventData = {
           message: 'recovery fix must match closed gap state',
         });
     }),
+  power_event: z
+    .strictObject({
+      event_type: z.enum([
+        'source_changed',
+        'charging_changed',
+        'low_battery',
+        'critical_battery',
+        'power_mode_changed',
+        'capture_power_limited',
+        'psm_grant_changed',
+        'battery_gauge_error',
+      ]),
+      start_monotonic_ms: monotonic,
+      end_monotonic_ms: monotonic,
+      before: z.string().max(64).nullable().optional(),
+      after: z.string().max(64).nullable().optional(),
+      reason: z.string().max(128).optional(),
+      threshold_pct: optionalNullable(boundedNumber(0, 100)),
+      quality: z.enum(['low', 'medium', 'unavailable']).optional(),
+      quality_flags: powerQualityFlags.optional(),
+      policy_version: z.number().int().positive().max(65535).optional(),
+    })
+    .superRefine((v, ctx) => {
+      if (v.end_monotonic_ms < v.start_monotonic_ms)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['end_monotonic_ms'],
+          message: 'event end precedes start',
+        });
+    }),
 };
 const recordUnion = z.discriminatedUnion('kind', [
   base.extend({ kind: z.literal('location'), data: locationData }),
@@ -287,6 +360,7 @@ const recordUnion = z.discriminatedUnion('kind', [
   base.extend({ kind: z.literal('motion_summary'), data: eventData.motion_summary }),
   base.extend({ kind: z.literal('motion_event'), data: eventData.motion_event }),
   base.extend({ kind: z.literal('location_gap_event'), data: eventData.location_gap_event }),
+  base.extend({ kind: z.literal('power_event'), data: eventData.power_event }),
 ]);
 export const recordSchema = recordUnion.superRefine((record, ctx) => {
   if (

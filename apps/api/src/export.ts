@@ -2,7 +2,7 @@ import { z } from 'zod';
 export const exportSchema = z
   .strictObject({
     format: z.enum(['csv', 'gpx', 'geojson']),
-    kind: z.enum(['location', 'environment', 'health']),
+    kind: z.enum(['location', 'environment', 'health', 'power', 'power_event']),
     from: z.number().int().nonnegative(),
     to: z.number().int().positive(),
   })

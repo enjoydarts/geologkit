@@ -11,7 +11,7 @@ const otherDevice = '00000000-0000-4000-8000-000000000002';
 const oldToken = 'a'.repeat(43);
 const otherToken = 'b'.repeat(43);
 
-async function fixture(motionTelemetry = false) {
+async function fixture(motionTelemetry = false, powerTelemetry = false) {
   const sqlite = new DatabaseSync(':memory:');
   const migrations = resolve(import.meta.dirname, '../migrations');
   for (const file of readdirSync(migrations).sort()) {
@@ -58,6 +58,7 @@ async function fixture(motionTelemetry = false) {
     LOCAL_OWNER_ID: 'owner',
     LOCAL_OWNER_TOKEN: 'owner-token',
     ...(motionTelemetry ? { MOTION_TELEMETRY_ENABLED: 'true' } : {}),
+    ...(powerTelemetry ? { POWER_TELEMETRY_ENABLED: 'true' } : {}),
   };
   const request = (path: string, token: string, method = 'GET', body?: unknown) =>
     app.request(
@@ -166,7 +167,7 @@ describe('telemetry ingestion against SQLite', () => {
 
     const enabled = await fixture(true);
     try {
-      const now = Date.now();
+      const now = Date.now() - 1;
       const motion = {
         id: 'motion-1',
         kind: 'motion_summary',
@@ -333,6 +334,171 @@ describe('telemetry ingestion against SQLite', () => {
     } finally {
       sqlite.close();
       vi.useRealTimers();
+    }
+  });
+
+  it('keeps legacy health compatible, gates power writes, and exposes bounded owner-only estimates', async () => {
+    const disabled = await fixture();
+    try {
+      const legacy = makeBatch({ count: 1 });
+      expect(
+        (await disabled.request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', legacy))
+          .status,
+      ).toBe(200);
+      const powerBatch = {
+        schema_version: 1,
+        batch_id: 'power-disabled',
+        firmware_version: 'test',
+        records: [
+          {
+            id: 'power-disabled-1',
+            kind: 'health',
+            observed_at_ms: Date.now(),
+            boot_id: 'power-boot',
+            monotonic_ms: 1,
+            time_quality: 'network',
+            data: { power: { soc_pct: 80 } },
+          },
+        ],
+      };
+      expect(
+        (await disabled.request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', powerBatch))
+          .status,
+      ).toBe(422);
+      const caps = await (
+        await disabled.request(`/api/devices/${device}/capabilities`, 'owner-token')
+      ).json();
+      expect(caps.power_telemetry_enabled).toBe(false);
+      const unavailable = await (
+        await disabled.request(`/api/devices/${device}/power/estimate`, 'owner-token')
+      ).json();
+      expect(unavailable.estimate).toMatchObject({
+        method: 'unavailable',
+        quality: 'unavailable',
+        remaining_hours: null,
+      });
+      expect(
+        (await disabled.request(`/api/devices/${otherDevice}/power`, 'owner-token')).status,
+      ).toBe(404);
+    } finally {
+      disabled.sqlite.close();
+    }
+
+    const enabled = await fixture(false, true);
+    try {
+      const now = Date.now() - 1000;
+      const records = Array.from({ length: 12 }, (_, i) => ({
+        id: `power-${i}`,
+        kind: 'health',
+        observed_at_ms: now - (11 - i) * 33 * 60_000 - 1000,
+        boot_id: 'power-boot',
+        monotonic_ms: i * 33 * 60_000,
+        time_quality: 'network',
+        data: {
+          battery_pct: 90 - i * 0.3,
+          charging: false,
+          power: {
+            soc_pct: 90 - i * 0.3,
+            soc_quality: 'estimated',
+            power_source: 'battery',
+            charging_state: 'not_charging',
+            elapsed_battery_only_s: 1980,
+            requested_mode: 'normal_moving',
+            effective_mode: 'normal_moving',
+            quality_flags: [],
+          },
+        },
+      }));
+      const batch = {
+        schema_version: 1,
+        batch_id: 'power-enabled',
+        firmware_version: 'test',
+        records,
+      };
+      expect(
+        (await enabled.request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', batch)).status,
+      ).toBe(200);
+      const event = {
+        id: 'power-event-1',
+        kind: 'power_event',
+        observed_at_ms: now,
+        boot_id: 'power-boot',
+        monotonic_ms: 12 * 33 * 60_000,
+        time_quality: 'network',
+        data: {
+          event_type: 'charging_changed',
+          start_monotonic_ms: 0,
+          end_monotonic_ms: 0,
+          before: 'charging',
+          after: 'not_charging',
+        },
+      };
+      expect(
+        (
+          await enabled.request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', {
+            schema_version: 1,
+            batch_id: 'power-event-batch',
+            firmware_version: 'test',
+            records: [event],
+          })
+        ).status,
+      ).toBe(200);
+      const caps = await (
+        await enabled.request(`/api/devices/${device}/capabilities`, 'owner-token')
+      ).json();
+      expect(caps).toMatchObject({
+        power_telemetry_enabled: true,
+        record_kinds: expect.arrayContaining(['power_event']),
+      });
+      const history = await (
+        await enabled.request(
+          `/api/devices/${device}/power?from=${now - 7 * 3600000}&to=${now + 1}&limit=20`,
+          'owner-token',
+        )
+      ).json();
+      expect(history.records).toHaveLength(12);
+      const rollup = await (
+        await enabled.request(
+          `/api/devices/${device}/power?resolution=hour&from=${now - 7 * 3600000}&to=${now + 1}&limit=20`,
+          'owner-token',
+        )
+      ).json();
+      expect(rollup.resolution).toBe('hour');
+      expect(
+        rollup.records.some((record: { soc_pct?: { count: number } }) => record.soc_pct?.count > 0),
+      ).toBe(true);
+      const estimate = await (
+        await enabled.request(
+          `/api/devices/${device}/power/estimate?from=${now - 7 * 3600000}&to=${now}`,
+          'owner-token',
+        )
+      ).json();
+      expect(estimate.estimate).toMatchObject({
+        method: 'observed_soc_slope',
+        quality: 'low',
+        window: { sample_count: 12 },
+      });
+      expect(estimate.estimate.remaining_hours).toBeGreaterThan(0);
+      const events = await (
+        await enabled.request(
+          `/api/devices/${device}/power/events?from=${now - 60000}&to=${now + 1}`,
+          'owner-token',
+        )
+      ).json();
+      expect(events.records.map((record: { id: string }) => record.id)).toEqual(['power-event-1']);
+      expect(
+        (await enabled.request(`/api/devices/${otherDevice}/power/estimate`, 'owner-token')).status,
+      ).toBe(404);
+      expect(
+        (
+          await enabled.request(
+            `/api/devices/${device}/power/estimate?from=${now - 5 * 3600000}&to=${now}`,
+            'owner-token',
+          )
+        ).status,
+      ).toBe(422);
+    } finally {
+      enabled.sqlite.close();
     }
   });
 });

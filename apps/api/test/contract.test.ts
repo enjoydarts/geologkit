@@ -44,4 +44,39 @@ describe('generated Telemetry v1 JSON Schema', () => {
     for (const validator of [telemetrySchema, jsonSchemaValidator])
       expect(validator.safeParse(batch).success).toBe(true);
   });
+  it('accepts bounded power data and rejects invalid signed/range values and unknown fields', () => {
+    const batch = makeBatch({ count: 1 });
+    const health = batch.records.find((record) => record.kind === 'health');
+    health.data.power = {
+      battery_current_ma: 12.7,
+      battery_temp_c: 23.1,
+      soc_pct: 76.4,
+      soc_quality: 'estimated',
+      model_id: 'battery-model-v1',
+      power_source: 'battery',
+      charging_state: 'not_charging',
+      elapsed_battery_only_s: 300,
+      battery_full_capacity_mah: null,
+      charge_delta_estimated_mah: null,
+      current_sample_count: 12,
+      current_coverage_ratio: null,
+      requested_mode: 'normal_moving',
+      effective_mode: 'normal_moving',
+      mode_reason: 'manual_normal',
+      policy_version: 1,
+      psm: { requested: true, granted: null, tau_s: null, active_time_s: null },
+      edrx: { requested: true, granted: null, cycle_s: null, ptw_s: null },
+      gnss_active_ms: 22000,
+      gnss_blocked_ms: 8000,
+      quality_flags: [],
+    };
+    for (const validator of [telemetrySchema, jsonSchemaValidator])
+      expect(validator.safeParse(batch).success).toBe(true);
+    const badSoc = structuredClone(batch);
+    badSoc.records.find((record) => record.kind === 'health').data.power.soc_pct = 101;
+    expect(telemetrySchema.safeParse(badSoc).success).toBe(false);
+    const unknown = structuredClone(batch);
+    unknown.records.find((record) => record.kind === 'health').data.power.battery_voltage = 3.7;
+    expect(telemetrySchema.safeParse(unknown).success).toBe(false);
+  });
 });

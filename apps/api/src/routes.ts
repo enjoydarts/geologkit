@@ -3,7 +3,12 @@ import { z } from 'zod';
 import { exportSchema, encodeExport } from './export';
 import { digest } from './digest';
 
-type Bindings = { DB: D1Database; EXPORTS?: R2Bucket; MOTION_TELEMETRY_ENABLED?: string };
+type Bindings = {
+  DB: D1Database;
+  EXPORTS?: R2Bucket;
+  MOTION_TELEMETRY_ENABLED?: string;
+  POWER_TELEMETRY_ENABLED?: string;
+};
 type Variables = { ownerId: string; deviceId?: string };
 type Context = import('hono').Context<{ Bindings: Bindings; Variables: Variables }>;
 const ownerRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -146,20 +151,34 @@ const recordKinds = [
   'drop',
   'diagnostic',
 ];
-const capabilities = (enabled: boolean) => ({
+const capabilities = (motionEnabled: boolean, powerEnabled: boolean) => ({
   telemetry_schema_version: 1,
-  motion_telemetry_enabled: enabled,
-  record_kinds: enabled
-    ? [...recordKinds, 'motion_summary', 'motion_event', 'location_gap_event']
-    : recordKinds,
+  motion_telemetry_enabled: motionEnabled,
+  power_telemetry_enabled: powerEnabled,
+  record_kinds: [
+    ...(motionEnabled
+      ? [...recordKinds, 'motion_summary', 'motion_event', 'location_gap_event']
+      : recordKinds),
+    ...(powerEnabled ? ['power_event'] : []),
+  ],
 });
 ownerRoutes.get('/api/devices/:id/capabilities', async (c) => {
   const id = c.req.param('id');
   if (!(await own(c, id))) return err(c, 404, 'device_not_found');
-  return c.json(capabilities(c.env.MOTION_TELEMETRY_ENABLED === 'true'));
+  return c.json(
+    capabilities(
+      c.env.MOTION_TELEMETRY_ENABLED === 'true',
+      c.env.POWER_TELEMETRY_ENABLED === 'true',
+    ),
+  );
 });
 deviceConfigRoutes.get('/v1/devices/:id/capabilities', (c) =>
-  c.json(capabilities(c.env.MOTION_TELEMETRY_ENABLED === 'true')),
+  c.json(
+    capabilities(
+      c.env.MOTION_TELEMETRY_ENABLED === 'true',
+      c.env.POWER_TELEMETRY_ENABLED === 'true',
+    ),
+  ),
 );
 const kinds = {
   locations: 'location',
@@ -250,6 +269,502 @@ for (const [route, kind] of Object.entries(kinds))
           : null,
     });
   });
+
+type PowerPoint = {
+  record_id: string;
+  observed_at_ms: number | null;
+  received_at_ms: number;
+  boot_id: string;
+  payload_json: string;
+};
+type PowerValue = Record<string, unknown>;
+const MAX_POWER_WINDOW_MS = 24 * 60 * 60_000;
+const MIN_POWER_WINDOW_MS = 6 * 60 * 60_000;
+const POWER_STALE_MS = 15 * 60_000;
+const POWER_MAX_POINTS = 1000;
+
+function powerPageRange(c: Context, maxDays = 31) {
+  return range(c, maxDays);
+}
+
+function currentPower(records: PowerPoint[]) {
+  for (let i = records.length - 1; i >= 0; --i) {
+    const record = JSON.parse(records[i]!.payload_json);
+    const power = record?.data?.power;
+    if (power && typeof power === 'object')
+      return {
+        soc_pct: power.soc_pct ?? null,
+        power_source: power.power_source ?? 'unknown',
+        charging_state: power.charging_state ?? 'unknown',
+        requested_mode: power.requested_mode ?? 'unknown',
+        effective_mode: power.effective_mode ?? 'unknown',
+        mode_reason: power.mode_reason ?? null,
+        soc_quality: power.soc_quality ?? 'unavailable',
+        quality_flags: power.quality_flags ?? [],
+        observed_at_ms: record.observed_at_ms ?? null,
+        received_at_ms: records[i]!.received_at_ms,
+      };
+  }
+  return null;
+}
+
+function estimatePower(
+  records: PowerPoint[],
+  from: number,
+  to: number,
+  now: number,
+  reserveSoc: number,
+) {
+  const reasons = new Set<string>();
+  const candidate: {
+    time: number;
+    soc: number;
+    elapsedBatteryS: number | null;
+    boot: string;
+    mode: string;
+  }[] = [];
+  let lastObserved: number | null = null;
+  let lastReceived = 0;
+  let previousBoot: string | null = null;
+  let previousMode: string | null = null;
+  for (const row of records) {
+    let record: any;
+    try {
+      record = JSON.parse(row.payload_json);
+    } catch {
+      candidate.length = 0;
+      reasons.add('invalid_record');
+      continue;
+    }
+    const power = record?.data?.power as PowerValue | undefined;
+    if (power) {
+      lastObserved = row.observed_at_ms;
+      lastReceived = row.received_at_ms;
+    }
+    const time = row.observed_at_ms;
+    const soc = power?.soc_pct;
+    const mode = power?.effective_mode ?? power?.requested_mode;
+    const flags = Array.isArray(power?.quality_flags) ? power.quality_flags : [];
+    if (!power) {
+      candidate.length = 0;
+      reasons.add('power_missing');
+      continue;
+    }
+    if (time === null || !Number.isSafeInteger(time)) {
+      candidate.length = 0;
+      reasons.add('time_unknown');
+      continue;
+    }
+    if (power.power_source !== 'battery') {
+      candidate.length = 0;
+      reasons.add(power.power_source === 'usb' ? 'usb_powered' : 'power_source_unknown');
+      continue;
+    }
+    if (power.charging_state !== 'not_charging') {
+      candidate.length = 0;
+      reasons.add(
+        power.charging_state === 'charging' || power.charging_state === 'charged'
+          ? 'charging'
+          : 'charging_state_unknown',
+      );
+      continue;
+    }
+    if (
+      typeof soc !== 'number' ||
+      !Number.isFinite(soc) ||
+      soc < 0 ||
+      soc > 100 ||
+      (power.soc_quality !== 'measured' && power.soc_quality !== 'estimated') ||
+      flags.some((flag) => flag === 'stale' || flag === 'unavailable')
+    ) {
+      candidate.length = 0;
+      reasons.add('soc_unusable');
+      continue;
+    }
+    if (typeof mode !== 'string' || mode === 'unknown') {
+      candidate.length = 0;
+      reasons.add('mode_unknown');
+      continue;
+    }
+    if (previousBoot !== null && previousBoot !== row.boot_id) {
+      candidate.length = 0;
+      reasons.add('reboot_boundary');
+    }
+    if (previousMode !== null && previousMode !== mode) {
+      candidate.length = 0;
+      reasons.add('mode_changed');
+    }
+    if (candidate.length && time <= candidate[candidate.length - 1]!.time) {
+      candidate.length = 0;
+      reasons.add('time_order');
+    }
+    if (!candidate.length) reasons.clear();
+    const elapsed = power.elapsed_battery_only_s;
+    candidate.push({
+      time,
+      soc,
+      elapsedBatteryS:
+        typeof elapsed === 'number' && Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : null,
+      boot: row.boot_id,
+      mode,
+    });
+    previousBoot = row.boot_id;
+    previousMode = mode;
+  }
+
+  if (
+    lastObserved === null ||
+    now - lastObserved > POWER_STALE_MS ||
+    now - lastReceived > POWER_STALE_MS
+  )
+    reasons.add('stale');
+  if (candidate.length < 2) reasons.add('insufficient_samples');
+  const spanMs = candidate.length >= 2 ? candidate.at(-1)!.time - candidate[0]!.time : 0;
+  if (spanMs < MIN_POWER_WINDOW_MS) reasons.add('insufficient_duration');
+  if (candidate.length && candidate[0]!.soc - candidate.at(-1)!.soc < 3)
+    reasons.add('insufficient_soc_drop');
+  let coveredMs = 0;
+  let hasCoverage = candidate.length >= 2;
+  for (let i = 1; i < candidate.length; ++i) {
+    const intervalMs = candidate[i]!.time - candidate[i - 1]!.time;
+    const elapsedS = candidate[i]!.elapsedBatteryS;
+    if (elapsedS === null) {
+      hasCoverage = false;
+      continue;
+    }
+    coveredMs += Math.min(intervalMs, elapsedS * 1000);
+  }
+  const coverage = hasCoverage && spanMs > 0 ? Math.min(1, coveredMs / spanMs) : null;
+  if (coverage === null) reasons.add('coverage_unknown');
+  else if (coverage < 0.7) reasons.add('insufficient_coverage');
+
+  const slopes: number[] = [];
+  if (candidate.length <= 1000) {
+    for (let i = 0; i < candidate.length; ++i)
+      for (let j = i + 1; j < candidate.length; ++j) {
+        const hours = (candidate[j]!.time - candidate[i]!.time) / 3600000;
+        const slope = (candidate[i]!.soc - candidate[j]!.soc) / hours;
+        if (hours > 0 && Number.isFinite(slope) && slope > 0) slopes.push(slope);
+      }
+  }
+  slopes.sort((a, b) => a - b);
+  const percentile = (p: number) =>
+    slopes.length
+      ? slopes[Math.min(slopes.length - 1, Math.floor((slopes.length - 1) * p))]!
+      : null;
+  const medianRate = percentile(0.5);
+  if (!medianRate) reasons.add('discharge_rate_unavailable');
+  const unusable = [...reasons].some((reason) =>
+    [
+      'stale',
+      'usb_powered',
+      'power_source_unknown',
+      'charging',
+      'charging_state_unknown',
+      'soc_unusable',
+      'mode_unknown',
+      'reboot_boundary',
+      'mode_changed',
+      'time_unknown',
+      'time_order',
+      'power_missing',
+      'invalid_record',
+      'insufficient_samples',
+      'insufficient_duration',
+      'insufficient_soc_drop',
+      'coverage_unknown',
+      'insufficient_coverage',
+      'discharge_rate_unavailable',
+    ].includes(reason),
+  );
+  const current = currentPower(records);
+  let estimate: Record<string, unknown>;
+  if (unusable || !current || medianRate === null) {
+    estimate = {
+      remaining_hours: null,
+      range_low_hours: null,
+      range_high_hours: null,
+      discharge_pct_per_hour: medianRate,
+      reserve_soc_pct: reserveSoc,
+      method: 'unavailable',
+      quality: 'unavailable',
+      reason_codes: [...reasons],
+      window: {
+        from_ms: candidate[0]?.time ?? null,
+        to_ms: candidate.at(-1)?.time ?? null,
+        duration_s: spanMs > 0 ? spanMs / 1000 : null,
+        sample_count: candidate.length,
+        coverage_ratio: coverage,
+        boot_id: candidate.at(-1)?.boot ?? null,
+        mode: candidate.at(-1)?.mode ?? null,
+      },
+    };
+  } else {
+    const lowRate = percentile(0.75) ?? medianRate;
+    const slowRate = percentile(0.25) ?? medianRate;
+    const soc = Number(current.soc_pct);
+    const remaining = Math.max(0, soc - reserveSoc) / medianRate;
+    const low = Math.max(0, soc - reserveSoc) / lowRate;
+    const high = Math.max(0, soc - reserveSoc) / slowRate;
+    const quality =
+      candidate.length >= 24 && spanMs >= 12 * 3600000 && (coverage ?? 0) >= 0.9 ? 'medium' : 'low';
+    estimate = {
+      remaining_hours: Math.min(720, remaining),
+      range_low_hours: Math.min(720, low),
+      range_high_hours: Math.min(720, Math.max(low, high)),
+      discharge_pct_per_hour: medianRate,
+      reserve_soc_pct: reserveSoc,
+      method: 'observed_soc_slope',
+      quality,
+      reason_codes: [],
+      window: {
+        from_ms: candidate[0]!.time,
+        to_ms: candidate.at(-1)!.time,
+        duration_s: spanMs / 1000,
+        sample_count: candidate.length,
+        coverage_ratio: coverage,
+        boot_id: candidate.at(-1)!.boot,
+        mode: candidate.at(-1)!.mode,
+      },
+    };
+  }
+  return {
+    as_of_ms: now,
+    current: current
+      ? {
+          ...current,
+          fresh:
+            lastObserved !== null &&
+            now - lastObserved <= POWER_STALE_MS &&
+            now - lastReceived <= POWER_STALE_MS,
+        }
+      : null,
+    estimate,
+  };
+}
+
+ownerRoutes.get('/api/devices/:id/power', async (c) => {
+  const id = c.req.param('id');
+  if (!(await own(c, id))) return err(c, 404, 'device_not_found');
+  const resolution = c.req.query('resolution') ?? 'raw';
+  if (!['raw', 'hour', 'day'].includes(resolution)) return err(c, 422, 'invalid_resolution');
+  const interval = powerPageRange(c, resolution === 'day' ? 366 : 31);
+  if (!interval) return err(c, 422, 'invalid_range');
+  const { from, to, limit } = interval;
+  let start = from,
+    recordId = '',
+    afterBucket =
+      Math.floor(from / (resolution === 'day' ? day : 3600000)) *
+      (resolution === 'day' ? day : 3600000);
+  const cursor = c.req.query('cursor');
+  if (cursor) {
+    try {
+      const decoded = JSON.parse(decodeURIComponent(atob(cursor)));
+      if (
+        decoded.id !== id ||
+        decoded.owner !== c.get('ownerId') ||
+        decoded.kind !== 'power' ||
+        decoded.resolution !== resolution ||
+        decoded.from !== from ||
+        decoded.to !== to ||
+        !Number.isSafeInteger(decoded.time) ||
+        (resolution === 'raw' &&
+          (typeof decoded.recordId !== 'string' || decoded.time < from || decoded.time >= to)) ||
+        (resolution !== 'raw' && (decoded.time < afterBucket || decoded.time >= to))
+      )
+        return err(c, 422, 'invalid_cursor');
+      if (resolution === 'raw') {
+        start = decoded.time;
+        recordId = decoded.recordId;
+      } else afterBucket = decoded.time;
+    } catch {
+      return err(c, 422, 'invalid_cursor');
+    }
+  }
+  if (resolution === 'raw') {
+    const rows = await c.env.DB.prepare(
+      "SELECT record_id,observed_at_ms,payload_json FROM telemetry_records WHERE device_id=? AND kind='health' AND observed_at_ms>=? AND observed_at_ms<? AND json_type(payload_json,'$.data.power')='object' AND (observed_at_ms,record_id)>(?,?) ORDER BY observed_at_ms,record_id LIMIT ?",
+    )
+      .bind(id, from, to, start, recordId, limit + 1)
+      .all<{ record_id: string; observed_at_ms: number; payload_json: string }>();
+    const page = rows.results.slice(0, limit),
+      last = page.at(-1);
+    return c.json({
+      resolution,
+      records: page.map((row) => JSON.parse(row.payload_json)),
+      next_cursor:
+        rows.results.length > limit && last
+          ? btoa(
+              encodeURIComponent(
+                JSON.stringify({
+                  id,
+                  owner: c.get('ownerId'),
+                  kind: 'power',
+                  resolution,
+                  from,
+                  to,
+                  time: last.observed_at_ms,
+                  recordId: last.record_id,
+                }),
+              ),
+            )
+          : null,
+    });
+  }
+  const bucket = resolution === 'hour' ? 3600000 : day;
+  const startBucket = Math.floor(from / bucket) * bucket;
+  const endBucket = Math.ceil(to / bucket) * bucket;
+  const rows = await c.env.DB.prepare(
+    `WITH grouped AS (
+       SELECT ((bucket_ms / ?)*?) AS bucket_ms,metric,SUM(count) AS count,MIN(min) AS min,MAX(max) AS max,SUM(sum)/SUM(count) AS average
+       FROM hourly_rollup WHERE device_id=? AND kind IN ('health','power')
+         AND metric IN ('battery_pct','battery_mv','soc_pct','battery_current_ma','battery_temp_c','current_coverage_ratio')
+         AND bucket_ms>=? AND bucket_ms<? AND ((bucket_ms / ?)*?)>?
+       GROUP BY ((bucket_ms / ?)*?),metric
+     ), buckets AS (SELECT DISTINCT bucket_ms FROM grouped ORDER BY bucket_ms LIMIT ?)
+     SELECT grouped.bucket_ms,grouped.metric,grouped.count,grouped.min,grouped.max,grouped.average
+     FROM grouped JOIN buckets USING(bucket_ms) ORDER BY grouped.bucket_ms,grouped.metric`,
+  )
+    .bind(
+      bucket,
+      bucket,
+      id,
+      startBucket,
+      endBucket,
+      bucket,
+      bucket,
+      afterBucket,
+      bucket,
+      bucket,
+      limit + 1,
+    )
+    .all<{
+      bucket_ms: number;
+      metric: string;
+      count: number;
+      min: number;
+      max: number;
+      average: number;
+    }>();
+  const recordsByBucket = new Map<number, Record<string, unknown>>();
+  for (const row of rows.results) {
+    const record = recordsByBucket.get(row.bucket_ms) ?? { bucket_ms: row.bucket_ms };
+    record[row.metric] = { count: row.count, min: row.min, max: row.max, average: row.average };
+    recordsByBucket.set(row.bucket_ms, record);
+  }
+  const allBuckets = [...recordsByBucket.keys()].sort((a, b) => a - b);
+  const more = allBuckets.length > limit;
+  const pageBuckets = allBuckets.slice(0, limit);
+  const lastBucket = pageBuckets.at(-1);
+  return c.json({
+    resolution,
+    records: pageBuckets.map((time) => recordsByBucket.get(time)),
+    next_cursor:
+      more && lastBucket !== undefined
+        ? btoa(
+            encodeURIComponent(
+              JSON.stringify({
+                id,
+                owner: c.get('ownerId'),
+                kind: 'power',
+                resolution,
+                from,
+                to,
+                time: lastBucket,
+              }),
+            ),
+          )
+        : null,
+  });
+});
+
+ownerRoutes.get('/api/devices/:id/power/events', async (c) => {
+  const id = c.req.param('id');
+  if (!(await own(c, id))) return err(c, 404, 'device_not_found');
+  const interval = powerPageRange(c);
+  if (!interval) return err(c, 422, 'invalid_range');
+  const { from, to, limit } = interval;
+  let start = from,
+    recordId = '';
+  const cursor = c.req.query('cursor');
+  if (cursor) {
+    try {
+      const decoded = JSON.parse(decodeURIComponent(atob(cursor)));
+      if (
+        decoded.id !== id ||
+        decoded.owner !== c.get('ownerId') ||
+        decoded.kind !== 'power_event' ||
+        decoded.from !== from ||
+        decoded.to !== to ||
+        !Number.isSafeInteger(decoded.time) ||
+        typeof decoded.recordId !== 'string' ||
+        decoded.time < from ||
+        decoded.time >= to
+      )
+        return err(c, 422, 'invalid_cursor');
+      start = decoded.time;
+      recordId = decoded.recordId;
+    } catch {
+      return err(c, 422, 'invalid_cursor');
+    }
+  }
+  const rows = await c.env.DB.prepare(
+    "SELECT record_id,observed_at_ms,payload_json FROM telemetry_records WHERE device_id=? AND kind='power_event' AND observed_at_ms>=? AND observed_at_ms<? AND (observed_at_ms,record_id)>(?,?) ORDER BY observed_at_ms,record_id LIMIT ?",
+  )
+    .bind(id, from, to, start, recordId, limit + 1)
+    .all<{ record_id: string; observed_at_ms: number; payload_json: string }>();
+  const page = rows.results.slice(0, limit),
+    last = page.at(-1);
+  return c.json({
+    records: page.map((row) => JSON.parse(row.payload_json)),
+    next_cursor:
+      rows.results.length > limit && last
+        ? btoa(
+            encodeURIComponent(
+              JSON.stringify({
+                id,
+                owner: c.get('ownerId'),
+                kind: 'power_event',
+                from,
+                to,
+                time: last.observed_at_ms,
+                recordId: last.record_id,
+              }),
+            ),
+          )
+        : null,
+  });
+});
+
+ownerRoutes.get('/api/devices/:id/power/estimate', async (c) => {
+  const id = c.req.param('id');
+  if (!(await own(c, id))) return err(c, 404, 'device_not_found');
+  const to = Number(c.req.query('to') ?? Date.now());
+  const from = Number(c.req.query('from') ?? to - MAX_POWER_WINDOW_MS);
+  const reserveSoc = Number(c.req.query('reserve_soc_pct') ?? 5);
+  const now = Date.now();
+  if (
+    !Number.isSafeInteger(from) ||
+    !Number.isSafeInteger(to) ||
+    to > now ||
+    from < 0 ||
+    to <= from ||
+    to - from < MIN_POWER_WINDOW_MS ||
+    to - from > MAX_POWER_WINDOW_MS ||
+    !Number.isFinite(reserveSoc) ||
+    reserveSoc < 0 ||
+    reserveSoc > 20
+  )
+    return err(c, 422, 'invalid_estimate_range');
+  const rows = await c.env.DB.prepare(
+    "SELECT record_id,observed_at_ms,received_at_ms,boot_id,payload_json FROM telemetry_records WHERE device_id=? AND kind='health' AND observed_at_ms>=? AND observed_at_ms<? ORDER BY observed_at_ms,record_id LIMIT ?",
+  )
+    .bind(id, from, to, POWER_MAX_POINTS + 1)
+    .all<PowerPoint>();
+  if (rows.results.length > POWER_MAX_POINTS) return err(c, 422, 'estimate_sample_limit');
+  return c.json(estimatePower(rows.results, from, to, now, reserveSoc));
+});
+
 ownerRoutes.get('/api/devices/:id/rollups', async (c) => {
   const id = c.req.param('id');
   if (!(await own(c, id))) return err(c, 404, 'device_not_found');
@@ -497,16 +1012,24 @@ ownerRoutes.post('/api/devices/:id/exports', async (c) => {
   if (!parsed.success) return err(c, 422, 'invalid_export');
   if (!c.env.EXPORTS) return err(c, 503, 'export_storage_unavailable');
   const spec = parsed.data;
+  const storedKind = spec.kind === 'power' ? 'health' : spec.kind;
+  const powerFilter =
+    spec.kind === 'power' ? " AND json_type(payload_json,'$.data.power')='object'" : '';
   const rows = await c.env.DB.prepare(
-    'SELECT payload_json FROM telemetry_records WHERE device_id=? AND kind=? AND observed_at_ms>=? AND observed_at_ms<? ORDER BY observed_at_ms,record_id LIMIT 10001',
+    `SELECT payload_json FROM telemetry_records WHERE device_id=? AND kind=? AND observed_at_ms>=? AND observed_at_ms<?${powerFilter} ORDER BY observed_at_ms,record_id LIMIT 10001`,
   )
-    .bind(id, spec.kind, spec.from, spec.to)
+    .bind(id, storedKind, spec.from, spec.to)
     .all<{ payload_json: string }>();
   if (rows.results.length > 10000) return err(c, 422, 'export_row_limit');
   const job = crypto.randomUUID(),
     key = `exports/${job}`,
     file = encodeExport(
-      rows.results.map((r) => JSON.parse(r.payload_json)),
+      rows.results.map((r) => {
+        const record = JSON.parse(r.payload_json);
+        return spec.kind === 'power'
+          ? { ...record, kind: 'power', data: record.data.power }
+          : record;
+      }),
       spec.format,
     ),
     now = Date.now();

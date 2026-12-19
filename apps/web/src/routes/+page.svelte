@@ -72,9 +72,9 @@
       <a href="/tracks">履歴を見る ↗</a>
     </div>
     {#key data.device?.id}<MapView
-      points={locations}
-      focusPoint={lastGoodRecord as import('$lib/track').LocationRecord | null}
-    />{/key}
+        points={locations}
+        focusPoint={lastGoodRecord as import('$lib/track').LocationRecord | null}
+      />{/key}
     <div class="fix-summary">
       <div>
         <span class="metric-label">最終測位</span>
@@ -130,18 +130,34 @@
         </div>
         <div class="observation-value battery">
           <span>バッテリー</span><strong>
-            {health?.battery_pct == null ? '—' : health.battery_pct}<small>%</small>
+            {(health?.power?.soc_pct ?? health?.battery_pct) == null
+              ? '—'
+              : (health?.power?.soc_pct ?? health.battery_pct)}<small>%</small>
           </strong>
           <small class="value-note">
-            {health?.charging === true
+            {health?.power?.charging_state === 'charging' || health?.charging === true
               ? '充電中'
-              : health?.charging === false
-                ? '充電停止中'
-                : '充電状態不明'}
+              : health?.power?.charging_state === 'charged'
+                ? '充電完了'
+                : health?.power?.charging_state === 'not_charging' || health?.charging === false
+                  ? '充電停止中'
+                  : '充電状態不明'}
           </small>
+          {#if health?.power?.power_source === 'usb'}
+            <small class="value-note">USB給電</small>
+          {/if}
           {#if health?.battery_mv != null}
             <small class="value-note">{(health.battery_mv / 1000).toFixed(2)} V</small>
           {/if}
+          {#if health?.power?.battery_current_ma != null}
+            <small class="value-note">{health.power.battery_current_ma.toFixed(2)} mA</small>
+          {/if}
+          <a
+            class="power-card-link"
+            href={data.device ? `/power?device=${encodeURIComponent(data.device.id)}` : '/power'}
+          >
+            電源の詳細 ↗
+          </a>
         </div>
       </div>
       <p class="measurement-note">端末近傍の測定値です。気象観測値ではありません。</p>
@@ -297,6 +313,12 @@
     margin-top: 4px;
     color: var(--glk-muted, #89948d);
     font-size: 11px;
+  }
+  .power-card-link {
+    display: inline-block;
+    margin-top: 8px;
+    font-size: 12px;
+    font-weight: 600;
   }
   .measurement-note {
     margin-top: 12px;

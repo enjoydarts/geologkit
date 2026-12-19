@@ -14,6 +14,7 @@
     { href: '/', label: '概要', short: '概' },
     { href: '/tracks', label: '移動履歴', short: '履' },
     { href: '/environment', label: '環境', short: '環' },
+    { href: '/power', label: '電源', short: '電' },
     { href: '/motion', label: 'モーション', short: '動' },
     { href: '/network', label: '通信', short: '通' },
     { href: '/exports', label: 'エクスポート', short: '出' },
