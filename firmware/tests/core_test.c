@@ -61,6 +61,17 @@ static void test_telemetry(bool fixture_only) {
  assert(strstr(json, "\"power_source\":\"usb\"") && strstr(json, "model_accuracy_unverified"));
  health.power.battery_current_ma = 10001.0;
  assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) != 0);
+ health.power.enabled = false;
+ health.network = (gl_network_data){ .profile_id = "onomondo_production", .rat = "lte-m",
+  .serving_plmn = "44010", .rsrp_dbm = -96, .rsrq_db = -10.5, .snr_db = 5,
+  .has_rsrp = true, .has_rsrq = true, .has_snr = true, .has_roaming = true,
+  .roaming = true, .has_attach_ms = true, .attach_ms = 123, .has_session_failures = true };
+ assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) == 0);
+ assert(strstr(json, "\"cellular_profile_id\":\"onomondo_production\"") && strstr(json, "\"serving_plmn\":\"44010\""));
+ assert(strstr(json, "\"rsrp_dbm\":-96.0") && strstr(json, "\"rsrq_db\":-10.5") && strstr(json, "\"snr_db\":5.0"));
+ assert(strstr(json, "\"attach_ms\":123") && strstr(json, "\"roaming\":true") && strstr(json, "\"session_failures_total\":0"));
+ health.network.serving_plmn[0] = 'x';
+ assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) != 0);
 }
 static void test_motion_telemetry(void) {
  gl_batch_encoder encoder = { .boot_nonce = UINT64_C(0xdecade1234567890), .sequence = UINT32_C(0x80000000), .firmware_version = "0.1.5" };

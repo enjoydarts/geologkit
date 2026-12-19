@@ -87,6 +87,11 @@ static char active_trial[GL_TQ_ID_MAX + 1];
 static int64_t trial_deadline;
 static uint64_t server_time_ms;
 static int64_t server_time_uptime_ms;
+static gl_network_data last_network;
+static uint32_t network_failures;
+static uint64_t network_tx_bytes, network_rx_bytes;
+static int64_t network_sample_ms;
+K_MUTEX_DEFINE(network_lock);
 K_MUTEX_DEFINE(trial_lock);
 K_MUTEX_DEFINE(clock_lock);
 K_SEM_DEFINE(queue_initialized, 0, 1);
@@ -189,6 +194,21 @@ int gl_autonomous_enqueue(uint64_t boot_nonce, uint32_t first_sequence,
 void gl_autonomous_queue_health(gl_health *health)
 {
     if (!queue_ready) return;
+    k_mutex_lock(&network_lock, K_FOREVER);
+    /* A modem measurement is useful until the next normal uplink interval.
+     * Offline samples retain the profile/counters and omit stale radio data. */
+    if (network_sample_ms && k_uptime_get() - network_sample_ms <= 600000) {
+        health->network = last_network;
+        last_network.has_attach_ms = false;
+    } else {
+        health->network.profile_id = last_network.profile_id;
+    }
+    health->network.has_session_failures = last_network.profile_id != NULL;
+    health->network.session_failures_total = network_failures;
+    health->network.has_byte_totals = last_network.profile_id != NULL;
+    health->network.uplink_tx_bytes_total = network_tx_bytes;
+    health->network.uplink_rx_bytes_total = network_rx_bytes;
+    k_mutex_unlock(&network_lock);
     size_t count, trial_count = 0;
     uint32_t blocked, trial_blocked = 0;
     if (gl_telemetry_queue_count(&queue, &count) == 0 &&
@@ -351,6 +371,34 @@ static int upload_one(const struct gl_provision_snapshot *provision, bool attach
         .identity_auth = provision->identity_auth,
     };
     rc = gl_lte_transport_post(&request, &response);
+    k_mutex_lock(&network_lock, K_FOREVER);
+    /* Count completed telemetry HTTP payloads, excluding protocol overhead. */
+    if (!rc) {
+        network_tx_bytes += upload_len;
+        network_rx_bytes += response.body_len;
+    }
+    if (attach) {
+        last_network = (gl_network_data){0};
+        last_network.profile_id = provision->trial_only ? "onomondo_trial" :
+            provision->profile == GL_PROVISION_PROFILE_ONOMONDO_PRODUCTION ? "onomondo_production" : "soracom_air_jp";
+        last_network.rat = response.serving_rat == GL_LTE_RAT_LTEM ? "lte-m" :
+            response.serving_rat == GL_LTE_RAT_NBIOT ? "nb-iot" : NULL;
+        memcpy(last_network.serving_plmn, response.serving_plmn, sizeof last_network.serving_plmn);
+        last_network.has_rsrp = response.has_rsrp;
+        last_network.rsrp_dbm = response.rsrp_dbm;
+        last_network.has_rsrq = response.has_rsrq;
+        last_network.rsrq_db = response.rsrq_db;
+        last_network.has_snr = response.has_snr;
+        last_network.snr_db = response.snr_db;
+        last_network.has_roaming = response.registration == GL_LTE_REGISTRATION_HOME ||
+            response.registration == GL_LTE_REGISTRATION_ROAMING;
+        last_network.roaming = response.registration == GL_LTE_REGISTRATION_ROAMING;
+        last_network.has_attach_ms = response.attach_duration_ms > 0 && last_network.has_roaming;
+        last_network.attach_ms = response.attach_duration_ms;
+        if ((rc || response.http_status != 200) && network_failures < UINT32_MAX) network_failures++;
+        network_sample_ms = k_uptime_get();
+    }
+    k_mutex_unlock(&network_lock);
     printk("GEOLOGKIT_LTE {\"stage\":%d,\"code\":%d,\"registration\":%d,\"rat\":%d,\"attach_ms\":%u,\"http\":%d}\n",
            response.stage, rc, response.registration, response.serving_rat,
            response.attach_duration_ms, response.http_status);

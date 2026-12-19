@@ -81,6 +81,10 @@ struct gl_lte_response {
 	bool serving_plmn_valid;
 	int serving_mcc;              /* populated only when CONEVAL API is enabled */
 	int serving_mnc;              /* numeric nRF Modem API field, MNC width is not retained */
+	char serving_plmn[7];        /* exact MCC + MNC from the modem */
+	int rsrp_dbm, snr_db;
+	float rsrq_db;
+	bool has_rsrp, has_rsrq, has_snr;
 	size_t body_len;
 	char body[GL_LTE_MAX_RESPONSE_BYTES + 1U];
 };

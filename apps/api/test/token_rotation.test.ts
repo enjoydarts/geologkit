@@ -687,6 +687,62 @@ describe('telemetry ingestion against SQLite', () => {
   });
 });
 
+describe('network history pagination', () => {
+  it('pages newest first with stable same-time ordering and keeps old ascending cursors compatible', async () => {
+    const { sqlite, request } = await fixture();
+    try {
+      const now = Date.now() - 1000;
+      const records = ['a', 'b', 'c', 'd'].map((id, index) => ({
+        id: `health-${id}`,
+        kind: 'health',
+        observed_at_ms: now - (index === 0 ? 100 : 0),
+        time_quality: 'network',
+        boot_id: 'boot',
+        monotonic_ms: index,
+        data: { queue_pending: index },
+      }));
+      const upload = await request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', {
+        schema_version: 1,
+        batch_id: 'network-history',
+        firmware_version: 'test',
+        records,
+      });
+      expect(upload.status).toBe(200);
+      const path = `/api/devices/${device}/health?from=${now - 1000}&to=${now + 1000}&limit=2`;
+      const first = await (await request(`${path}&order=desc`, 'owner-token')).json();
+      expect(first.records.map((record: { id: string }) => record.id)).toEqual([
+        'health-d',
+        'health-c',
+      ]);
+      const cursor = encodeURIComponent(first.next_cursor);
+      const second = await (
+        await request(`${path}&order=desc&cursor=${cursor}`, 'owner-token')
+      ).json();
+      expect(second.records.map((record: { id: string }) => record.id)).toEqual([
+        'health-b',
+        'health-a',
+      ]);
+      expect(second.next_cursor).toBeNull();
+      expect((await request(`${path}&cursor=${cursor}`, 'owner-token')).status).toBe(422);
+      const ascending = await (await request(path, 'owner-token')).json();
+      expect(ascending.records.map((record: { id: string }) => record.id)).toEqual([
+        'health-a',
+        'health-b',
+      ]);
+      const legacyCursor = JSON.parse(decodeURIComponent(atob(ascending.next_cursor)));
+      delete legacyCursor.order;
+      const legacy = encodeURIComponent(btoa(encodeURIComponent(JSON.stringify(legacyCursor))));
+      const finalPage = await (await request(`${path}&cursor=${legacy}`, 'owner-token')).json();
+      expect(finalPage.records.map((record: { id: string }) => record.id)).toEqual([
+        'health-c',
+        'health-d',
+      ]);
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
 describe('network comparison', () => {
   it('ingests and reports the separate Onomondo production profile', async () => {
     const { sqlite, request } = await fixture();

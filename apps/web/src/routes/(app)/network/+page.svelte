@@ -7,6 +7,25 @@
   let selectedRuns = $state('');
   let comparison = $state<any[]>([]);
   let compareStatus = $state('');
+  let pageRows = $derived(data.rows);
+  const field = (row: any, key: string) => row.data?.[key] ?? row[key] ?? null;
+  const display = (value: unknown, suffix = '') =>
+    value === null || value === undefined || value === '' || value === 'unknown'
+      ? '—'
+      : `${value}${suffix}`;
+  function goToCursor(cursor: string, previous = false) {
+    const history = previous
+      ? data.previousCursors.slice(0, -1)
+      : [...data.previousCursors, data.cursor];
+    const params = new URLSearchParams({
+      device: data.deviceId ?? '',
+      from: String(data.from),
+      to: String(data.to),
+    });
+    if (cursor) params.set('cursor', cursor);
+    for (const prior of history) params.append('prev', prior);
+    location.href = `?${params}`;
+  }
   const profileLabel = (value: string | null | undefined) =>
     value === 'soracom_air_jp'
       ? 'SORACOM'
@@ -14,9 +33,9 @@
         ? 'Onomondo trial'
         : value === 'onomondo_production'
           ? 'Onomondo production'
-          : (value ?? 'unknown');
+          : display(value);
   let rows = $derived(
-    data.rows.filter(
+    pageRows.filter(
       (r: any) =>
         profile === 'all' || (r.cellular_profile_id ?? r.data?.cellular_profile_id) === profile,
     ),
@@ -24,6 +43,7 @@
   let runIds = $derived([
     ...new Set(rows.map((r: any) => r.test_run_id ?? r.data?.test_run_id).filter(Boolean)),
   ]);
+  let chartRows = $derived([...rows].reverse());
   async function compare() {
     const ids = selectedRuns
       .split(',')
@@ -62,13 +82,13 @@
 <div class="metrics">
   <article>
     <span class="metric-label">観測時プロファイル</span><strong class="small-value">
-      {profileLabel(s?.health?.cellular_profile_id ?? health?.cellular_profile_id)}
+      {profileLabel(s?.health?.cellular_profile_id ?? health?.cellular_profile_id ?? '情報なし')}
     </strong><small>最終記録時点</small>
   </article>
   <article>
     <span class="metric-label">最終アップロード</span><strong class="small-value">
-      {profileLabel(s?.uplink?.profile_id)}
-    </strong><small>{s?.uplink?.serving_plmn ?? '—'} · {s?.uplink?.rat ?? '—'}</small>
+      {profileLabel(s?.uplink?.profile_id ?? '情報なし')}
+    </strong><small>{display(s?.uplink?.serving_plmn)} · {display(s?.uplink?.rat)}</small>
   </article>
   <article>
     <span class="metric-label">未送信キュー</span><strong>
@@ -85,13 +105,14 @@
   <label>
     端末<select
       value={data.deviceId ?? ''}
-      onchange={(event) => (location.href = `?device=${event.currentTarget.value}`)}
+      onchange={(event) =>
+        (location.href = `?device=${encodeURIComponent(event.currentTarget.value)}`)}
     >
       {#each data.devices as device}<option value={device.id}>{device.name}</option>{/each}
     </select>
   </label>
   <label>
-    プロファイル <select bind:value={profile}>
+    このページのプロファイル <select bind:value={profile}>
       <option value="all">すべて</option><option value="soracom_air_jp">SORACOM</option><option
         value="onomondo_trial"
       >
@@ -102,7 +123,11 @@
   <p class="muted">
     RSRP/RSRQ/SNRは取得できた測定値だけを表示します。通信量は端末推定値であり、事業者の計量と異なる場合があります。
   </p>
-  {#key profile}<MetricChart {rows} metric="rsrp_dbm" unit="dBm" />{/key}
+  {#if chartRows.some((row) => field(row, 'rsrp_dbm') != null)}
+    {#key profile}<MetricChart rows={chartRows} metric="rsrp_dbm" unit="dBm" />{/key}
+  {:else}
+    <p class="muted">このページに受信電力の測定値はありません。</p>
+  {/if}
   <h3>回線試験の比較</h3>
   <label>
     試験IDをカンマ区切りで入力<input bind:value={selectedRuns} placeholder="test-a,test-b" />
@@ -145,9 +170,11 @@
     <table>
       <thead>
         <tr>
-          <th>観測時刻</th><th>プロファイル</th><th>PLMN</th><th>RSRP (dBm)</th><th>RAT</th><th>
-            試験ID
-          </th>
+          <th>観測時刻</th><th>プロファイル</th><th>PLMN</th><th>RAT</th><th>RSRP</th><th>
+            RSRQ
+          </th><th>SNR</th><th>Attach</th><th>ローミング</th><th>キュー</th><th>欠落</th><th>
+            セッション失敗
+          </th><th>累計送受信量</th><th>試験ID</th>
         </tr>
       </thead><tbody>
         {#each rows as row (row.id)}<tr>
@@ -156,15 +183,75 @@
                 ? new Date(row.observed_at_ms).toLocaleString('ja-JP')
                 : '時刻不明'}
             </td><td>
-              {profileLabel(row.cellular_profile_id ?? row.data?.cellular_profile_id)}
+              {profileLabel(field(row, 'cellular_profile_id'))}
             </td><td>
-              {row.serving_plmn ?? row.data?.serving_plmn ?? '—'}
-            </td><td>{row.data?.rsrp_dbm ?? '—'}</td><td>{row.rat ?? row.data?.rat ?? '—'}</td><td>
+              {display(field(row, 'serving_plmn') ?? field(row, 'operator_plmn'))}
+            </td><td>{display(field(row, 'rat'))}</td><td>
+              {display(field(row, 'rsrp_dbm'), ' dBm')}
+            </td><td>{display(field(row, 'rsrq_db'), ' dB')}</td><td>
+              {display(field(row, 'snr_db'), ' dB')}
+            </td><td>{display(field(row, 'attach_ms'), ' ms')}</td><td>
+              {field(row, 'roaming') == null ? '—' : field(row, 'roaming') ? 'はい' : 'いいえ'}
+            </td><td>
+              {field(row, 'queue_pending') == null ? '—' : `${field(row, 'queue_pending')}件`}
+            </td><td>{display(field(row, 'queue_dropped_total'))}</td><td>
+              {display(field(row, 'session_failures_total'))}
+            </td><td>
+              {field(row, 'uplink_tx_bytes_total') == null &&
+              field(row, 'uplink_rx_bytes_total') == null
+                ? '—'
+                : `↑${display(field(row, 'uplink_tx_bytes_total'))} / ↓${display(field(row, 'uplink_rx_bytes_total'))} B`}
+            </td><td>
               {row.test_run_id ?? row.data?.test_run_id ?? '—'}
             </td>
           </tr>{/each}
       </tbody>
     </table>
   </div>
-  {#if !rows.length}<p class="empty">通信記録がありません。</p>{/if}
+  <div class="pagination">
+    <button
+      type="button"
+      disabled={!data.cursor}
+      onclick={() => goToCursor(data.previousCursors.at(-1) ?? '', true)}
+    >
+      新しい記録
+    </button>
+    <span>
+      {data.previousCursors.length + 1}ページ目 · {rows.length}件表示 · 最大{data.pageSize}件
+    </span>
+    <button type="button" disabled={!data.nextCursor} onclick={() => goToCursor(data.nextCursor)}>
+      過去の記録
+    </button>
+  </div>
+  <p class="muted">
+    直近7日間のHealth記録です。取得されていない項目は「—」で表示します。通信品質は直近のLTE通信時の測定値です。累計送受信量は起動後の完了したテレメトリHTTP本文の合計です。
+  </p>
+  {#if data.loadError}<p role="alert" class="empty">
+      通信記録を取得できませんでした。<a href={`?device=${data.deviceId ?? ''}`}>
+        最新の記録を表示
+      </a>
+    </p>{:else if !rows.length}<p class="empty">通信記録がありません。</p>{/if}
 </section>
+
+<style>
+  .pagination {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin: 16px 0;
+  }
+  .pagination button {
+    min-height: 40px;
+  }
+  @media (max-width: 600px) {
+    .pagination {
+      flex-wrap: wrap;
+    }
+    .pagination span {
+      order: 3;
+      width: 100%;
+      text-align: center;
+    }
+  }
+</style>

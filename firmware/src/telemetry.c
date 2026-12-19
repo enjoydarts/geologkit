@@ -130,6 +130,23 @@ static bool valid_power(const gl_power_data *power)
     return true;
 }
 
+static bool valid_network(const gl_network_data *network)
+{
+    static const char *const profiles[] = { "soracom_air_jp", "onomondo_trial", "onomondo_production", "custom", "unknown" };
+    static const char *const rats[] = { "lte-m", "nb-iot", "unknown" };
+    const char *end = memchr(network->serving_plmn, '\0', sizeof network->serving_plmn);
+    if (!end) return false;
+    size_t length = (size_t)(end - network->serving_plmn);
+    if (length && ((length != 5 && length != 6) || strspn(network->serving_plmn, "0123456789") != length)) return false;
+    return (!network->profile_id || one_of(network->profile_id, profiles, sizeof profiles / sizeof profiles[0])) &&
+           (!network->rat || one_of(network->rat, rats, sizeof rats / sizeof rats[0])) &&
+           (!network->has_rsrp || in_range(network->rsrp_dbm, -200, 100)) &&
+           (!network->has_rsrq || in_range(network->rsrq_db, -50, 50)) &&
+           (!network->has_snr || in_range(network->snr_db, -50, 100)) &&
+           (!network->has_byte_totals || (network->uplink_tx_bytes_total <= UINT64_C(9007199254740991) &&
+                                         network->uplink_rx_bytes_total <= UINT64_C(9007199254740991)));
+}
+
 int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
                     const gl_location *location, const gl_environment *environment,
                     const gl_health *health, char *output, size_t capacity, size_t *written)
@@ -148,7 +165,7 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
         count > UINT32_MAX - encoder->sequence || !valid_location(location) || !valid_environment(environment) ||
         (health && ((health->has_battery_pct && (health->battery_pct < 0 || health->battery_pct > 100)) ||
                     (health->has_battery_mv && (health->battery_mv < 0 || health->battery_mv > 10000)) ||
-                    !valid_power(&health->power)))) return -1;
+                    !valid_power(&health->power) || !valid_network(&health->network)))) return -1;
 
     /* Leave room for the C terminator while keeping JSON below the API body limit. */
     json_writer writer = { output, capacity > 65537 ? 65537 : capacity, 0, false };
@@ -194,6 +211,38 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
         }
         if (health->has_queue_pending) append(&writer, ",\"queue_pending\":%" PRIu32, health->queue_pending);
         if (health->has_queue_dropped_total) append(&writer, ",\"queue_dropped_total\":%" PRIu32, health->queue_dropped_total);
+        const gl_network_data *network = &health->network;
+        if (network->profile_id) {
+            append(&writer, ",\"cellular_profile_id\":");
+            json_string(&writer, network->profile_id);
+        }
+        if (network->rat) {
+            append(&writer, ",\"rat\":");
+            json_string(&writer, network->rat);
+        }
+        if (network->serving_plmn[0]) {
+            append(&writer, ",\"serving_plmn\":");
+            json_string(&writer, network->serving_plmn);
+        }
+        if (network->has_rsrp) {
+            append(&writer, ",\"rsrp_dbm\":");
+            number(&writer, network->rsrp_dbm, true, 1);
+        }
+        if (network->has_rsrq) {
+            append(&writer, ",\"rsrq_db\":");
+            number(&writer, network->rsrq_db, true, 1);
+        }
+        if (network->has_snr) {
+            append(&writer, ",\"snr_db\":");
+            number(&writer, network->snr_db, true, 1);
+        }
+        if (network->has_attach_ms) append(&writer, ",\"attach_ms\":%" PRIu32, network->attach_ms);
+        if (network->has_roaming) append(&writer, ",\"roaming\":%s", network->roaming ? "true" : "false");
+        if (network->has_session_failures) append(&writer, ",\"session_failures_total\":%" PRIu32, network->session_failures_total);
+        if (network->has_byte_totals) {
+            append(&writer, ",\"uplink_tx_bytes_total\":%" PRIu64, network->uplink_tx_bytes_total);
+            append(&writer, ",\"uplink_rx_bytes_total\":%" PRIu64, network->uplink_rx_bytes_total);
+        }
         if (health->power.enabled) {
             const gl_power_data *power = &health->power;
             append(&writer, ",\"power\":{\"battery_current_ma\":");

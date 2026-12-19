@@ -461,7 +461,9 @@ for (const [route, kind] of Object.entries(kinds))
     const interval = range(c, kind === 'location' || kind === 'motion_summary' ? 31 : 7);
     if (!interval) return err(c, 422, 'invalid_range');
     const { from, to, limit } = interval;
-    let start = from,
+    const order = c.req.query('order') ?? 'asc';
+    if (order !== 'asc' && order !== 'desc') return err(c, 422, 'invalid_order');
+    let start = order === 'desc' ? to : from,
       recordId = '';
     const cursor = c.req.query('cursor');
     if (cursor) {
@@ -473,6 +475,7 @@ for (const [route, kind] of Object.entries(kinds))
           decoded.kind !== kind ||
           decoded.from !== from ||
           decoded.to !== to ||
+          (decoded.order ?? 'asc') !== order ||
           !Number.isSafeInteger(decoded.time) ||
           typeof decoded.recordId !== 'string' ||
           decoded.time < from ||
@@ -485,9 +488,11 @@ for (const [route, kind] of Object.entries(kinds))
         return err(c, 422, 'invalid_cursor');
       }
     }
-    const rows = await c.env.DB.prepare(
-      'SELECT record_id,observed_at_ms,payload_json FROM telemetry_records WHERE device_id=? AND kind=? AND observed_at_ms>=? AND observed_at_ms<? AND (observed_at_ms,record_id)>(?,?) ORDER BY observed_at_ms,record_id LIMIT ?',
-    )
+    const query =
+      order === 'desc'
+        ? 'SELECT record_id,observed_at_ms,payload_json FROM telemetry_records WHERE device_id=? AND kind=? AND observed_at_ms>=? AND observed_at_ms<? AND (observed_at_ms,record_id)<(?,?) ORDER BY observed_at_ms DESC,record_id DESC LIMIT ?'
+        : 'SELECT record_id,observed_at_ms,payload_json FROM telemetry_records WHERE device_id=? AND kind=? AND observed_at_ms>=? AND observed_at_ms<? AND (observed_at_ms,record_id)>(?,?) ORDER BY observed_at_ms,record_id LIMIT ?';
+    const rows = await c.env.DB.prepare(query)
       .bind(id, kind, from, to, start, recordId, limit + 1)
       .all<{ record_id: string; observed_at_ms: number; payload_json: string }>();
     const page = rows.results.slice(0, limit),
@@ -504,6 +509,7 @@ for (const [route, kind] of Object.entries(kinds))
                   kind,
                   from,
                   to,
+                  order,
                   time: last.observed_at_ms,
                   recordId: last.record_id,
                 }),

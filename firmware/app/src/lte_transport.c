@@ -14,6 +14,8 @@
 #include <zephyr/net/tls_credentials.h>
 #include <zephyr/sys/printk.h>
 #include <modem/lte_lc.h>
+#include <modem/modem_info.h>
+#include <nrf_modem_at.h>
 
 #define API_HOST "api.geologkit.com"
 #define API_PORT "443"
@@ -262,6 +264,27 @@ int gl_lte_transport_post(const struct gl_lte_request *request,
 	if (lte_lc_lte_mode_get(&serving_mode) == 0) {
 		if (serving_mode == LTE_LC_LTE_MODE_LTEM) response->serving_rat = GL_LTE_RAT_LTEM;
 		else if (serving_mode == LTE_LC_LTE_MODE_NBIOT) response->serving_rat = GL_LTE_RAT_NBIOT;
+	}
+	/* Read only the serving network and signal quality while LTE is registered.
+	 * These commands do not enable extra modem activity or expose SIM IDs. */
+	if (request->api_path == GL_LTE_API_TELEMETRY && request->allow_network_attach) {
+		int rsrp, rsrq, snr;
+		if (nrf_modem_at_scanf("AT%XMONITOR", "%%XMONITOR: %*u,%*[^,],%*[^,],\"%6[0-9]\"", response->serving_plmn) != 1 ||
+		    strlen(response->serving_plmn) < 5) response->serving_plmn[0] = '\0';
+		if (nrf_modem_at_scanf("AT+CESQ", "+CESQ: %*d,%*d,%*d,%*d,%d,%d", &rsrq, &rsrp) == 2) {
+			if (rsrp >= -17 && rsrp <= 97) {
+				response->rsrp_dbm = RSRP_IDX_TO_DBM(rsrp);
+				response->has_rsrp = true;
+			}
+			if (rsrq >= -30 && rsrq <= 46) {
+				response->rsrq_db = RSRQ_IDX_TO_DB(rsrq);
+				response->has_rsrq = true;
+			}
+		}
+		if (nrf_modem_at_scanf("AT%XSNRSQ?", "%%XSNRSQ: %d,%*d,%*d", &snr) == 1 && snr >= 0 && snr <= 49) {
+			response->snr_db = SNR_IDX_TO_DB(snr);
+			response->has_snr = true;
+		}
 	}
 #if defined(CONFIG_LTE_LC_CONN_EVAL_MODULE)
 	struct lte_lc_conn_eval_params cell;

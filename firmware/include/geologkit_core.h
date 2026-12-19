@@ -72,11 +72,21 @@ typedef struct {
     bool enabled;
 } gl_power_data;
 typedef struct {
+    const char *profile_id, *rat;
+    char serving_plmn[7];
+    double rsrp_dbm, rsrq_db, snr_db;
+    uint32_t attach_ms, session_failures_total;
+    uint64_t uplink_tx_bytes_total, uplink_rx_bytes_total;
+    bool has_rsrp, has_rsrq, has_snr, has_attach_ms;
+    bool has_roaming, roaming, has_session_failures, has_byte_totals;
+} gl_network_data;
+typedef struct {
     int battery_pct, battery_mv;
     bool has_battery_pct, has_battery_mv;
     bool charging, has_charging;
     uint32_t queue_pending, queue_dropped_total;
     bool has_queue_pending, has_queue_dropped_total;
+    gl_network_data network;
     gl_power_data power;
 } gl_health;
 /* IDs derive from a boot nonce and persistent sequence number. */
