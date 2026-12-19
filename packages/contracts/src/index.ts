@@ -13,6 +13,9 @@ const base = z.strictObject({
     'mode_change',
     'drop',
     'diagnostic',
+    'motion_summary',
+    'motion_event',
+    'location_gap_event',
   ]),
   observed_at_ms: z.number().int().nonnegative().nullable(),
   boot_id: z.string().min(1).max(64),
@@ -60,6 +63,50 @@ const environmentData = z.strictObject({
   quality_flags: z.array(z.string().max(48)).max(32).optional(),
 });
 const counter = z.number().int().nonnegative();
+const qualityFlags = z
+  .array(
+    z.enum([
+      'stale',
+      'uncalibrated',
+      'saturated',
+      'overflow',
+      'partial',
+      'unsupported',
+      'low_quality',
+    ]),
+  )
+  .max(32);
+const axisVector = (limit: number) =>
+  z.tuple([
+    optionalNullable(boundedNumber(-limit, limit)),
+    optionalNullable(boundedNumber(-limit, limit)),
+    optionalNullable(boundedNumber(-limit, limit)),
+  ]);
+const sensorCounts = z.record(z.string().max(16), counter.max(100000));
+const odrCounts = z.record(z.string().max(16), optionalNullable(boundedNumber(0, 1000)));
+const sensorCountMap = sensorCounts.refine(
+  (counts) => Object.keys(counts).every((sensor) => ['accel', 'gyro', 'mag'].includes(sensor)),
+  'sensor count keys must be accel, gyro, or mag',
+);
+const odrCountMap = odrCounts.refine(
+  (counts) => Object.keys(counts).every((sensor) => ['accel', 'gyro', 'mag'].includes(sensor)),
+  'ODR keys must be accel, gyro, or mag',
+);
+const monotonic = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const sensorStats = (vectorLimit: number, normLimit: number) =>
+  z.strictObject({
+    mean: axisVector(vectorLimit).optional(),
+    min: axisVector(vectorLimit).optional(),
+    max: axisVector(vectorLimit).optional(),
+    variance: z
+      .tuple([
+        optionalNullable(boundedNumber(0, vectorLimit * vectorLimit)),
+        optionalNullable(boundedNumber(0, vectorLimit * vectorLimit)),
+        optionalNullable(boundedNumber(0, vectorLimit * vectorLimit)),
+      ])
+      .optional(),
+    norm_peak: optionalNullable(boundedNumber(0, normLimit)),
+  });
 const healthData = z.strictObject({
   battery_pct: optionalNullable(boundedNumber(0, 100)),
   battery_mv: optionalNullable(boundedNumber(0, 10000)),
@@ -105,8 +152,127 @@ const eventData = {
     code: z.string().min(1).max(64),
     detail: z.string().max(256).optional(),
   }),
+  motion_summary: z
+    .strictObject({
+      status: z.enum(['ok', 'partial', 'unsupported', 'error']),
+      window_start_monotonic_ms: monotonic,
+      window_end_monotonic_ms: monotonic,
+      frame_id: z.string().min(1).max(64),
+      calibration_id: z.string().max(64).nullable().optional(),
+      sample_counts: sensorCountMap,
+      expected_counts: sensorCountMap.optional(),
+      actual_odr_hz: odrCountMap.optional(),
+      drop_count: counter.max(100000).optional(),
+      saturation_counts: sensorCountMap.optional(),
+      sensor_ids: z.record(z.enum(['accel', 'gyro', 'mag']), z.string().min(1).max(64)).optional(),
+      driver_ids: z.record(z.enum(['accel', 'gyro', 'mag']), z.string().min(1).max(64)).optional(),
+      accel_mps2: sensorStats(200, 400)
+        .extend({ dynamic_rms: optionalNullable(boundedNumber(0, 200)) })
+        .optional(),
+      gyro_rad_s: sensorStats(100, 200).optional(),
+      mag_ut: sensorStats(2000, 4000)
+        .extend({ norm_mean: optionalNullable(boundedNumber(0, 4000)) })
+        .optional(),
+      pose: z
+        .strictObject({
+          roll_deg: optionalNullable(boundedNumber(-180, 180)),
+          pitch_deg: optionalNullable(boundedNumber(-90, 90)),
+          magnetic_heading_deg: optionalNullable(boundedNumber(0, 359.999999)),
+          true_heading_deg: optionalNullable(boundedNumber(0, 359.999999)),
+          quality: z.enum(['good', 'degraded', 'unavailable']),
+          calibration_id: z.string().max(64).nullable().optional(),
+        })
+        .optional(),
+      motion_state: z.enum(['moving', 'stationary', 'unknown']).optional(),
+      movement_mode: z
+        .enum(['stationary', 'walking', 'road_vehicle', 'rail', 'other', 'unknown'])
+        .optional(),
+      quality_flags: qualityFlags,
+      algorithm_version: z.string().min(1).max(64),
+    })
+    .superRefine((v, ctx) => {
+      if (v.window_end_monotonic_ms < v.window_start_monotonic_ms)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['window_end_monotonic_ms'],
+          message: 'window end precedes start',
+        });
+      for (const sensor of Object.keys(v.sample_counts)) {
+        const expected = v.expected_counts?.[sensor];
+        if (expected !== undefined && v.sample_counts[sensor] > expected)
+          ctx.addIssue({
+            code: 'custom',
+            path: ['sample_counts', sensor],
+            message: 'sample count exceeds expected count',
+          });
+      }
+    }),
+  motion_event: z
+    .strictObject({
+      event_type: z.enum([
+        'motion_started',
+        'stationary_candidate',
+        'high_accel',
+        'high_rotation',
+        'vibration',
+        'magnetic_anomaly',
+        'gnss_gap_started',
+        'gnss_gap_ended',
+        'capture_truncated',
+      ]),
+      start_monotonic_ms: monotonic,
+      end_monotonic_ms: monotonic,
+      peak_accel_mps2: optionalNullable(boundedNumber(0, 400)),
+      threshold_mps2: optionalNullable(boundedNumber(0, 400)),
+      capture_id: z.string().min(1).max(64).nullable(),
+      quality_flags: qualityFlags,
+      algorithm_version: z.string().min(1).max(64),
+    })
+    .superRefine((v, ctx) => {
+      if (v.end_monotonic_ms < v.start_monotonic_ms)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['end_monotonic_ms'],
+          message: 'event end precedes start',
+        });
+    }),
+  location_gap_event: z
+    .strictObject({
+      gap_id: z.string().min(1).max(128),
+      start_monotonic_ms: monotonic,
+      end_monotonic_ms: monotonic.nullable(),
+      last_good_fix_id: z.string().max(128).nullable(),
+      first_recovered_fix_id: z.string().max(128).nullable(),
+      mode: z.string().min(1).max(32),
+      trigger_reason: z.enum([
+        'fix_failed',
+        'stale_fix',
+        'gnss_disabled',
+        'power',
+        'radio_conflict',
+        'manual',
+        'unknown',
+      ]),
+      duration_ms: counter.max(Number.MAX_SAFE_INTEGER).nullable(),
+      capture_id: z.string().max(64).nullable(),
+      quality_flags: qualityFlags,
+    })
+    .superRefine((v, ctx) => {
+      if (v.end_monotonic_ms !== null && v.end_monotonic_ms < v.start_monotonic_ms)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['end_monotonic_ms'],
+          message: 'gap end precedes start',
+        });
+      if ((v.end_monotonic_ms === null) !== (v.first_recovered_fix_id === null))
+        ctx.addIssue({
+          code: 'custom',
+          path: ['first_recovered_fix_id'],
+          message: 'recovery fix must match closed gap state',
+        });
+    }),
 };
-export const recordSchema = z.discriminatedUnion('kind', [
+const recordUnion = z.discriminatedUnion('kind', [
   base.extend({ kind: z.literal('location'), data: locationData }),
   base.extend({ kind: z.literal('environment'), data: environmentData }),
   base.extend({ kind: z.literal('health'), data: healthData }),
@@ -114,7 +280,59 @@ export const recordSchema = z.discriminatedUnion('kind', [
   base.extend({ kind: z.literal('mode_change'), data: eventData.mode_change }),
   base.extend({ kind: z.literal('drop'), data: eventData.drop }),
   base.extend({ kind: z.literal('diagnostic'), data: eventData.diagnostic }),
+  base.extend({ kind: z.literal('motion_summary'), data: eventData.motion_summary }),
+  base.extend({ kind: z.literal('motion_event'), data: eventData.motion_event }),
+  base.extend({ kind: z.literal('location_gap_event'), data: eventData.location_gap_event }),
 ]);
+export const recordSchema = recordUnion.superRefine((record, ctx) => {
+  if (
+    record.kind === 'motion_summary' &&
+    record.data.window_end_monotonic_ms > record.monotonic_ms
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['data', 'window_end_monotonic_ms'],
+      message: 'window end exceeds record monotonic time',
+    });
+  }
+  if (record.kind === 'motion_event' && record.data.end_monotonic_ms > record.monotonic_ms) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['data', 'end_monotonic_ms'],
+      message: 'event end exceeds record monotonic time',
+    });
+  }
+  if (record.kind === 'location_gap_event') {
+    const gap = record.data;
+    if (
+      gap.start_monotonic_ms > record.monotonic_ms ||
+      (gap.end_monotonic_ms !== null && gap.end_monotonic_ms > record.monotonic_ms)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['data', 'end_monotonic_ms'],
+        message: 'gap window exceeds record monotonic time',
+      });
+    }
+    if ((gap.end_monotonic_ms === null) !== (gap.duration_ms === null)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['data', 'duration_ms'],
+        message: 'duration must match open or closed gap state',
+      });
+    } else if (
+      gap.end_monotonic_ms !== null &&
+      gap.duration_ms !== null &&
+      gap.duration_ms !== gap.end_monotonic_ms - gap.start_monotonic_ms
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['data', 'duration_ms'],
+        message: 'duration must equal gap window length',
+      });
+    }
+  }
+});
 const uplinkSchema = z.strictObject({
   profile_id: z.enum(['soracom_air_jp', 'onomondo_trial', 'custom', 'unknown']),
   serving_plmn: z

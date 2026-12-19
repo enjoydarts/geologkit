@@ -11,7 +11,7 @@ const otherDevice = '00000000-0000-4000-8000-000000000002';
 const oldToken = 'a'.repeat(43);
 const otherToken = 'b'.repeat(43);
 
-async function fixture() {
+async function fixture(motionTelemetry = false) {
   const sqlite = new DatabaseSync(':memory:');
   const migrations = resolve(import.meta.dirname, '../migrations');
   for (const file of readdirSync(migrations).sort()) {
@@ -57,6 +57,7 @@ async function fixture() {
     LOCAL_MODE: 'true',
     LOCAL_OWNER_ID: 'owner',
     LOCAL_OWNER_TOKEN: 'owner-token',
+    ...(motionTelemetry ? { MOTION_TELEMETRY_ENABLED: 'true' } : {}),
   };
   const request = (path: string, token: string, method = 'GET', body?: unknown) =>
     app.request(
@@ -122,6 +123,110 @@ describe('device token rotation', () => {
 });
 
 describe('telemetry ingestion against SQLite', () => {
+  it('gates motion telemetry by capability and scopes timed motion queries', async () => {
+    const disabled = await fixture();
+    try {
+      const old = makeBatch({ count: 1 });
+      expect(
+        (await disabled.request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', old)).status,
+      ).toBe(200);
+      const motion = {
+        id: 'motion-1',
+        kind: 'motion_summary',
+        observed_at_ms: Date.now() - 500,
+        time_quality: 'network',
+        boot_id: 'boot',
+        monotonic_ms: 1,
+        data: {
+          status: 'ok',
+          window_start_monotonic_ms: 0,
+          window_end_monotonic_ms: 1,
+          frame_id: 'f1',
+          sample_counts: { accel: 1 },
+          quality_flags: [],
+          algorithm_version: '1',
+        },
+      };
+      const batch = {
+        schema_version: 1,
+        batch_id: 'motion-disabled',
+        firmware_version: 'test',
+        records: [motion],
+      };
+      expect(
+        (await disabled.request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', batch)).status,
+      ).toBe(422);
+      const caps = await (
+        await disabled.request(`/api/devices/${device}/capabilities`, 'owner-token')
+      ).json();
+      expect(caps).toMatchObject({ telemetry_schema_version: 1, motion_telemetry_enabled: false });
+    } finally {
+      disabled.sqlite.close();
+    }
+
+    const enabled = await fixture(true);
+    try {
+      const now = Date.now();
+      const motion = {
+        id: 'motion-1',
+        kind: 'motion_summary',
+        observed_at_ms: now - 500,
+        time_quality: 'network',
+        boot_id: 'boot',
+        monotonic_ms: 1,
+        data: {
+          status: 'ok',
+          window_start_monotonic_ms: 0,
+          window_end_monotonic_ms: 1,
+          frame_id: 'f1',
+          sample_counts: { accel: 1 },
+          quality_flags: [],
+          algorithm_version: '1',
+        },
+      };
+      const untimed = {
+        ...motion,
+        id: 'motion-unknown',
+        observed_at_ms: null,
+        time_quality: 'unknown',
+      };
+      const batch = {
+        schema_version: 1,
+        batch_id: 'motion-enabled',
+        firmware_version: 'test',
+        records: [motion, untimed],
+      };
+      const post = () =>
+        enabled.request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', batch);
+      expect((await post()).status).toBe(200);
+      expect((await (await post()).json()).duplicates).toEqual(['motion-1', 'motion-unknown']);
+      const summary = await (
+        await enabled.request(`/api/devices/${device}/summary`, 'owner-token')
+      ).json();
+      expect(summary.motion.id).toBe('motion-1');
+      const path = `/api/devices/${device}/motion?from=${now - 1000}&to=${now}`;
+      expect((await enabled.request(`/api/devices/${device}/motion`, 'owner-token')).status).toBe(
+        422,
+      );
+      const page = await (await enabled.request(path, 'owner-token')).json();
+      expect(page.records.map((r: { id: string }) => r.id)).toEqual(['motion-1']);
+      expect(page.next_cursor).toBeNull();
+      expect(
+        (
+          await enabled.request(
+            `/api/devices/${otherDevice}/motion?from=${now - 1000}&to=${now}`,
+            'owner-token',
+          )
+        ).status,
+      ).toBe(404);
+      expect((await enabled.request(`/v1/devices/${device}/capabilities`, oldToken)).status).toBe(
+        200,
+      );
+    } finally {
+      enabled.sqlite.close();
+    }
+  });
+
   it('shows latest received untimed environment in summary while preferring timed data', async () => {
     const { sqlite, request } = await fixture();
     try {

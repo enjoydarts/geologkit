@@ -104,6 +104,18 @@
   <div class="status-row">
     <span>欠落カウンタ</span><b>{health?.queue_dropped_total ?? '—'} 件</b>
   </div>
+  <div class="status-row">
+    <span>モーション記録</span><b>
+      {data.capabilities?.motion_telemetry_enabled === true
+        ? (s?.motion?.data?.status ?? '観測待ち')
+        : data.capabilities?.motion_telemetry_enabled === false
+          ? '未有効'
+          : '未確認'}
+    </b>
+  </div>
+  {#if data.capabilities?.motion_telemetry_enabled === true && s}
+    <p><a href={`/motion?device=${encodeURIComponent(s.id)}`}>モーションの観測を確認</a></p>
+  {/if}
   <div class="privacy-note">
     回線を切り替える場合は、端末の電源を切ってからSIMを交換し、USB接続で端末を設定してください。画面上の操作だけでは回線は切り替わりません。SIM識別子や認証情報は表示されません。
   </div>

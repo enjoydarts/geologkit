@@ -9,7 +9,7 @@
   "scripts": {
     "lint": "prettier --check \"apps/api/src/**/*.{ts,js}\" \"apps/api/test/**/*.ts\" \"apps/web/src/**/*.{ts,svelte,css}\" \"packages/contracts/src/**/*.ts\" \"scripts/simulator/*.mjs\"",
     "typecheck": "pnpm -r --if-present typecheck",
-    "test": "pnpm -r --if-present test",
+    "test": "pnpm -r --if-present test && node --test scripts/motion-capture.test.mjs",
     "build": "pnpm -r --if-present build",
     "dev:api": "pnpm --filter @geologkit/api dev",
     "dev:web": "pnpm --filter @geologkit/web dev",

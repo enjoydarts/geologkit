@@ -9,3 +9,29 @@ config GEOLOGKIT_GNSS
 	help
 	  Build the Nordic modem GNSS acquisition module. Device initialization
 	  and functional mode must be configured before starting acquisition.
+
+config GEOLOGKIT_MOTION_PROBE
+	bool "Experimental motion sensor USB probe"
+	depends on SENSOR
+	default n
+	help
+	  Build a bounded, USB-console-only diagnostic probe for the Thingy:91 X
+	  ADXL367, BMI270, and BMM350 sensors. Enable only with the dedicated
+	  motion-probe config and devicetree overlay; it does not emit telemetry.
+
+config GEOLOGKIT_GNSS_PROBE
+	bool "Experimental GNSS USB diagnostic probe"
+	depends on GEOLOGKIT_GNSS && LTE_LINK_CONTROL
+	default n
+	help
+	  Initialize the modem in GNSS-only functional mode and attempt one bounded
+	  GNSS fix. Results are printed as diagnostic JSON and are never uploaded.
+
+config GEOLOGKIT_LTE_TRANSPORT
+	bool "Experimental TLS telemetry transport module"
+	depends on NRF_MODEM_LIB && LTE_LINK_CONTROL && NET_SOCKETS
+	default n
+	help
+	  Compile the bounded LTE HTTPS upload transport. The module requires
+	  caller-provisioned credentials and an explicit network attach decision.
+	  Enabling this build option alone does not attach or upload.

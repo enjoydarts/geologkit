@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { exportSchema, encodeExport } from './export';
 import { digest } from './digest';
 
-type Bindings = { DB: D1Database; EXPORTS?: R2Bucket };
+type Bindings = { DB: D1Database; EXPORTS?: R2Bucket; MOTION_TELEMETRY_ENABLED?: string };
 type Variables = { ownerId: string; deviceId?: string };
 type Context = import('hono').Context<{ Bindings: Bindings; Variables: Variables }>;
 const ownerRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -108,7 +108,8 @@ ownerRoutes.get('/api/devices/:id/summary', async (c) => {
       .first<{ payload_json: string }>();
     return fallback ? JSON.parse(fallback.payload_json) : null;
   };
-  const [location, environment, health, settings, uplink, lastGood] = await Promise.all([
+  const motionEnabled = c.env.MOTION_TELEMETRY_ENABLED === 'true';
+  const [location, environment, health, settings, uplink, lastGood, motion] = await Promise.all([
     latest('location'),
     latest('environment', true),
     latest('health', true),
@@ -123,6 +124,7 @@ ownerRoutes.get('/api/devices/:id/summary', async (c) => {
     )
       .bind(id)
       .first<{ payload_json: string }>(),
+    motionEnabled ? latest('motion_summary', true) : Promise.resolve(null),
   ]);
   return c.json({
     ...device,
@@ -130,11 +132,43 @@ ownerRoutes.get('/api/devices/:id/summary', async (c) => {
     last_good_location: lastGood ? JSON.parse(lastGood.payload_json) : null,
     environment,
     health,
+    ...(motionEnabled ? { motion } : {}),
     config: settings,
     uplink,
   });
 });
-const kinds = { locations: 'location', environment: 'environment', health: 'health' } as const;
+const recordKinds = [
+  'location',
+  'environment',
+  'health',
+  'button_marker',
+  'mode_change',
+  'drop',
+  'diagnostic',
+];
+const capabilities = (enabled: boolean) => ({
+  telemetry_schema_version: 1,
+  motion_telemetry_enabled: enabled,
+  record_kinds: enabled
+    ? [...recordKinds, 'motion_summary', 'motion_event', 'location_gap_event']
+    : recordKinds,
+});
+ownerRoutes.get('/api/devices/:id/capabilities', async (c) => {
+  const id = c.req.param('id');
+  if (!(await own(c, id))) return err(c, 404, 'device_not_found');
+  return c.json(capabilities(c.env.MOTION_TELEMETRY_ENABLED === 'true'));
+});
+deviceConfigRoutes.get('/v1/devices/:id/capabilities', (c) =>
+  c.json(capabilities(c.env.MOTION_TELEMETRY_ENABLED === 'true')),
+);
+const kinds = {
+  locations: 'location',
+  environment: 'environment',
+  health: 'health',
+  motion: 'motion_summary',
+  'motion/events': 'motion_event',
+  'tracks/gaps': 'location_gap_event',
+} as const;
 function range(c: Context, maxDays: number) {
   const to = Number(c.req.query('to') ?? Date.now()),
     from = Number(c.req.query('from') ?? to - day),
@@ -154,7 +188,15 @@ for (const [route, kind] of Object.entries(kinds))
   ownerRoutes.get(`/api/devices/:id/${route}`, async (c) => {
     const id = c.req.param('id');
     if (!(await own(c, id))) return err(c, 404, 'device_not_found');
-    const interval = range(c, kind === 'location' ? 31 : 7);
+    const motion =
+      kind === 'motion_summary' || kind === 'motion_event' || kind === 'location_gap_event';
+    if (motion) {
+      if (c.env.MOTION_TELEMETRY_ENABLED !== 'true')
+        return err(c, 404, 'motion_telemetry_disabled');
+      if (c.req.query('from') === undefined || c.req.query('to') === undefined)
+        return err(c, 422, 'invalid_range');
+    }
+    const interval = range(c, kind === 'location' || kind === 'motion_summary' ? 31 : 7);
     if (!interval) return err(c, 422, 'invalid_range');
     const { from, to, limit } = interval;
     let start = from,

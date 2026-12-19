@@ -66,6 +66,13 @@ int gl_gnss_acquire(unsigned timeout_ms, struct gl_gnss_fix *fix)
     fix->latitude = latest_pvt.latitude;
     fix->longitude = latest_pvt.longitude;
     fix->accuracy_m = latest_pvt.accuracy;
+    fix->year = latest_pvt.datetime.year;
+    fix->month = latest_pvt.datetime.month;
+    fix->day = latest_pvt.datetime.day;
+    fix->hour = latest_pvt.datetime.hour;
+    fix->minute = latest_pvt.datetime.minute;
+    fix->second = latest_pvt.datetime.seconds;
+    fix->millisecond = latest_pvt.datetime.ms;
     fix->valid = true;
     fix->result = GL_GNSS_FIX;
     return 0;

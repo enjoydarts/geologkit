@@ -13,6 +13,7 @@ export type Env = {
   LOCAL_OWNER_ID?: string;
   LOCAL_OWNER_TOKEN?: string;
   LOCAL_MODE?: string;
+  MOTION_TELEMETRY_ENABLED?: string;
 };
 export type Vars = { ownerId: string; deviceId?: string };
 const app = new Hono<{ Bindings: Env; Variables: Vars }>();
@@ -159,6 +160,12 @@ app.post('/v1/devices/:id/telemetry', async (c) => {
   const parsed = telemetrySchema.safeParse(input);
   if (!parsed.success) return error(c, 422, 'invalid_payload', 'Invalid telemetry payload');
   const batch = parsed.data;
+  const motionKinds = new Set(['motion_summary', 'motion_event', 'location_gap_event']);
+  if (
+    c.env.MOTION_TELEMETRY_ENABLED !== 'true' &&
+    batch.records.some((rec) => motionKinds.has(rec.kind))
+  )
+    return error(c, 422, 'motion_telemetry_disabled', 'Motion telemetry is disabled');
   const ids = new Set<string>();
   const records = [];
   const received = Date.now();

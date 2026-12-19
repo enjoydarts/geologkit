@@ -1,0 +1,8 @@
+/* Optional S0 diagnostic overlay. Pass explicitly with EXTRA_DTC_OVERLAY_FILE. */
+&accelerometer_lp {
+	status = "okay";
+};
+
+&accelerometer_hp {
+	status = "okay";
+};

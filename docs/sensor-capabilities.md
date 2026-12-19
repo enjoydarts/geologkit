@@ -1,0 +1,75 @@
+# Thingy:91 X sensor capabilities
+
+Scope is the physical PCA20065 board and pinned nRF Connect SDK v3.2.0 at `west-workspace/ncs-v3.2.0`. Evidence is from SDK source and the successful nRF9151 non-secure build on 2026-12-19. A DTS node or driver indicates software support, not physical sensor communication.
+
+## Verified baseline
+
+Target `thingy91x/nrf9151/ns`. Sysbuild uses MCUboot, B0 and S1 images. The app overlay enables BME680 and nPM1300 charger. The signed application was programmed over USB to a Thingy:91 X reported as PCA20065. Two environmental telemetry samples 60.035 seconds apart returned `status: ok`. Firmware 0.1.1 also produced battery percentage, voltage and charging state. See [field-test-results.md](field-test-results.md).
+
+Build artifacts `firmware/build/thingy91x/app/zephyr/zephyr.dts` and `.config` record resolved DTS and Kconfig. Recheck them after every configuration change.
+
+## Fixed SDK nodes and drivers
+
+| Component | v3.2.0 DTS | Driver/source capability | Tested state |
+|---|---|---|---|
+| BME680 | `bosch,bme680`, I2C2, address `0x76` | Zephyr Bosch BME680 sensor driver | App overlay enables it. Environmental readings verified via USB. |
+| ADXL367 low-power accelerometer | `adi,adxl367`, I2C2, address `0x1d`, common DTS `odr = <3>` | Zephyr ADXL367 driver; data-ready/threshold trigger and FIFO register support in source | 20 valid readings in single-sensor USB probe; IRQ/FIFO not tested. |
+| BMM350 magnetometer | `bosch,bmm350`, I2C2, address `0x14` | Zephyr BMM350 driver; data-ready trigger and stream/RTIO support in source | Disabled in standard DTS and current image. No sample or IRQ test. |
+| BMI270 IMU | `bosch,bmi270`, SPI3, CS GPIO0.10, up to 10 MHz | Zephyr driver supports XYZ acceleration and gyro channels, sampling/full-scale attributes, data-ready/motion triggers and FIFO functions in source | 20 valid readings each for accelerometer and gyro in single-sensor USB probe; IRQ/FIFO not tested. |
+| nPM1300 | I2C2, address `0x6b`, charger child node | NCS nPM13xx sensor driver and `nrf_fuel_gauge` | USB-connected battery telemetry verified on firmware 0.1.1 with LP803448 model. |
+
+The three motion/magnetic nodes originate in `thingy91x_common.dtsi` and remain disabled in the stock nRF9151 image. Their driver source does not prove working bus ownership, power rails, IRQ routing, FIFO, or samples on this unit. Hardware-extension documentation identifies BMI270 IRQ as P0.06. Verify every interrupt against the correct revision schematic and resolved DTS before enabling it.
+
+Zephyr v3.2.0 `sensor.h` defines `SENSOR_CHAN_ACCEL_XYZ`, `SENSOR_CHAN_GYRO_XYZ` and `SENSOR_CHAN_MAGN_XYZ`. API units are acceleration m/s², angular velocity rad/s and magnetic flux density Gauss. Convert explicitly at the telemetry boundary. Requested 25/50 Hz rates in v1.2 are targets only. Driver fetch/get, attributes, trigger, FIFO and RTIO support differ. Read the pinned driver implementation to confirm supported ODR/full scale and buffered path before selecting a rate.
+
+## v1.2 S0 status and next checks
+
+- Verified: SDK revision, target qualifier, PCA20065 identity, build DTS/config, BME680 measurements and USB Telemetry v1 stream.
+- Verified one USB-connected reading from nPM1300 and Nordic fuel gauge using Asset Tracker Template v1.2.9 LP803448 model. Charge transitions and estimate accuracy remain unverified.
+- Verified ADXL367 and BMI270 XYZ reads in separate short USB probes. Confirmed BMM350 nodes and APIs in source; initialization test remains unresolved.
+- Not verified: XYZ orientation or scale, sensor readiness, IRQ, ODR, FIFO, loss/overflow, power use, rail control, suspend/resume, bus arbitration, flash budget, magnetic calibration.
+- Not implemented in this firmware: GNSS initialization, LTE/cloud transport, dead reckoning. First firmware test transmitted diagnostics over USB.
+
+For S0, enable one device at a time in a test overlay. Check `device_is_ready`, identity and repeated reads. Compare XYZ to known physical orientations, log sample timestamps/count/gaps, then exercise supported triggers and FIFO. Test sleep/resume and simultaneous BME680 access. Measure current and flash use before combining profiles. Keep unavailable values null with a status.
+
+The optional S0 probe uses a separate build configuration for ADXL367 and BMI270, both individually verified. From the repository root:
+
+```sh
+nrfutil sdk-manager toolchain launch --ncs-version v3.2.0 --chdir "$PWD/west-workspace/ncs-v3.2.0" -- \
+  west build -b thingy91x/nrf9151/ns -s "$PWD/firmware/app" -d "$PWD/firmware/build/thingy91x-motion-probe" -- \
+  -DEXTRA_CONF_FILE="$PWD/firmware/app/app_motion_probe.conf" \
+  -DEXTRA_DTC_OVERLAY_FILE="$PWD/firmware/app/boards/thingy91x_nrf9151_ns_motion_probe.overlay"
+```
+
+The probe waits 15 seconds after boot and then emits a five-second window of `GEOLOGKIT_MOTION_PROBE` JSON lines at the nRF91 USB console. XYZ values are milli-units of the indicated sensor unit; timestamps are monotonic. Polling rates are measured from fetch timestamps and do not establish sensor ODR or FIFO throughput. The probe preserves normal battery and environment reporting and does not send telemetry independently.
+
+BMM350 initialization blocked both the combined and single-sensor diagnostic images. Deferring initialization allowed the application to start, but the driver call still did not return. The BMM-only configuration and overlay are retained solely for isolated diagnosis; the normal and combined probe configurations leave BMM350 disabled. No magnetic values have been verified.
+
+The local waveform decoder can inspect a captured binary stream and validate it against a device manifest when available:
+
+```sh
+node scripts/motion-capture.mjs inspect capture.bin
+node scripts/motion-capture.mjs decode capture.bin device-manifest.json verified-capture.bin
+```
+
+The decoder enforces frame CRCs, per-sensor sequence and time ordering, the 4 MiB limit, and the supplied manifest SHA-256 and counts. Device flash recording and USB binary transfer are pending; current tests use synthetic frames only.
+
+## v1.2 implementation gates
+
+| Feature | Target | Current evidence and next gate |
+|---|---|---|
+| M1 | Low-power motion detection | ADXL367 driver and board node identified. IRQ, hysteresis, GNSS freshness and power behavior need hardware validation. |
+| M2 | IMU and magnetic summaries | Bounded S1 contracts, UI, and S2 aggregation core are implemented. Individual acceleration/gyro readings are verified; magnetic initialization, combined operation, calibration and high-rate sampling remain pending. |
+| M3 | Motion events | S1 event contract and owner-scoped retrieval implemented. Thresholds, cooldown and capture timing need S2 validation. |
+| M4 | GNSS-gap recovery | S1 gap contract plus offline S3 candidate evaluator and derived table migration are implemented. Provider authorization, job execution, derived UI and actual route comparison remain pending. |
+| M5 | Experimental dead reckoning | Disabled pending S4 comparison and calibrated fixed mounting. |
+| M6 | Movement classification | Unknown until validated against labelled reference journeys. |
+| M7 | Detailed waveforms | Versioned binary codec and offline CRC/SHA manifest-checked decoder pass synthetic tests. Device storage partition, serial transfer and capture controls remain pending. Raw cellular uploads require separate approval. |
+
+## Sources
+
+- Pinned DTS: `west-workspace/ncs-v3.2.0/nrf/boards/nordic/thingy91x/thingy91x_common.dtsi` and `thingy91x_nrf9151_common.dtsi`
+- Pinned drivers: `west-workspace/ncs-v3.2.0/zephyr/drivers/sensor/adi/adxl367/`, `.../bosch/bmi270/`, `.../bosch/bmm350/`, `.../bosch/bme680/`
+- Fuel gauge example: `west-workspace/ncs-v3.2.0/nrf/samples/pmic/native/npm13xx_fuel_gauge/`
+- [Nordic Thingy:91 X motion sensors](https://docs.nordicsemi.com/r/bundle/ug_thingy91x/page/ug/thingy91x/hw_description/motion_sensors.html)
+- [Zephyr sensor channels](https://docs.zephyrproject.org/latest/hardware/peripherals/sensor/channels.html)

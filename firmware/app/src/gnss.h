@@ -16,6 +16,7 @@ struct gl_gnss_fix {
     double longitude;
     double accuracy_m;
     bool valid;
+    unsigned year, month, day, hour, minute, second, millisecond;
 };
 
 /* Collect one modem GNSS fix, bounded by timeout_ms. Caller must initialize

@@ -1,0 +1,4 @@
+&magnetometer {
+	status = "okay";
+	zephyr,deferred-init;
+};

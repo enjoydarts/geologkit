@@ -38,7 +38,7 @@ static void inform_charging_state(int status)
     } else if (status & NPM13XX_CHARGE_CV_MASK) {
         charge_state = NRF_FUEL_GAUGE_CHARGE_STATE_CV;
     }
-    const union nrf_fuel_gauge_ext_state_info_data state = {.charge_state = charge_state};
+    union nrf_fuel_gauge_ext_state_info_data state = {.charge_state = charge_state};
     (void)nrf_fuel_gauge_ext_state_update(NRF_FUEL_GAUGE_EXT_STATE_INFO_CHARGE_STATE_CHANGE, &state);
 }
 
@@ -158,6 +158,9 @@ static gl_health sample_health(void)
 
 int main(void)
 {
+#if defined(CONFIG_GEOLOGKIT_MOTION_PROBE)
+    printk("GEOLOGKIT_MOTION_PROBE {\"event\":\"main_started\"}\n");
+#endif
     const uint64_t boot_nonce = ((uint64_t)sys_rand32_get() << 32) | sys_rand32_get();
     gl_batch_encoder encoder = {
         .boot_nonce = boot_nonce,

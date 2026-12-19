@@ -1,0 +1,55 @@
+#ifndef GEOLOGKIT_MOTION_H
+#define GEOLOGKIT_MOTION_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* A stream represents one physical sensor and one bounded collection window. */
+#define GL_MOTION_MAX_SAMPLES 8192u
+
+typedef struct {
+    uint32_t max_samples;
+    uint32_t count;
+    uint32_t drop_count;
+    uint64_t window_duration_ms;
+    uint64_t first_timestamp_ms;
+    uint64_t last_timestamp_ms;
+    double nominal_odr_hz;
+    double mean[3];
+    double m2[3];
+    double min[3];
+    double max[3];
+    double norm_mean;
+    double norm_m2;
+    double norm_peak;
+    bool started;
+} gl_motion_stats;
+
+typedef struct {
+    bool has_samples;
+    uint32_t sample_count;
+    uint32_t drop_count;
+    uint64_t first_timestamp_ms;
+    uint64_t last_timestamp_ms;
+    double mean[3];
+    double min[3];
+    double max[3];
+    double population_variance[3];
+    double norm_mean;
+    double norm_peak;
+    double actual_odr_hz;
+    double coverage_pct;
+} gl_motion_summary;
+
+/* max_samples is clamped to GL_MOTION_MAX_SAMPLES. A zero window duration
+ * disables coverage reporting; a zero nominal ODR also disables coverage. */
+int gl_motion_init(gl_motion_stats *stats, uint32_t max_samples,
+                   uint64_t window_duration_ms, double nominal_odr_hz);
+/* Adds one real XYZ observation. Invalid/non-finite values, non-increasing
+ * timestamps and capacity overflow are counted as drops and return -1. */
+int gl_motion_add_xyz(gl_motion_stats *stats, uint64_t monotonic_ms,
+                      const double xyz[3]);
+/* Empty streams return a valid summary with has_samples=false and zero values. */
+int gl_motion_finish(const gl_motion_stats *stats, gl_motion_summary *summary);
+
+#endif

@@ -18,5 +18,7 @@ wrangler.remote.local.jsonc
 .DS_Store
 west-workspace/
 firmware/core_test
+firmware/motion_stats_test
+firmware/motion_capture_test
 firmware/core
 .cloudflare/
