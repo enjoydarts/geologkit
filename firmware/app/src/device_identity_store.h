@@ -38,6 +38,16 @@ int gl_identity_store_begin_pending(struct gl_device_identity_store *store,
 				    const char *apn, const uint8_t sim_digest[32]);
 int gl_identity_store_store_public_der(struct gl_device_identity_store *store,
 				       const uint8_t *public_der, size_t public_der_len);
+/* Rebind candidate is separate; interrupted rebind preserves the active tuple. */
+int gl_identity_store_begin_rebind(struct gl_device_identity_store *store,
+				   const char *uuid, enum gl_provision_profile profile,
+				   const char *apn, const uint8_t sim_digest[32]);
+int gl_identity_store_load_rebind(struct gl_device_identity_store *store,
+				  struct gl_device_identity_snapshot *snapshot);
+int gl_identity_store_activate_rebind(struct gl_device_identity_store *store,
+				      bool verified_enrollment_ack, bool explicit_start,
+				      const char *uuid, const uint8_t sim_digest[32]);
+int gl_identity_store_cancel_rebind(struct gl_device_identity_store *store);
 int gl_identity_store_activate(struct gl_device_identity_store *store,
 			      bool verified_enrollment_ack, bool explicit_start,
 			      const char *uuid, const uint8_t sim_digest[32]);

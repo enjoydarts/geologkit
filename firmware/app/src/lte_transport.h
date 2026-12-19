@@ -6,7 +6,13 @@
 #include <stdint.h>
 
 #define GL_LTE_MAX_BATCH_BYTES 65536U
+#if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK) && defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY)
+/* This build sends at most 30 record IDs per envelope. Allow the complete
+ * bounded acknowledgement and headers without reserving the standard 16 KiB. */
+#define GL_LTE_MAX_RESPONSE_BYTES 8192U
+#else
 #define GL_LTE_MAX_RESPONSE_BYTES 16384U
+#endif
 #define GL_LTE_UUID_MAX 36U
 #define GL_LTE_TOKEN_MAX 512U
 

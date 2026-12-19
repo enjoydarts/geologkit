@@ -52,8 +52,9 @@ def read_status(port, prefix: str):
     pattern = re.compile(re.escape(prefix.encode("ascii")) + rb":(OK|ERR)")
 
     def report_safe_diagnostic(raw: bytes):
-        marker = b"GEOLOGKIT_PROVISION "
-        if not raw.startswith(marker):
+        markers = (b"GEOLOGKIT_PROVISION ", b"GEOLOGKIT_IDENTITY ")
+        marker = next((value for value in markers if raw.startswith(value)), None)
+        if marker is None:
             return
         try:
             value = json.loads(raw[len(marker) :])
@@ -72,6 +73,10 @@ def read_status(port, prefix: str):
             "gnss_restore_error",
             "rejected",
             "vault_restore",
+            "prepare_failed",
+            "restore_failed",
+            "stop_persist_failed",
+            "enrollment",
         }
         status = value.get("status")
         if status in stages and -32768 <= value["code"] <= 32767:
@@ -153,7 +158,7 @@ def main():
     parser.add_argument("--configure-only", action="store_true", help="provision and SIM-bind without enabling LTE sends")
     controls = parser.add_mutually_exclusive_group()
     controls.add_argument("--start-only", action="store_true", help="start a restored configuration")
-    controls.add_argument("--stop", action="store_true", help="stop sending and clear active RAM credentials")
+    controls.add_argument("--stop", action="store_true", help="stop sending and persist the stopped state when supported")
     controls.add_argument("--attestation-clipboard", action="store_true", help="copy the device identity attestation to the macOS clipboard before LTE starts")
     args = parser.parse_args()
 

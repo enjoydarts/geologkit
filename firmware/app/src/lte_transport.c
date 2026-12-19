@@ -12,6 +12,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/net/socket.h>
 #include <zephyr/net/tls_credentials.h>
+#include <zephyr/sys/printk.h>
 #include <modem/lte_lc.h>
 
 #define API_HOST "api.geologkit.com"
@@ -174,6 +175,7 @@ int gl_lte_transport_post(const struct gl_lte_request *request,
 		return -EBUSY;
 	}
 	response->stage = GL_LTE_STAGE_SYSTEM_MODE;
+	printk("GEOLOGKIT_LTE {\"status\":\"system_mode\"}\n");
 	/* Preserve combined LTE+GNSS modes; never silently switch to LTE-only. */
 	enum lte_lc_system_mode current_mode;
 	err = lte_lc_system_mode_get(&current_mode, NULL);
@@ -211,6 +213,7 @@ int gl_lte_transport_post(const struct gl_lte_request *request,
 	/* Match the requested radio profile only when the caller authorized attach. */
 	if (request->allow_network_attach) {
 		response->stage = GL_LTE_STAGE_ATTACH;
+		printk("GEOLOGKIT_LTE {\"status\":\"attach_check\"}\n");
 		registration_result = -ETIMEDOUT;
 		registration_status = LTE_LC_NW_REG_NOT_REGISTERED;
 		err = lte_lc_nw_reg_status_get(&registration_status);
@@ -219,6 +222,7 @@ int gl_lte_transport_post(const struct gl_lte_request *request,
 		    registration_status != LTE_LC_NW_REG_REGISTERED_ROAMING) {
 			k_sem_reset(&registration_sem);
 			int64_t attach_start_ms = k_uptime_get();
+			printk("GEOLOGKIT_LTE {\"status\":\"attach_start\"}\n");
 			err = lte_lc_connect_async(registration_event);
 			if (err) {
 				response->attach_duration_ms = (uint32_t)(k_uptime_get() - attach_start_ms);
@@ -271,6 +275,7 @@ int gl_lte_transport_post(const struct gl_lte_request *request,
 	int remain = (int)(deadline - k_uptime_get());
 	if (remain <= 0) { err = -ETIMEDOUT; goto unlock; }
 	response->stage = GL_LTE_STAGE_DNS;
+	printk("GEOLOGKIT_LTE {\"status\":\"dns\"}\n");
 	struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM };
 	struct addrinfo *result = NULL;
 	err = zsock_getaddrinfo(API_HOST, API_PORT, &hints, &result);
@@ -278,6 +283,7 @@ int gl_lte_transport_post(const struct gl_lte_request *request,
 	remain = (int)(deadline - k_uptime_get());
 	if (remain <= 0) { zsock_freeaddrinfo(result); err = -ETIMEDOUT; goto unlock; }
 	response->stage = GL_LTE_STAGE_SOCKET;
+	printk("GEOLOGKIT_LTE {\"status\":\"socket\"}\n");
 	int fd = zsock_socket(result->ai_family, result->ai_socktype, IPPROTO_TLS_1_2);
 	if (fd < 0) { err = -errno; zsock_freeaddrinfo(result); goto unlock; }
 	response->stage = GL_LTE_STAGE_TLS_SETUP;
@@ -292,6 +298,7 @@ int gl_lte_transport_post(const struct gl_lte_request *request,
 		err = -errno; goto done;
 	}
 	response->stage = GL_LTE_STAGE_TLS_CONNECT;
+	printk("GEOLOGKIT_LTE {\"status\":\"tls_connect\"}\n");
 	if (zsock_connect(fd, result->ai_addr, result->ai_addrlen) < 0) { err = -errno; goto done; }
 	if (k_uptime_get() >= deadline) { err = -ETIMEDOUT; goto done; }
 	const char *authorization = request->bearer_token;
@@ -324,11 +331,13 @@ int gl_lte_transport_post(const struct gl_lte_request *request,
 		goto done;
 	}
 	response->stage = GL_LTE_STAGE_HTTP_SEND;
+	printk("GEOLOGKIT_LTE {\"status\":\"http_send\"}\n");
 	err = send_all(fd, headers, (size_t)hlen, deadline);
 	memset(headers, 0, sizeof(headers));
 	if (!err) err = send_all(fd, request->batch_json, request->batch_len, deadline);
 	if (!err) {
 		response->stage = GL_LTE_STAGE_HTTP_RESPONSE;
+		printk("GEOLOGKIT_LTE {\"status\":\"http_response\"}\n");
 		err = receive_response(fd, response, deadline);
 	}
 done:

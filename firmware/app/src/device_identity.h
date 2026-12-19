@@ -13,11 +13,12 @@
 #define GL_DEVICE_IDENTITY_JWT_MAX 1024U
 
 /*
- * Create (or recover the public part of) a modem-resident ES256 client key
+ * Create a modem-resident ES256 client key when its dedicated tag is empty
  * and return the DER SubjectPublicKeyInfo bytes. Uses %KEYGEN response type 1;
  * the modem private key never leaves the modem. Caller must persist/register
- * the returned key before treating enrollment as complete. Requires LTE/GNSS
- * inactive. It never replaces or deletes a key.
+ * the returned public key before treating enrollment as complete. Requires
+ * LTE/GNSS inactive. A pre-existing key with missing public metadata requires
+ * explicit recovery; this function must not be called again on that tag.
  */
 int gl_device_identity_keygen_public_der(uint8_t *public_der,
 					 size_t public_der_capacity,

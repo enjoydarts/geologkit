@@ -46,6 +46,7 @@ struct gl_provision_snapshot {
 	bool send_enabled;
 	bool identity_auth;
 	bool identity_pending;
+	bool identity_rebind_pending;
 };
 
 /* Rejects unsupported SIM profiles and malformed fields without side effects. */

@@ -10,12 +10,14 @@
 #include <date_time.h>
 #include <modem/location.h>
 #include <modem/lte_lc.h>
+#include <modem/modem_key_mgmt.h>
 #include <zephyr/drivers/flash.h>
 #include <zephyr/fs/nvs.h>
 #include <zephyr/kernel.h>
 #include <zephyr/storage/flash_map.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/crc.h>
+#include <zephyr/sys/printk.h>
 
 #define GL_LF_RECORD_ID 0x4A10U
 #define GL_LF_MAGIC 0x474C4631U /* GLF1 */
@@ -184,6 +186,15 @@ static void location_event_handler(const struct location_event_data *event)
 int gl_location_fallback_init(uint8_t partition_id)
 {
 	if (initialized) return -EALREADY;
+	bool ca_present = false, key_present = false;
+	int credential_rc = modem_key_mgmt_exists(CONFIG_NRF_CLOUD_SEC_TAG,
+		MODEM_KEY_MGMT_CRED_TYPE_CA_CHAIN, &ca_present);
+	if (!credential_rc) credential_rc = modem_key_mgmt_exists(CONFIG_NRF_CLOUD_SEC_TAG,
+		MODEM_KEY_MGMT_CRED_TYPE_PRIVATE_CERT, &key_present);
+	printk("GEOLOGKIT_GROUNDFIX {\"status\":\"credentials\",\"ca\":%s,\"key\":%s,\"code\":%d}\n",
+		ca_present ? "true" : "false", key_present ? "true" : "false", credential_rc);
+	if (credential_rc) return credential_rc;
+	if (!ca_present || !key_present) return -ENOENT;
 	int rc = flash_area_open(partition_id, &budget_area);
 	if (rc) return rc;
 	if (!flash_area_device_is_ready(budget_area)) { rc = -ENODEV; goto fail; }

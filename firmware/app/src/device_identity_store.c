@@ -7,6 +7,7 @@
 #include <zephyr/storage/flash_map.h>
 
 #define IDENTITY_RECORD_ID 0x7400U
+#define IDENTITY_REBIND_RECORD_ID 0x7401U
 #define IDENTITY_MAGIC 0x47494431U
 #define IDENTITY_VERSION 1U
 
@@ -77,19 +78,30 @@ static int rec_valid(const struct identity_record *r)
 	return 0;
 }
 
-static int rec_read(struct gl_device_identity_store *s, struct identity_record *r)
+static int rec_read_at(struct gl_device_identity_store *s, uint16_t id, struct identity_record *r)
 {
-	ssize_t n = nvs_read(&s->fs, IDENTITY_RECORD_ID, r, sizeof(*r));
+	ssize_t n = nvs_read(&s->fs, id, r, sizeof(*r));
 	if (n < 0) return (int)n;
 	return (size_t)n == sizeof(*r) ? rec_valid(r) : -EBADMSG;
 }
 
-static int rec_write(struct gl_device_identity_store *s, struct identity_record *r)
+static int rec_read(struct gl_device_identity_store *s, struct identity_record *r)
+{
+	return rec_read_at(s, IDENTITY_RECORD_ID, r);
+}
+
+static int rec_write_at(struct gl_device_identity_store *s, uint16_t id,
+			struct identity_record *r)
 {
 	r->magic = IDENTITY_MAGIC; r->version = IDENTITY_VERSION; r->length = sizeof(*r);
 	r->crc = rec_crc(r);
-	ssize_t n = nvs_write(&s->fs, IDENTITY_RECORD_ID, r, sizeof(*r));
+	ssize_t n = nvs_write(&s->fs, id, r, sizeof(*r));
 	return n < 0 ? (int)n : ((size_t)n == sizeof(*r) || n == 0 ? 0 : -EIO);
+}
+
+static int rec_write(struct gl_device_identity_store *s, struct identity_record *r)
+{
+	return rec_write_at(s, IDENTITY_RECORD_ID, r);
 }
 
 static int usable(struct gl_device_identity_store *s)
@@ -196,6 +208,108 @@ int gl_identity_store_store_public_der(struct gl_device_identity_store *s,
 	return rc;
 }
 
+int gl_identity_store_begin_rebind(struct gl_device_identity_store *s, const char *uuid,
+				   enum gl_provision_profile profile, const char *apn,
+				   const uint8_t sim_digest[32])
+{
+	if (usable(s) || !uuid_valid(uuid) || !binding_valid(profile, apn) || !sim_digest)
+		return -EINVAL;
+	struct identity_record active, pending;
+	k_mutex_lock(&s->lock, K_FOREVER);
+	int rc = rec_read(s, &active);
+	if (!rc && (active.state != GL_IDENTITY_STORE_ACTIVE || active.started ||
+		    strcmp(active.uuid, uuid) != 0)) rc = -EPERM;
+	if (!rc && active.profile == (uint8_t)profile && strcmp(active.apn, apn) == 0 &&
+	    memcmp(active.sim_digest, sim_digest, 32U) == 0) rc = -EALREADY;
+	if (!rc) {
+		int pending_rc = rec_read_at(s, IDENTITY_REBIND_RECORD_ID, &pending);
+		if (pending_rc != 0 && pending_rc != -ENOENT) rc = pending_rc;
+		else if (pending_rc == 0 &&
+			 (pending.state != GL_IDENTITY_STORE_PENDING ||
+			  strcmp(pending.uuid, uuid) != 0)) rc = -EBADMSG;
+	}
+	if (!rc) {
+		memset(&pending, 0, sizeof(pending));
+		strcpy(pending.uuid, uuid);
+		pending.profile = (uint8_t)profile;
+		strcpy(pending.apn, apn);
+		memcpy(pending.sim_digest, sim_digest, 32U);
+		memcpy(pending.public_der, active.public_der, active.public_der_len);
+		pending.public_der_len = active.public_der_len;
+		pending.state = GL_IDENTITY_STORE_PENDING;
+		pending.started = 0U;
+		rc = rec_write_at(s, IDENTITY_REBIND_RECORD_ID, &pending);
+	}
+	k_mutex_unlock(&s->lock);
+	memset(&active, 0, sizeof(active));
+	memset(&pending, 0, sizeof(pending));
+	return rc;
+}
+
+int gl_identity_store_load_rebind(struct gl_device_identity_store *s,
+				  struct gl_device_identity_snapshot *out)
+{
+	if (usable(s) || !out) return -EINVAL;
+	struct identity_record pending;
+	k_mutex_lock(&s->lock, K_FOREVER);
+	int rc = rec_read_at(s, IDENTITY_REBIND_RECORD_ID, &pending);
+	if (!rc && pending.state != GL_IDENTITY_STORE_PENDING) rc = -EBADMSG;
+	if (!rc) {
+		memset(out, 0, sizeof(*out));
+		memcpy(out->device_uuid, pending.uuid, sizeof(pending.uuid));
+		out->profile = (enum gl_provision_profile)pending.profile;
+		memcpy(out->apn, pending.apn, sizeof(pending.apn));
+		memcpy(out->sim_digest, pending.sim_digest, sizeof(pending.sim_digest));
+		memcpy(out->public_der, pending.public_der, sizeof(pending.public_der));
+		out->public_der_len = pending.public_der_len;
+		out->state = GL_IDENTITY_STORE_PENDING;
+	} else memset(out, 0, sizeof(*out));
+	k_mutex_unlock(&s->lock);
+	memset(&pending, 0, sizeof(pending));
+	return rc;
+}
+
+int gl_identity_store_activate_rebind(struct gl_device_identity_store *s, bool ack, bool start,
+				      const char *uuid, const uint8_t sim_digest[32])
+{
+	if (usable(s) || !ack || !start || !uuid_valid(uuid) || !sim_digest) return -EACCES;
+	struct identity_record active, pending;
+	k_mutex_lock(&s->lock, K_FOREVER);
+	int rc = rec_read(s, &active);
+	if (!rc && (active.state != GL_IDENTITY_STORE_ACTIVE || active.started ||
+		    strcmp(active.uuid, uuid) != 0)) rc = -EPERM;
+	if (!rc) rc = rec_read_at(s, IDENTITY_REBIND_RECORD_ID, &pending);
+	if (!rc && (pending.state != GL_IDENTITY_STORE_PENDING ||
+		    strcmp(pending.uuid, uuid) != 0 ||
+		    memcmp(pending.sim_digest, sim_digest, 32U) != 0 ||
+		    pending.public_der_len != active.public_der_len ||
+		    memcmp(pending.public_der, active.public_der, active.public_der_len) != 0))
+		rc = -EPERM;
+	if (!rc) {
+		pending.state = GL_IDENTITY_STORE_ACTIVE;
+		pending.started = 1U;
+		rc = rec_write(s, &pending); /* Single-record promotion keeps old state until ACK+START. */
+		if (!rc) {
+			/* A leftover candidate is ignored after promotion and can be replaced on retry. */
+			(void)nvs_delete(&s->fs, IDENTITY_REBIND_RECORD_ID);
+		}
+	}
+	k_mutex_unlock(&s->lock);
+	memset(&active, 0, sizeof(active));
+	memset(&pending, 0, sizeof(pending));
+	return rc;
+}
+
+int gl_identity_store_cancel_rebind(struct gl_device_identity_store *s)
+{
+	if (usable(s)) return -EINVAL;
+	k_mutex_lock(&s->lock, K_FOREVER);
+	int rc = nvs_delete(&s->fs, IDENTITY_REBIND_RECORD_ID);
+	if (rc == -ENOENT) rc = 0;
+	k_mutex_unlock(&s->lock);
+	return rc;
+}
+
 int gl_identity_store_activate(struct gl_device_identity_store *s, bool ack, bool start,
 			      const char *uuid, const uint8_t sim_digest[32])
 {
@@ -242,6 +356,9 @@ int gl_identity_store_clear(struct gl_device_identity_store *s)
 	k_mutex_lock(&s->lock, K_FOREVER);
 	int rc = nvs_delete(&s->fs, IDENTITY_RECORD_ID);
 	if (rc == -ENOENT) rc = 0;
+	int pending_rc = nvs_delete(&s->fs, IDENTITY_REBIND_RECORD_ID);
+	if (pending_rc == -ENOENT) pending_rc = 0;
+	if (!rc) rc = pending_rc;
 	k_mutex_unlock(&s->lock);
 	return rc;
 }

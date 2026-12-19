@@ -19,6 +19,14 @@ config GEOLOGKIT_MOTION_PROBE
 	  ADXL367, BMI270, and BMM350 sensors. Enable only with the dedicated
 	  motion-probe config and devicetree overlay; it does not emit telemetry.
 
+config GEOLOGKIT_MOTION_TELEMETRY
+	bool "Autonomous low-power ADXL367 motion summaries"
+	depends on GEOLOGKIT_AUTONOMOUS_UPLINK && SENSOR
+	default n
+	help
+	  Sample the Thingy:91 X ADXL367 in bounded five-second windows and queue
+	  validated motion summary records for the normal LTE telemetry uplink.
+
 config GEOLOGKIT_GNSS_PROBE
 	bool "Experimental GNSS USB diagnostic probe"
 	depends on GEOLOGKIT_GNSS && LTE_LINK_CONTROL

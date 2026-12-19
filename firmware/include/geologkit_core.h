@@ -41,6 +41,17 @@ typedef struct {
     const char *test_run_id;
 } gl_observation_time;
 typedef struct { double latitude, longitude, accuracy_m; bool has_accuracy; const char *method; const char *status; } gl_location;
+typedef struct {
+    uint64_t window_start_monotonic_ms;
+    uint64_t window_end_monotonic_ms;
+    uint32_t sample_count;
+    uint32_t drop_count;
+    double mean[3], min[3], max[3], variance[3];
+    double actual_odr_hz;
+    double norm_peak;
+    bool has_samples;
+    bool partial;
+} gl_motion_telemetry_summary;
 typedef struct { double temperature_c, humidity_pct, pressure_hpa; bool has_temperature, has_humidity, has_pressure; const char *status; } gl_environment;
 /* The nPM13xx sensor API returns current in amperes; telemetry is in mA. */
 static inline double gl_power_current_a_to_ma(double current_a)
@@ -72,4 +83,7 @@ typedef struct {
 int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
                     const gl_location *location, const gl_environment *environment,
                     const gl_health *health, char *output, size_t capacity, size_t *written);
+int gl_encode_motion_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
+                           const gl_motion_telemetry_summary *summary,
+                           char *output, size_t capacity, size_t *written);
 #endif

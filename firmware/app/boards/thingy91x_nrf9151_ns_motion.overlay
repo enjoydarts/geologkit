@@ -1,0 +1,8 @@
+/* Reuse board-defined bus pins and keep the low-power accel only enabled. */
+&i2c2 {
+	status = "okay";
+};
+
+&accelerometer_lp {
+	status = "okay";
+};

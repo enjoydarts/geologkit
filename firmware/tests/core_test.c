@@ -62,10 +62,31 @@ static void test_telemetry(bool fixture_only) {
  health.power.battery_current_ma = 10001.0;
  assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) != 0);
 }
+static void test_motion_telemetry(void) {
+ gl_batch_encoder encoder = { .boot_nonce = UINT64_C(0xdecade1234567890), .sequence = UINT32_C(0x80000000), .firmware_version = "0.1.5" };
+ gl_observation_time time = { .monotonic_ms = 65000, .timestamp_known = false, .time_quality = "unknown" };
+ gl_motion_telemetry_summary summary = {
+     .window_start_monotonic_ms = 60000, .window_end_monotonic_ms = 65000,
+     .sample_count = 23, .drop_count = 2, .actual_odr_hz = 4.6, .norm_peak = 10.1,
+     .mean = { .1, .2, 9.8 }, .min = { 0, .1, 9.7 }, .max = { .2, .3, 9.9 },
+     .variance = { .01, .01, .01 }, .has_samples = true, .partial = true,
+ };
+ char json[2048]; size_t length;
+ assert(gl_encode_motion_batch(&encoder, &time, &summary, json, 128, &length) != 0);
+ assert(length == 0 && encoder.sequence == UINT32_C(0x80000000));
+ assert(gl_encode_motion_batch(&encoder, &time, &summary, json, sizeof json, &length) == 0);
+ assert(length == strlen(json) && encoder.sequence == UINT32_C(0x80000001));
+ assert(strstr(json, "\"kind\":\"motion_summary\"") && strstr(json, "\"status\":\"partial\""));
+ assert(strstr(json, "\"boot_id\":\"decade1234567890\"") && strstr(json, "\"accel\":23"));
+ assert(strstr(json, "\"quality_flags\":[]") && strstr(json, "\"algorithm_version\":\"welford-v1\""));
+ summary.has_samples = false;
+ assert(gl_encode_motion_batch(&encoder, &time, &summary, json, sizeof json, &length) != 0);
+}
 int main(int argc, char **argv) {
  assert(gl_power_current_a_to_ma(-0.012375) == -12.375);
  if (argc == 2 && strcmp(argv[1], "--fixture") == 0) { test_telemetry(true); return 0; }
  test_telemetry(false);
+ test_motion_telemetry();
  gl_test_budget b; assert(!gl_budget_start(&b, 0, 1000000, false));
  assert(gl_budget_start(&b, 100, 1000, true)); assert(gl_budget_charge(&b, 200, 300));
  assert(b.used_bytes == 600); assert(!gl_budget_charge(&b, 500, 0)); assert(!b.active);

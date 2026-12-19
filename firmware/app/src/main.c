@@ -14,6 +14,9 @@
 #include <zephyr/sys/timeutil.h>
 #include "autonomous_uplink.h"
 #include "gnss.h"
+#if defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY)
+extern void gl_motion_telemetry_start(const gl_batch_encoder *encoder);
+#endif
 #endif
 #if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
 #include "power_policy.h"
@@ -588,6 +591,9 @@ int main(void)
         .sequence = 0,
         .firmware_version = FIRMWARE_VERSION,
     };
+#if defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY)
+    gl_motion_telemetry_start(&encoder);
+#endif
 
     if (!device_is_ready(sensor)) {
         printk("BME680 device unavailable; environmental records will report error\n");

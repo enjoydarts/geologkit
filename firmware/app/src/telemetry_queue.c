@@ -455,6 +455,56 @@ int gl_telemetry_queue_peek_after(struct gl_telemetry_queue *q, uint32_t sequenc
     return rc;
 }
 
+struct visit_ref {
+    uint32_t sequence;
+    unsigned slot;
+};
+
+int gl_telemetry_queue_visit_oldest(struct gl_telemetry_queue *q, size_t limit,
+                                    struct gl_telemetry_batch *scratch,
+                                    gl_telemetry_queue_visitor visitor, void *context)
+{
+    enum { MAX_VISIT = 32 };
+    if (usable(q) || !scratch || !visitor || limit == 0 || limit > MAX_VISIT) return -EINVAL;
+    struct visit_ref refs[MAX_VISIT];
+    size_t ref_count = 0;
+    uint8_t *raw = q->scratch;
+    int rc = 0;
+    k_mutex_lock(&q->lock, K_FOREVER);
+    for (unsigned slot = 0; slot < GL_TQ_CAPACITY; ++slot) {
+        struct slot_info info = {0};
+        rc = slot_read(q, slot, raw, &info);
+        if (rc == -ENOENT) { rc = 0; continue; }
+        if (rc) break;
+
+        size_t insert = 0;
+        while (insert < ref_count && refs[insert].sequence < info.sequence) ++insert;
+        if (insert >= limit) continue;
+        if (ref_count < limit) ++ref_count;
+        for (size_t move = ref_count - 1; move > insert; --move) refs[move] = refs[move - 1];
+        refs[insert] = (struct visit_ref){ .sequence = info.sequence, .slot = slot };
+    }
+    for (size_t i = 0; !rc && i < ref_count; ++i) {
+        struct slot_info info = {0};
+        rc = slot_read(q, refs[i].slot, raw, &info);
+        if (rc) break;
+        if (info.sequence != refs[i].sequence) { rc = -EILSEQ; break; }
+        memset(scratch, 0, sizeof(*scratch));
+        memcpy(scratch->id, info.id, strlen(info.id) + 1);
+        scratch->queue_sequence = info.sequence;
+        scratch->record_count = info.record_count;
+        memcpy(scratch->record_ids, info.record_ids, sizeof(scratch->record_ids));
+        scratch->payload_len = info.payload_len;
+        memcpy(scratch->payload, raw + info.payload_offset, info.payload_len);
+        scratch->payload[info.payload_len] = '\0';
+        int visitor_rc = visitor(scratch, context);
+        if (visitor_rc == 1) break;
+        if (visitor_rc < 0) rc = visitor_rc;
+    }
+    k_mutex_unlock(&q->lock);
+    return rc;
+}
+
 int gl_telemetry_queue_peek_run(struct gl_telemetry_queue *q, const char *run_id,
                                 struct gl_telemetry_batch *batch)
 {
@@ -484,6 +534,50 @@ static int ack_internal(struct gl_telemetry_queue *q, const char *run_id,
 int gl_telemetry_queue_ack(struct gl_telemetry_queue *q, uint32_t sequence, const char *batch_id)
 {
     return ack_internal(q, NULL, sequence, batch_id);
+}
+
+int gl_telemetry_queue_ack_many(struct gl_telemetry_queue *q, const uint32_t *sequences,
+                                const char *const *batch_ids, size_t count)
+{
+    enum { MAX_ACK = 32 };
+    if (usable(q) || !sequences || !batch_ids || !count || count > MAX_ACK) return -EINVAL;
+    struct visit_ref refs[MAX_ACK];
+    char ids[MAX_ACK][GL_TQ_ID_MAX + 1];
+    size_t found = 0;
+    int rc = 0;
+    k_mutex_lock(&q->lock, K_FOREVER);
+    for (unsigned slot = 0; slot < GL_TQ_CAPACITY; ++slot) {
+        struct slot_info info = {0};
+        rc = slot_read(q, slot, q->scratch, &info);
+        if (rc == -ENOENT) { rc = 0; continue; }
+        if (rc) break;
+        size_t insert = 0;
+        while (insert < found && refs[insert].sequence < info.sequence) ++insert;
+        if (insert >= count) continue;
+        if (found < count) ++found;
+        for (size_t move = found - 1; move > insert; --move) {
+            refs[move] = refs[move - 1];
+            memcpy(ids[move], ids[move - 1], sizeof(ids[move]));
+        }
+        refs[insert] = (struct visit_ref){ .sequence = info.sequence, .slot = slot };
+        memcpy(ids[insert], info.id, strlen(info.id) + 1);
+    }
+    if (!rc && found < count) rc = -ENOENT;
+    for (size_t i = 0; !rc && i < count; ++i) {
+        if (!batch_ids[i] || !batch_ids[i][0] || strlen(batch_ids[i]) > GL_TQ_ID_MAX) {
+            rc = -EINVAL;
+            break;
+        }
+        if (refs[i].sequence != sequences[i] || strcmp(ids[i], batch_ids[i])) rc = -EPERM;
+    }
+    if (!rc) {
+        for (size_t i = 0; i < count; ++i) {
+            rc = nvs_delete(&q->fs, TQ_SLOT_BASE + refs[i].slot);
+            if (rc) break;
+        }
+    }
+    k_mutex_unlock(&q->lock);
+    return rc;
 }
 
 int gl_telemetry_queue_ack_run(struct gl_telemetry_queue *q, const char *run_id,

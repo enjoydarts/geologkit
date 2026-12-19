@@ -34,11 +34,20 @@
 #endif
 
 #define UPLOAD_INTERVAL_SECONDS 300u
+#if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK) && defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY)
+/* Motion adds five normal batches per dispatch. Allow another request in the
+ * same LTE session while retaining the smaller RAM-bounded envelopes. */
+#define UPLOAD_BURST_MAX 3u
+#else
 #define UPLOAD_BURST_MAX 2u
+#endif
 #if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
 /* The Wi-Fi scan/REST SDK occupies additional static RAM. Preserve bounded
  * bursts and queue durability with smaller individual HTTPS envelopes. */
-#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY) && defined(CONFIG_GEOLOGKIT_STATUS_LED)
+#if defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY)
+#define UPLOAD_BATCH_MAX 10u
+#define UPLOAD_PAYLOAD_MAX 8192u
+#elif defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY) && defined(CONFIG_GEOLOGKIT_STATUS_LED)
 #define UPLOAD_BATCH_MAX 12u
 #define UPLOAD_PAYLOAD_MAX 12288u
 #else
@@ -195,42 +204,45 @@ void gl_autonomous_queue_health(gl_health *health)
     }
 }
 
+/* Preserve the CRC-checked bytes of each individual observation while the
+ * queue visitor walks a single ordered snapshot of the oldest entries. */
+static int append_upload_batch(const struct gl_telemetry_batch *item, void *context)
+{
+    size_t *offset = context;
+    bool first = upload_batch_count == 0;
+    const char *records = strstr(item->payload, "\"records\":[");
+    if (!records || item->payload_len < 2 ||
+        strcmp(item->payload + item->payload_len - 2, "]}") != 0) return -EBADMSG;
+    records += sizeof("\"records\":[") - 1;
+    const char *end = item->payload + item->payload_len - 2;
+    const char *begin = first ? item->payload : records;
+    if (records >= end || begin >= end) return -EBADMSG;
+    size_t fragment_len = (size_t)(end - begin);
+    if (fragment_len + !first + UPLOAD_METADATA_RESERVE > sizeof(upload_payload) - *offset ||
+        item->record_count > UPLOAD_RECORD_MAX - upload_record_count) return first ? -EMSGSIZE : 1;
+    if (!first) upload_payload[(*offset)++] = ',';
+    memcpy(upload_payload + *offset, begin, fragment_len);
+    *offset += fragment_len;
+    upload_batches[upload_batch_count].sequence = item->queue_sequence;
+    strcpy(upload_batches[upload_batch_count].batch_id, item->id);
+    ++upload_batch_count;
+    for (size_t j = 0; j < item->record_count; ++j)
+        strcpy(upload_record_ids[upload_record_count++], item->record_ids[j]);
+    return 0;
+}
+
 /* Upload metadata is independent of the immutable, persisted observations. */
 static int make_upload_payload(const struct gl_provision_snapshot *provision, size_t *length)
 {
     upload_batch_count = 0;
     upload_record_count = 0;
     size_t offset = 0;
-    unsigned limit = provision->trial_only ? 1 : UPLOAD_BATCH_MAX;
-    for (unsigned i = 0; i < limit; ++i) {
-        /* Every queue payload is the CRC-checked output of the local encoder.
-         * Preserve the complete JSON bytes of each individual record. */
-        const char *records = strstr(pending_batch.payload, "\"records\":[");
-        if (!records || pending_batch.payload_len < 2 ||
-            strcmp(pending_batch.payload + pending_batch.payload_len - 2, "]}") != 0) return -EBADMSG;
-        records += sizeof("\"records\":[") - 1;
-        const char *end = pending_batch.payload + pending_batch.payload_len - 2;
-        const char *begin = i == 0 ? pending_batch.payload : records;
-        if (records >= end || begin >= end) return -EBADMSG;
-        size_t fragment_len = (size_t)(end - begin);
-        if (fragment_len + (i != 0) + UPLOAD_METADATA_RESERVE > sizeof(upload_payload) - offset ||
-            pending_batch.record_count > UPLOAD_RECORD_MAX - upload_record_count) {
-            if (i == 0) return -EMSGSIZE;
-            break;
-        }
-        if (i) upload_payload[offset++] = ',';
-        memcpy(upload_payload + offset, begin, fragment_len);
-        offset += fragment_len;
-        upload_batches[upload_batch_count].sequence = pending_batch.queue_sequence;
-        strcpy(upload_batches[upload_batch_count].batch_id, pending_batch.id);
-        ++upload_batch_count;
-        for (size_t j = 0; j < pending_batch.record_count; ++j)
-            strcpy(upload_record_ids[upload_record_count++], pending_batch.record_ids[j]);
-        if (i + 1 == limit) break;
-        int rc = gl_telemetry_queue_peek_after(&queue, pending_batch.queue_sequence, &pending_batch);
-        if (rc == -ENOENT) break;
-        if (rc) return rc;
-    }
+    int rc;
+    if (provision->trial_only) rc = append_upload_batch(&pending_batch, &offset);
+    else rc = gl_telemetry_queue_visit_oldest(&queue, UPLOAD_BATCH_MAX, &pending_batch,
+                                            append_upload_batch, &offset);
+    if (rc < 0) return rc;
+    if (!upload_batch_count) return -ENOENT;
     int written;
     if (provision->trial_only) {
         written = snprintf(upload_payload + offset, sizeof(upload_payload) - offset,
@@ -311,6 +323,8 @@ static int upload_one(const struct gl_provision_snapshot *provision, bool attach
     size_t upload_len;
     int rc = make_upload_payload(provision, &upload_len);
     if (rc) return rc;
+    printk("GEOLOGKIT_UPLINK {\"status\":\"payload_ready\",\"batches\":%u,\"bytes\":%u}\n",
+           (unsigned)upload_batch_count, (unsigned)upload_len);
     uint32_t operation_budget = UPLOAD_OPERATION_BUDGET_MS;
     if (provision->trial_only) {
         int64_t remaining = provision->trial_deadline_ms - k_uptime_get();
@@ -354,12 +368,19 @@ static int upload_one(const struct gl_provision_snapshot *provision, bool attach
         server_time_uptime_ms = k_uptime_get();
         k_mutex_unlock(&clock_lock);
     }
-    for (size_t i = 0; i < upload_batch_count; ++i) {
-        if (provision->trial_only)
-            rc = gl_telemetry_queue_ack_run(&trial_queue, provision->test_run_id, upload_batches[i].sequence, upload_batches[i].batch_id);
-        else rc = gl_telemetry_queue_ack(&queue, upload_batches[i].sequence, upload_batches[i].batch_id);
-        if (rc) return rc;
+    if (provision->trial_only) {
+        rc = gl_telemetry_queue_ack_run(&trial_queue, provision->test_run_id,
+                                       upload_batches[0].sequence, upload_batches[0].batch_id);
+    } else {
+        uint32_t sequences[UPLOAD_BATCH_MAX];
+        const char *batch_ids[UPLOAD_BATCH_MAX];
+        for (size_t i = 0; i < upload_batch_count; ++i) {
+            sequences[i] = upload_batches[i].sequence;
+            batch_ids[i] = upload_batches[i].batch_id;
+        }
+        rc = gl_telemetry_queue_ack_many(&queue, sequences, batch_ids, upload_batch_count);
     }
+    if (rc) return rc;
     printk("GEOLOGKIT_UPLINK {\"status\":\"acknowledged\",\"records\":%u,\"batches\":%u}\n",
            (unsigned)upload_record_count, (unsigned)upload_batch_count);
     return 0;
@@ -656,8 +677,21 @@ static void uplink_worker(void *a, void *b, void *c)
         if (k_uptime_get() < next_attempt) goto idle;
         rc = peek_next(&provision);
         if (rc == -ENOENT) goto idle;
+        if (!rc) printk("GEOLOGKIT_UPLINK {\"status\":\"verify_sim\"}\n");
         if (!rc) rc = gl_provision_verify_current_sim();
-        if (!rc) rc = configure_pdn(&provision);
+        if (rc == -EAGAIN) {
+            /* Retain the active configuration when UICC access is temporarily unavailable. */
+            retry_waiting = true;
+            next_attempt = k_uptime_get() + 30000;
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+            gl_status_led_set_condition(GL_STATUS_LED_OFFLINE, true);
+#endif
+            goto idle;
+        }
+        if (!rc) {
+            printk("GEOLOGKIT_UPLINK {\"status\":\"configure_pdn\"}\n");
+            rc = configure_pdn(&provision);
+        }
         if (rc) goto stop;
 
         unsigned limit = provision.trial_only ? 1 : UPLOAD_BURST_MAX;
@@ -669,6 +703,7 @@ static void uplink_worker(void *a, void *b, void *c)
         for (unsigned sent = 0; sent < limit; ++sent) {
             if (!gl_provision_is_started() || !atomic_get(&power_upload_allowed)) break;
             memset(&response, 0, sizeof(response));
+            printk("GEOLOGKIT_UPLINK {\"status\":\"upload_begin\"}\n");
             rc = upload_one(&provision, sent == 0);
             http_status = response.http_status;
             retry_after = response.retry_after_s;

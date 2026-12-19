@@ -512,7 +512,9 @@ int gl_provision_identity_public_der(uint8_t *der, size_t capacity, size_t *leng
 		return -EPERM;
 	}
 	struct gl_device_identity_snapshot stored;
-	int rc = gl_identity_store_load(&identity_store, &stored);
+	int rc = provisioned.identity_rebind_pending ?
+		gl_identity_store_load_rebind(&identity_store, &stored) :
+		gl_identity_store_load(&identity_store, &stored);
 	if (!rc && (stored.state != GL_IDENTITY_STORE_PENDING ||
 		    strcmp(stored.device_uuid, provisioned.device_uuid) != 0 ||
 		    memcmp(stored.sim_digest, sim_digest, sizeof(sim_digest)) != 0 ||
@@ -546,10 +548,14 @@ int gl_provision_identity_activate(void)
 		k_mutex_unlock(&provision_lock);
 		return -EPERM;
 	}
-	int rc = gl_identity_store_activate(&identity_store, true, true,
-					   provisioned.device_uuid, sim_digest);
+	int rc = provisioned.identity_rebind_pending ?
+		gl_identity_store_activate_rebind(&identity_store, true, true,
+						  provisioned.device_uuid, sim_digest) :
+		gl_identity_store_activate(&identity_store, true, true,
+					    provisioned.device_uuid, sim_digest);
 	if (!rc) {
 		provisioned.identity_pending = false;
+		provisioned.identity_rebind_pending = false;
 		provisioned.identity_auth = true;
 		memset(provisioned.bearer_token, 0, sizeof(provisioned.bearer_token));
 	}
@@ -687,6 +693,7 @@ int gl_provision_apply(const struct gl_provision_config *c)
 	}
 	bool identity_pending = false;
 	bool identity_auth = false;
+	bool identity_rebind_pending = false;
 	bool discard_bearer = false;
 	#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY) && CONFIG_GEOLOGKIT_DEVICE_IDENTITY
 	if (!err && strcmp(c->profile, "onomondo_trial") != 0) {
@@ -699,15 +706,44 @@ int gl_provision_apply(const struct gl_provision_config *c)
 							      profile, c->apn, digest);
 		}
 		if (identity_rc == 0) {
-			uint8_t public_der[GL_DEVICE_IDENTITY_PUBLIC_DER_MAX] = {0};
-			size_t public_der_len = 0U;
-			identity_rc = gl_device_identity_keygen_public_der(public_der, sizeof(public_der),
+			struct gl_device_identity_snapshot stored;
+			memset(&stored, 0, sizeof(stored));
+			identity_rc = gl_identity_store_load(&identity_store, &stored);
+			if (!identity_rc && (stored.state != GL_IDENTITY_STORE_PENDING ||
+				    strcmp(stored.device_uuid, c->device_uuid) != 0 ||
+				    stored.profile != profile || strcmp(stored.apn, c->apn) != 0 ||
+				    memcmp(stored.sim_digest, digest, sizeof(digest)) != 0)) {
+				identity_rc = -EPERM;
+			}
+			bool key_exists = false;
+			if (!identity_rc) {
+				identity_rc = modem_key_mgmt_exists(GL_DEVICE_IDENTITY_SEC_TAG,
+								 MODEM_KEY_MGMT_CRED_TYPE_PRIVATE_CERT,
+								 &key_exists);
+			}
+			if (!identity_rc && stored.public_der_len != 0U) {
+				/* A saved candidate is authoritative. Require its modem private key to
+				 * still exist; never regenerate or replace a key during a retry. */
+				if (!key_exists) identity_rc = -ENOENT;
+			} else if (!identity_rc && key_exists) {
+				/* KEYGEN may have completed just before power loss, while storing the
+				 * public artifact did not. We cannot prove which key this is, so fail
+				 * closed rather than risk changing the backend identity. */
+				identity_rc = -EKEYREJECTED;
+			} else if (!identity_rc) {
+				uint8_t public_der[GL_DEVICE_IDENTITY_PUBLIC_DER_MAX] = {0};
+				size_t public_der_len = 0U;
+				identity_rc = gl_device_identity_keygen_public_der(public_der,
+									   sizeof(public_der),
 									   &public_der_len);
-			if (!identity_rc)
-				identity_rc = gl_identity_store_store_public_der(&identity_store, public_der,
-										 public_der_len);
-			memset(public_der, 0, sizeof(public_der));
+				if (!identity_rc)
+					identity_rc = gl_identity_store_store_public_der(&identity_store,
+											 public_der,
+											 public_der_len);
+				memset(public_der, 0, sizeof(public_der));
+			}
 			if (!identity_rc) identity_pending = true;
+			memset(&stored, 0, sizeof(stored));
 		} else if (identity_rc == -EALREADY) {
 			struct gl_device_identity_snapshot stored;
 			int load_rc = gl_identity_store_load(&identity_store, &stored);
@@ -728,9 +764,35 @@ int gl_provision_apply(const struct gl_provision_config *c)
 			}
 			memset(&stored, 0, sizeof(stored));
 			if (load_rc) identity_rc = load_rc;
+		} else if (identity_rc == -EPERM) {
+			struct gl_device_identity_snapshot stored;
+			int load_rc = gl_identity_store_load(&identity_store, &stored);
+			if (!load_rc && stored.state == GL_IDENTITY_STORE_ACTIVE &&
+			    strcmp(stored.device_uuid, c->device_uuid) == 0) {
+				identity_rc = gl_identity_store_begin_rebind(&identity_store,
+								     c->device_uuid, profile, c->apn, digest);
+				if (!identity_rc) {
+					bool key_exists = false;
+					int key_rc = modem_key_mgmt_exists(GL_DEVICE_IDENTITY_SEC_TAG,
+								   MODEM_KEY_MGMT_CRED_TYPE_PRIVATE_CERT,
+								   &key_exists);
+					if (key_rc) identity_rc = key_rc;
+					else if (!key_exists) identity_rc = -ENOENT;
+					else {
+						identity_pending = true;
+						identity_rebind_pending = true;
+					}
+				}
+			}
+			memset(&stored, 0, sizeof(stored));
+			if (load_rc) identity_rc = load_rc;
 		}
-		if (identity_rc)
+		if (identity_rc) {
 			printk("GEOLOGKIT_IDENTITY {\"status\":\"prepare_failed\",\"code\":%d}\n", identity_rc);
+			/* A production profile must not silently fall back to bearer-only
+			 * provisioning after identity state became ambiguous. */
+			err = identity_rc;
+		}
 	}
 	#endif
 	int gnss_rc = lte_lc_func_mode_set(LTE_LC_FUNC_MODE_ACTIVATE_GNSS);
@@ -758,6 +820,7 @@ int gl_provision_apply(const struct gl_provision_config *c)
 		provisioned.sim_binding_valid = true;
 		provisioned.identity_auth = identity_auth;
 		provisioned.identity_pending = identity_pending;
+		provisioned.identity_rebind_pending = identity_rebind_pending;
 		memcpy(sim_digest, digest, sizeof(sim_digest));
 		provisioned_valid = true;
 		#if defined(CONFIG_GEOLOGKIT_CREDENTIAL_VAULT) && CONFIG_GEOLOGKIT_CREDENTIAL_VAULT
@@ -888,9 +951,13 @@ int gl_provision_verify_current_sim(void)
 	uint8_t digest[32] = {0};
 	int err = read_sim_digest_retry(digest);
 	k_mutex_lock(&provision_lock, K_FOREVER);
-	if (err == 0 && (!provisioned_valid || !provisioned.sim_binding_valid ||
-			memcmp(digest, sim_digest, sizeof(sim_digest)) != 0)) err = -EPERM;
 	if (err != 0) {
+		/* UICC/AT read failures are transient after reboot or SIM wake. Keep the
+		 * authenticated binding intact and let the caller retry after a delay. */
+		err = -EAGAIN;
+	} else if (!provisioned_valid || !provisioned.sim_binding_valid ||
+		   memcmp(digest, sim_digest, sizeof(sim_digest)) != 0) {
+		err = -EPERM;
 		provisioned.send_enabled = false;
 		provisioned.sim_binding_valid = false;
 	}

@@ -223,7 +223,7 @@ int gl_device_identity_jwt_generate(const char *subject, const char *audience,
 	jwt[0] = '\0';
 
 	/* %JWT omits exp/iat when modem time is invalid. Fail closed explicitly. */
-	rc = nrf_modem_at_cmd(time_response, sizeof(time_response), "AT%%CCLK?");
+	rc = nrf_modem_at_cmd(time_response, sizeof(time_response), "AT+CCLK?");
 	if (rc != 0 || !cclk_is_valid(time_response)) {
 		memset(time_response, 0, sizeof(time_response));
 		return -ETIME;

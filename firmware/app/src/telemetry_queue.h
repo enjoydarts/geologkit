@@ -36,6 +36,7 @@ struct gl_telemetry_batch {
     size_t payload_len;
     char payload[GL_TQ_PAYLOAD_MAX + 1];
 };
+typedef int (*gl_telemetry_queue_visitor)(const struct gl_telemetry_batch *batch, void *context);
 
 /* Opens and mounts only the explicitly supplied dedicated flash-area ID. */
 int gl_telemetry_queue_init(struct gl_telemetry_queue *queue, uint8_t partition_id);
@@ -52,9 +53,19 @@ int gl_telemetry_queue_peek(struct gl_telemetry_queue *queue,
 /* Returns the oldest item with a sequence strictly greater than sequence. */
 int gl_telemetry_queue_peek_after(struct gl_telemetry_queue *queue, uint32_t sequence,
                                  struct gl_telemetry_batch *batch);
+/* Visit up to limit oldest items after one full queue scan. The queue lock is
+ * held during callbacks. Return 0 to continue, 1 to stop successfully, or a
+ * negative errno to stop with failure. Visitors must not call queue APIs. */
+int gl_telemetry_queue_visit_oldest(struct gl_telemetry_queue *queue, size_t limit,
+                                    struct gl_telemetry_batch *scratch,
+                                    gl_telemetry_queue_visitor visitor, void *context);
 /* Retires only oldest item when both persisted queue sequence and batch ID match. */
 int gl_telemetry_queue_ack(struct gl_telemetry_queue *queue, uint32_t queue_sequence,
                            const char *batch_id);
+/* Validate an oldest prefix under one lock before retiring items in order. */
+int gl_telemetry_queue_ack_many(struct gl_telemetry_queue *queue,
+                                const uint32_t *sequences,
+                                const char *const *batch_ids, size_t count);
 int gl_telemetry_queue_count(struct gl_telemetry_queue *queue, size_t *count);
 int gl_telemetry_queue_blocked_count(struct gl_telemetry_queue *queue, uint32_t *count);
 

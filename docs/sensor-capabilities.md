@@ -54,6 +54,14 @@ node scripts/motion-capture.mjs decode capture.bin device-manifest.json verified
 
 The decoder enforces frame CRCs, per-sensor sequence and time ordering, the 4 MiB limit, and the supplied manifest SHA-256 and counts. Device flash recording and USB binary transfer are pending; current tests use synthetic frames only.
 
+## v1.5 production motion-summary test
+
+The opt-in `app_motion.conf` and motion devicetree overlay enable the previously verified ADXL367. A separate bounded worker captures a five-second window once per minute and stores a motion summary in the normal durable LTE queue. It uses the real device boot identity, a disjoint record sequence range, measured sampling rate and bounded streaming statistics. The normal GNSS and environment schedules remain independent. Gyroscope, magnetometer, event classification and raw binary capture require further hardware or integration validation.
+
+On 2026-12-19 the combined LED, persistent device identity, Wi-Fi ground-fix and motion image was programmed to the hardware. The ADXL367 repeatedly returned 23–25 observations per five-second window with zero reported read errors. The summaries were queued locally and the production API motion feature was enabled after the actual encoder output passed contract validation. The same running image successfully sent and acknowledged multiple HTTPS observation batches via Onomondo LTE-M; the older queued observations were still being uploaded at this checkpoint.
+
+The combined image uses bounded 8 KiB upload and response buffers with up to 10 queued items per request and three requests per LTE session. Upload construction and acknowledged retirement each use one queue scan per batch of items. This restored LTE delivery of a backlog that had repeatedly stalled in the older per-item scanning path. Static RAM use after these changes is approximately 93.3%. The standard motion/LED/identity image without Wi-Fi ground-fix used 77.45% RAM before the later queue changes.
+
 ## v1.2 implementation gates
 
 | Feature | Target | Current evidence and next gate |

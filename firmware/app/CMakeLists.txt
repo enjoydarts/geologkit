@@ -5,6 +5,7 @@ target_sources(app PRIVATE src/main.c ../src/geologkit_core.c ../src/telemetry.c
 target_sources_ifdef(CONFIG_GEOLOGKIT_GNSS app PRIVATE src/gnss.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_GNSS_PROBE app PRIVATE src/gnss_probe.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_MOTION_PROBE app PRIVATE src/motion_probe.c ../src/motion_stats.c)
+target_sources_ifdef(CONFIG_GEOLOGKIT_MOTION_TELEMETRY app PRIVATE src/motion_telemetry.c ../src/motion_stats.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_LTE_TRANSPORT app PRIVATE src/lte_transport.c src/lte_http_parser.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK app PRIVATE src/autonomous_uplink.c src/telemetry_queue.c src/provision.c src/telemetry_ack.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_POWER_TELEMETRY app PRIVATE src/power_policy.c)
