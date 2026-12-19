@@ -96,6 +96,10 @@ int gl_cub_install_grant(struct gl_cloud_usage_budget *s,
 			return -EALREADY;
 		}
 		if (g->version <= m->grant.version) return -ESTALE;
+		if (m->pending) return -EINPROGRESS;
+		/* max_allocation belongs to this grant. Preserve the daily count,
+		 * attempt sequencing, and cooldown while the grant gets a fresh quota. */
+		m->total_reserved = 0U;
 	}
 	m->grant = *g;
 	m->grant_valid = true;

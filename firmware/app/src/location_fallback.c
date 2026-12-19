@@ -26,8 +26,6 @@
 #define GL_LF_CRC_OFFSET 36U
 #define GL_LF_MIN_VALID_UTC_MS INT64_C(1577836800000) /* 2020-01-01 UTC */
 #define GL_LF_COOLDOWN_MS INT64_C(900000)
-#define GL_LF_DAILY_LIMIT 40U
-#define GL_LF_MONTHLY_LIMIT 1200U
 #define GL_LF_REQUEST_TIMEOUT_MS 120000
 #define GL_LF_WIFI_SCAN_TIMEOUT_MS 25000
 #define GL_LF_CELL_SCAN_TIMEOUT_MS 25000
@@ -83,9 +81,9 @@ static int budget_decode(const uint8_t raw[GL_LF_RECORD_SIZE], struct budget_sta
 	state->day_count = sys_get_le16(raw + 28);
 	state->month_count = sys_get_le16(raw + 30);
 	state->utc_month = sys_get_le32(raw + 32);
+	/* Warning-only day/month thresholds do not invalidate durable counters. */
 	if (state->last_utc_ms < 0 || state->last_request_utc_ms < 0 ||
-	    state->last_request_utc_ms > state->last_utc_ms ||
-	    state->day_count > GL_LF_DAILY_LIMIT || state->month_count > GL_LF_MONTHLY_LIMIT) {
+	    state->last_request_utc_ms > state->last_utc_ms) {
 		return -EILSEQ;
 	}
 	return 0;

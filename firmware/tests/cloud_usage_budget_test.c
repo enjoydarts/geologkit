@@ -111,6 +111,16 @@ int main(void)
 		assert(gl_cub_reconcile(&soft, GL_CUB_METER_WIFI_CELL, attempt, true) == 0);
 	}
 	assert(gl_cub_reserve(&soft, GL_CUB_METER_WIFI_CELL, 100004, true, true, attempt) == -EDQUOT);
+	/* A renewed grant gets its own allocation while retaining sequence and daily history. */
+	struct gl_cub_grant renewed = grant(GL_CUB_METER_WIFI_CELL, "grant-soft-renewed", 2,
+						     100005, 103605, 3, 1, 0);
+	renewed.warn_only = true;
+	assert(gl_cub_install_grant(&soft, &renewed, 100005, true) == 0);
+	assert(soft.meters[0].total_reserved == 0U);
+	assert(soft.meters[0].day_reserved == 3U);
+	assert(gl_cub_reserve(&soft, GL_CUB_METER_WIFI_CELL, 100006, true, true, attempt) == 0);
+	assert(strstr(attempt, "-4") != NULL);
+	assert(gl_cub_reconcile(&soft, GL_CUB_METER_WIFI_CELL, attempt, true) == 0);
 
 	puts("cloud_usage_budget_test: OK");
 	return 0;

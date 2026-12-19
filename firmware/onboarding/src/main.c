@@ -1,6 +1,7 @@
 #include <errno.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/net/socket.h>
 #include <zephyr/shell/shell.h>
 
 #include <modem/lte_lc.h>
@@ -17,6 +18,26 @@ static K_SEM_DEFINE(onboarding_start_sem, 0, 1);
 static K_THREAD_STACK_DEFINE(onboarding_stack, 4096);
 static struct k_thread onboarding_thread;
 
+static int reconnect_provisioning_network(void)
+{
+	/* Wait for actual registration rather than just accepting AT+CFUN=1. */
+	int err = lte_lc_connect();
+	if (err != 0) return err;
+	struct zsock_addrinfo hints = {
+		.ai_family = AF_INET,
+		.ai_socktype = SOCK_STREAM,
+	};
+	for (int attempt = 0; attempt < 5; ++attempt) {
+		struct zsock_addrinfo *addresses = NULL;
+		k_sleep(K_SECONDS(2));
+		err = zsock_getaddrinfo(CONFIG_NRF_PROVISIONING_HTTP_HOSTNAME,
+				       STRINGIFY(CONFIG_NRF_PROVISIONING_HTTP_PORT), &hints, &addresses);
+		if (addresses != NULL) zsock_freeaddrinfo(addresses);
+		if (err == 0) return 0;
+	}
+	return -EHOSTUNREACH;
+}
+
 static void provisioning_event(const struct nrf_provisioning_callback_data *event)
 {
 	int err;
@@ -29,10 +50,28 @@ static void provisioning_event(const struct nrf_provisioning_callback_data *even
 		/* No GNSS is enabled in this helper; disable LTE for modem NV writes. */
 		err = lte_lc_func_mode_set(LTE_LC_FUNC_MODE_OFFLINE);
 		LOG_INF("Provisioning needs modem offline (result %d)", err);
+		/* The modem may briefly reject AT+CFUN? while switching modes. Nordic's
+		 * provisioning client reads the mode immediately after this callback, so
+		 * wait here until OFFLINE is observable before allowing credential writes.
+		 */
+		if (err == 0) {
+			bool offline = false;
+			for (int attempt = 0; attempt < 20; ++attempt) {
+				enum lte_lc_func_mode mode;
+				k_sleep(K_MSEC(250));
+				err = lte_lc_func_mode_get(&mode);
+				if (err == 0 && mode == LTE_LC_FUNC_MODE_OFFLINE) {
+					offline = true;
+					break;
+				}
+			}
+			if (!offline && err == 0) err = -ETIMEDOUT;
+			LOG_INF("Provisioning modem offline settled (result %d)", err);
+		}
 		if (err != 0) atomic_set(&finished, 1);
 		break;
 	case NRF_PROVISIONING_EVENT_NEED_LTE_ACTIVATED:
-		err = lte_lc_func_mode_set(LTE_LC_FUNC_MODE_NORMAL);
+		err = reconnect_provisioning_network();
 		LOG_INF("Provisioning modem restore request result %d", err);
 		if (err != 0) atomic_set(&finished, 1);
 		break;
