@@ -318,7 +318,7 @@ static const struct json_obj_descr provision_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct gl_provision_config, profile, JSON_TOK_STRING_BUF),
 	JSON_OBJ_DESCR_PRIM(struct gl_provision_config, apn, JSON_TOK_STRING_BUF),
 	JSON_OBJ_DESCR_PRIM(struct gl_provision_config, rat, JSON_TOK_STRING_BUF),
-	JSON_OBJ_DESCR_PRIM(struct gl_provision_config, ca_pem, JSON_TOK_STRING_BUF),
+	JSON_OBJ_DESCR_PRIM(struct gl_provision_config, ca_pem, JSON_TOK_STRING),
 };
 
 static int uart_read_byte(uint8_t *out, int64_t deadline_ms)
@@ -411,14 +411,21 @@ static bool decode_ca_newlines(char *s, size_t *length)
 static int decode_and_apply(size_t len)
 {
 	memset(&rx_config, 0, sizeof(rx_config));
+	if (len == 0U || len > sizeof(rx_payload)) return -EINVAL;
 	int64_t fields = json_obj_parse((char *)rx_payload, len, provision_descr,
 					ARRAY_SIZE(provision_descr), &rx_config);
 	int err = -EINVAL;
 	if (fields == ((1U << ARRAY_SIZE(provision_descr)) - 1U)) {
-		rx_config.ca_len = strnlen(rx_config.ca_pem, sizeof(rx_config.ca_pem));
-		if (rx_config.ca_len < sizeof(rx_config.ca_pem) &&
-		    decode_ca_newlines(rx_config.ca_pem, &rx_config.ca_len)) {
-			err = gl_provision_apply(&rx_config);
+		uintptr_t frame_start = (uintptr_t)rx_payload;
+		uintptr_t frame_end = frame_start + len;
+		uintptr_t ca_start = (uintptr_t)rx_config.ca_pem;
+		if (rx_config.ca_pem != NULL && ca_start >= frame_start && ca_start < frame_end) {
+			size_t ca_capacity = (size_t)(frame_end - ca_start);
+			rx_config.ca_len = strnlen(rx_config.ca_pem, ca_capacity);
+			if (rx_config.ca_len < ca_capacity &&
+			    decode_ca_newlines(rx_config.ca_pem, &rx_config.ca_len)) {
+				err = gl_provision_apply(&rx_config);
+			}
 		}
 	}
 	memset(&rx_config, 0, sizeof(rx_config));
@@ -596,7 +603,8 @@ int gl_provision_validate(const struct gl_provision_config *c)
 	bool onomondo_trial = strcmp(c->profile, "onomondo_trial") == 0 && strcmp(c->apn, "onomondo") == 0;
 	bool onomondo_production = strcmp(c->profile, "onomondo_production") == 0 && strcmp(c->apn, "onomondo") == 0;
 	if ((!soracom && !onomondo_trial && !onomondo_production) || strcmp(c->rat, "lte-m") != 0) return -EPERM;
-	if (c->ca_len < 64U || c->ca_len > GL_PROVISION_CA_MAX || c->ca_pem[c->ca_len] != '\0' ||
+	if (c->ca_pem == NULL || c->ca_len < 64U || c->ca_len > GL_PROVISION_CA_MAX ||
+	    c->ca_pem[c->ca_len] != '\0' ||
 	    memchr(c->ca_pem, '\0', c->ca_len) != NULL ||
 	    strstr(c->ca_pem, "-----BEGIN CERTIFICATE-----") == NULL ||
 	    strstr(c->ca_pem, "-----END CERTIFICATE-----") == NULL) return -EINVAL;

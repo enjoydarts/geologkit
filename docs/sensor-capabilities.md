@@ -62,6 +62,12 @@ On 2026-12-19 the combined LED, persistent device identity, Wi-Fi ground-fix and
 
 The combined image uses bounded 8 KiB upload and response buffers with up to 10 queued items per request and three requests per LTE session. Upload construction and acknowledged retirement each use one queue scan per batch of items. This restored LTE delivery of a backlog that had repeatedly stalled in the older per-item scanning path. Static RAM use after these changes is approximately 93.3%. The standard motion/LED/identity image without Wi-Fi ground-fix used 77.45% RAM before the later queue changes.
 
+## 2026-12-20 memory and location diagnostic update
+
+The current combined production build uses 200,432 of 227,992 bytes of RAM (87.91%) and 382,012 bytes of flash. This is 12,288 bytes less static RAM than the preceding 212,720-byte build. The CA token is now decoded in place through a pointer into the existing receive frame, avoiding a separate 12 KiB CA buffer. The 12 KiB wire-frame capacity and 8,192-byte decoded-CA limit are preserved. The combined image remains the default; `app_location_cell_only.conf` is an explicit diagnostic option. Its image used 200,432 bytes RAM and 382,068 bytes flash, and its partition map matched the combined image. It restored the active persisted identity and CA/key, passed normal HTTPS telemetry with HTTP 200 and record ACK, and completed an explicit cell-only location request with `code:0` and `ledger:0`. The result reached production D1 as a `cell` record with a provider-reported accuracy of 299 m.
+
+After restoring the combined image, normal LTE HTTPS delivery and ACK succeeded without resending USB configuration. A synthetic provisioning boundary probe used the existing host transport pacing and a non-secret CA-shaped input with escaped CRLFs. An 8,192-byte decoded value passed input validation and was rejected by the active-provisioning guard (`-EBUSY`); an 8,193-byte value was rejected by validation (`-EINVAL`). Neither probe sent START or STOP or changed the active configuration.
+
 ## v1.2 implementation gates
 
 | Feature | Target | Current evidence and next gate |

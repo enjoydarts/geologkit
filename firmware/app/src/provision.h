@@ -10,7 +10,6 @@
 #define GL_PROVISION_APN_MAX 63U
 #define GL_PROVISION_CA_MAX 8192U
 #define GL_ONOMONDO_TRIAL_BUDGET_MS (30U * 60U * 1000U)
-#define GL_PROVISION_CA_WIRE_MAX GL_PROVISION_FRAME_MAX
 #define GL_PROVISION_CA_SEC_TAG 0x474C4B01U
 #define GL_PROVISION_FRAME_MAX 12288U
 #define GL_PROVISION_IDENTITY_PUBLIC_DER_MAX 128U
@@ -22,7 +21,8 @@ struct gl_provision_config {
 	char profile[24];
 	char apn[GL_PROVISION_APN_MAX + 1U];
 	char rat[8];
-	char ca_pem[GL_PROVISION_CA_WIRE_MAX + 1U];
+	/* Points into the mutable provisioning frame while it is being applied. */
+	char *ca_pem;
 	size_t ca_len;
 };
 

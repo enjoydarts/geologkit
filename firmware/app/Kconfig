@@ -89,6 +89,15 @@ config GEOLOGKIT_LOCATION_FALLBACK
 	  Use device-direct nRF Cloud ground fixes only after GNSS failure.
 	  Enable only for an enrolled device with verified location-service quota.
 
+config GEOLOGKIT_LOCATION_CELL_ONLY
+	bool "Use cellular-only ground fix for isolated verification"
+	depends on GEOLOGKIT_LOCATION_FALLBACK
+	default n
+	help
+	  Restrict the existing, gated fallback request to cellular positioning.
+	  Intended only for isolated hardware verification; production keeps the
+	  combined Wi-Fi and cellular method unless this option is explicitly set.
+
 config GEOLOGKIT_POWER_TELEMETRY
 	bool "Opt-in v1.3 power telemetry and policy reporting"
 	depends on GEOLOGKIT_AUTONOMOUS_UPLINK

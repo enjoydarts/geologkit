@@ -18,6 +18,7 @@
     ack_reason: string | null;
   };
   let led = $state<LedSettings | null>(null);
+  let ledDeviceId = $state<string | null>(null);
   let ledBusy = $state(false);
   let ledStatus = $state('');
   const ledModes = [
@@ -26,7 +27,63 @@
     { value: 'silent', label: 'Silent', description: '消灯。ボタン短押しで状態確認' },
     { value: 'debug', label: 'Debug', description: '詳細な動作状態表示' },
   ];
-  const ledState = $derived(led ?? (data.led as LedSettings | null));
+  const ledState = $derived(
+    (ledDeviceId === s?.id ? led : null) ?? (data.led as LedSettings | null),
+  );
+  $effect(() => {
+    const deviceId = s?.id;
+    const current = ledState;
+    if (
+      !deviceId ||
+      !current ||
+      ledBusy ||
+      current.applied_version === current.version ||
+      (current.ack_status === 'failed' && current.ack_version === current.version)
+    )
+      return;
+
+    const version = current.version;
+    const controller = new AbortController();
+    let inFlight = false;
+    const refresh = async () => {
+      if (inFlight || document.visibilityState !== 'visible') return;
+      inFlight = true;
+      try {
+        const response = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/led`, {
+          signal: controller.signal,
+        });
+        if (!response.ok || controller.signal.aborted) return;
+        const latest = (await response.json()) as LedSettings;
+        if (
+          controller.signal.aborted ||
+          s?.id !== deviceId ||
+          ledBusy ||
+          ledState?.version !== version ||
+          latest.version < version
+        )
+          return;
+        ledDeviceId = deviceId;
+        led = latest;
+        if (latest.version > version) {
+          ledStatus = '設定が更新されました。最新の設定を表示しています。';
+        } else if (latest.ack_version === version && latest.ack_status === 'failed') {
+          const reason = ledAckReasonName(latest.ack_reason);
+          ledStatus = `端末への反映に失敗しました${reason ? `：${reason}` : ''}。`;
+        } else if (latest.applied_version === version) {
+          ledStatus = '端末に反映されました。';
+        }
+      } catch {
+        // A transient read error should not interrupt the pending status check.
+      } finally {
+        inFlight = false;
+      }
+    };
+    const timer = window.setInterval(refresh, 15_000);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  });
   const ledModeName = (mode: string | null | undefined) =>
     ledModes.find((value) => value.value === mode)?.label ?? '未確認';
   const ledAckReasonName = (reason: string | null | undefined) => {
@@ -44,11 +101,12 @@
   async function saveLed(event: SubmitEvent) {
     event.preventDefault();
     if (!s || !ledState) return;
+    const deviceId = s.id;
     ledBusy = true;
     ledStatus = '';
     const mode = new FormData(event.currentTarget as HTMLFormElement).get('led_mode');
     try {
-      const response = await fetch(`/api/devices/${encodeURIComponent(s.id)}/led`, {
+      const response = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/led`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', 'If-Match': `"${ledState.version}"` },
         body: JSON.stringify({ mode }),
@@ -60,13 +118,15 @@
             : 'LED設定の保存に失敗しました。',
         );
       const saved = (await response.json()) as LedSettings;
+      if (s?.id !== deviceId) return;
+      ledDeviceId = deviceId;
       led = saved;
       ledStatus =
         saved.applied_version === saved.version
           ? '反映済みです。'
           : '保存しました。端末の次回送信時に反映されます。';
     } catch (error) {
-      ledStatus = String(error).replace(/^Error: /, '');
+      if (s?.id === deviceId) ledStatus = String(error).replace(/^Error: /, '');
     } finally {
       ledBusy = false;
     }

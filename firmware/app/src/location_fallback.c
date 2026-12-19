@@ -232,7 +232,11 @@ fail:
 int gl_location_fallback_request(gl_location *location, const char *budget_attempt_id)
 {
 	if (!location) return -EINVAL;
+#if defined(CONFIG_GEOLOGKIT_LOCATION_CELL_ONLY) && CONFIG_GEOLOGKIT_LOCATION_CELL_ONLY
+	*location = (gl_location){ .method = "cell", .status = "error" };
+#else
 	*location = (gl_location){ .method = "groundfix", .status = "error" };
+#endif
 	if (!initialized) return -EPERM;
 	/* The server-grant reservation is owned by the caller's cloud-usage ledger.
 	 * No id means plan/grant is unknown or the attempt was not durably reserved. */
@@ -257,14 +261,24 @@ int gl_location_fallback_request(gl_location *location, const char *budget_attem
 	rc = reserve_request();
 	if (rc) goto done;
 
+	/* Keep the production request combined unless the verification overlay is
+	 * explicitly enabled. Both variants use the same grant, budget and cooldown
+	 * reservation path above. */
+#if defined(CONFIG_GEOLOGKIT_LOCATION_CELL_ONLY) && CONFIG_GEOLOGKIT_LOCATION_CELL_ONLY
+	enum location_method methods[] = { LOCATION_METHOD_CELLULAR };
+	printk("GEOLOGKIT_GROUNDFIX {\"status\":\"request\",\"method\":\"cell\"}\n");
+#else
 	enum location_method methods[] = { LOCATION_METHOD_WIFI, LOCATION_METHOD_CELLULAR };
+#endif
 	struct location_config config;
 	location_config_defaults_set(&config, ARRAY_SIZE(methods), methods);
 	config.mode = LOCATION_REQ_MODE_FALLBACK;
 	config.timeout = GL_LF_REQUEST_TIMEOUT_MS;
+#if !defined(CONFIG_GEOLOGKIT_LOCATION_CELL_ONLY) || !CONFIG_GEOLOGKIT_LOCATION_CELL_ONLY
 	config.methods[0].wifi.timeout = GL_LF_WIFI_SCAN_TIMEOUT_MS;
-	config.methods[1].cellular.timeout = GL_LF_CELL_SCAN_TIMEOUT_MS;
-	config.methods[1].cellular.cell_count = GL_LF_CELL_COUNT;
+#endif
+	config.methods[ARRAY_SIZE(methods) - 1U].cellular.timeout = GL_LF_CELL_SCAN_TIMEOUT_MS;
+	config.methods[ARRAY_SIZE(methods) - 1U].cellular.cell_count = GL_LF_CELL_COUNT;
 	last_location = (struct location_data){0};
 	last_event = 0;
 	k_sem_reset(&result_ready);
