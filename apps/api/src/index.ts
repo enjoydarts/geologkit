@@ -4,6 +4,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { ownerRoutes, deviceConfigRoutes } from './routes';
 import { digest } from './digest';
 import type { EmailServiceBinding } from './cloud-budget-email';
+import { authenticateDeviceJwt, enrollDeviceIdentity } from './device-identity';
 
 export type Env = {
   DB: D1Database;
@@ -25,7 +26,7 @@ export type Vars = { ownerId: string; deviceId?: string };
 const app = new Hono<{ Bindings: Env; Variables: Vars }>();
 const error = (
   c: import('hono').Context,
-  status: 400 | 401 | 403 | 409 | 413 | 422 | 429 | 503,
+  status: 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 503,
   code: string,
   message: string,
 ) => c.json({ code, message, request_id: crypto.randomUUID() }, status);
@@ -91,23 +92,115 @@ app.use('/v1/devices/:id/*', async (c, next) => {
   const id = c.req.param('id'),
     token = bearer(c.req.header('Authorization'));
   if (!uuid.test(id)) return error(c, 400, 'invalid_device_id', 'Invalid device ID');
-  if (!token || token.length < 43 || token.length > 512)
+  if (!token || token.length < 43 || token.length > 2048)
     return error(c, 401, 'unauthorized', 'Invalid token');
-  const hash = await digest(token);
-  const device = await c.env.DB.prepare(
-    'SELECT d.id,d.revoked_at_ms,t.expires_at_ms FROM device_tokens t JOIN devices d ON d.id=t.device_id WHERE t.token_hash=?',
-  )
-    .bind(hash)
-    .first<{ id: string; revoked_at_ms: number | null; expires_at_ms: number | null }>();
-  if (!device) return error(c, 401, 'unauthorized', 'Invalid token');
-  if (
-    device.id !== id ||
-    device.revoked_at_ms !== null ||
-    (device.expires_at_ms !== null && device.expires_at_ms <= Date.now())
-  )
-    return error(c, 403, 'forbidden', 'Device unavailable');
+  let device: { id: string; revoked_at_ms: number | null; expires_at_ms: number | null } | null =
+    null;
+  if (token.length <= 512) {
+    const hash = await digest(token);
+    device = await c.env.DB.prepare(
+      'SELECT d.id,d.revoked_at_ms,t.expires_at_ms FROM device_tokens t JOIN devices d ON d.id=t.device_id WHERE t.token_hash=?',
+    )
+      .bind(hash)
+      .first<{ id: string; revoked_at_ms: number | null; expires_at_ms: number | null }>();
+  }
+  const now = Date.now();
+  const identityPath = new URL(c.req.url).pathname === `/v1/devices/${id}/identity`;
+  const legacyValid =
+    device &&
+    device.id === id &&
+    device.revoked_at_ms === null &&
+    (device.expires_at_ms === null || device.expires_at_ms > now);
+  if (device && device.id !== id) return error(c, 403, 'forbidden', 'Device unavailable');
+  if (!legacyValid) {
+    if (identityPath) return error(c, 401, 'unauthorized', 'Legacy authentication required');
+    if (
+      device &&
+      (device.revoked_at_ms !== null ||
+        (device.expires_at_ms !== null && device.expires_at_ms <= now))
+    )
+      return error(c, 403, 'forbidden', 'Device unavailable');
+    try {
+      const body = await readBoundedBytes(c.req.raw.clone());
+      const url = new URL(c.req.url);
+      const routeSuffix = `${url.pathname.slice(`/v1/devices/${id}`.length)}${url.search}`;
+      const valid = await authenticateDeviceJwt(
+        c.env.DB,
+        id,
+        token,
+        c.req.method,
+        routeSuffix,
+        body,
+        now,
+      );
+      if (!valid) return error(c, 401, 'unauthorized', 'Invalid token');
+    } catch (e) {
+      return e instanceof RangeError
+        ? error(c, 413, 'too_large', 'Request too large')
+        : error(c, 401, 'unauthorized', 'Invalid token');
+    }
+  }
   c.set('deviceId', id);
   await next();
+});
+app.post('/v1/devices/:id/identity', async (c) => {
+  let input: unknown;
+  try {
+    const raw = await readBounded(c.req.raw);
+    input = JSON.parse(raw);
+  } catch (e) {
+    return e instanceof RangeError
+      ? error(c, 413, 'too_large', 'Request too large')
+      : error(c, 400, 'invalid_json', 'Invalid JSON');
+  }
+  const result = await enrollDeviceIdentity(c.env.DB, c.get('deviceId')!, input);
+  if (!result.ok) {
+    if (result.code === 'identity_already_bound')
+      return error(c, 409, result.code, 'Identity already bound');
+    if (result.code === 'invalid_identity_proof')
+      return error(c, 401, result.code, 'Invalid identity proof');
+    return error(c, 422, result.code, 'Invalid identity');
+  }
+  return c.json({ auth_method: 'modem_es256', ...result }, result.duplicate ? 200 : 201);
+});
+app.delete('/api/devices/:id/identity', async (c) => {
+  const id = c.req.param('id');
+  if (!uuid.test(id)) return error(c, 400, 'invalid_device_id', 'Invalid device ID');
+  const now = Date.now();
+  const result = await c.env.DB.prepare(
+    `UPDATE device_auth_keys SET revoked_at_ms=?
+    WHERE device_id=? AND revoked_at_ms IS NULL AND EXISTS (
+      SELECT 1 FROM devices WHERE devices.id=device_auth_keys.device_id AND devices.owner_id=?
+        AND devices.revoked_at_ms IS NULL
+    )`,
+  )
+    .bind(now, id, c.get('ownerId'))
+    .run();
+  if (!result.meta.changes) return error(c, 404, 'identity_not_found', 'Identity unavailable');
+  return c.json({ revoked: true, revoked_at_ms: now });
+});
+app.get('/api/devices/:id/identity', async (c) => {
+  const id = c.req.param('id');
+  if (!uuid.test(id)) return error(c, 400, 'invalid_device_id', 'Invalid device ID');
+  const device = await c.env.DB.prepare(
+    `SELECT id FROM devices
+    WHERE id=? AND owner_id=? AND revoked_at_ms IS NULL`,
+  )
+    .bind(id, c.get('ownerId'))
+    .first<{ id: string }>();
+  if (!device) return error(c, 404, 'device_not_found', 'Device unavailable');
+  const key = await c.env.DB.prepare(
+    `SELECT key_version,created_at_ms,revoked_at_ms
+    FROM device_auth_keys WHERE device_id=? ORDER BY key_version DESC LIMIT 1`,
+  )
+    .bind(id)
+    .first<{ key_version: number; created_at_ms: number; revoked_at_ms: number | null }>();
+  return c.json({
+    active: key?.revoked_at_ms === null,
+    key_version: key?.key_version ?? null,
+    enrolled_at_ms: key?.created_at_ms ?? null,
+    revoked_at_ms: key?.revoked_at_ms ?? null,
+  });
 });
 async function readBounded(request: Request) {
   if (Number(request.headers.get('Content-Length') ?? 0) > 65536) throw new RangeError();
@@ -131,6 +224,34 @@ async function readBounded(request: Request) {
   } finally {
     reader.releaseLock();
   }
+}
+async function readBoundedBytes(request: Request): Promise<Uint8Array> {
+  if (Number(request.headers.get('Content-Length') ?? 0) > 65536) throw new RangeError();
+  const reader = request.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > 65536) {
+        await reader.cancel();
+        throw new RangeError();
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const output = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    output.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return output;
 }
 app.post('/v1/devices/:id/telemetry', async (c) => {
   const device = c.req.param('id');

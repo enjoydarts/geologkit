@@ -87,6 +87,125 @@ async function config(c: Context, id: string) {
 }
 const etag = (version: number) => `"${version}"`;
 
+const ledMode = z.enum(['standard', 'eco', 'silent', 'debug']);
+const ledConfigSchema = z.strictObject({ mode: ledMode });
+const ledAckSchema = z.strictObject({
+  version: z.number().int().min(1).max(2147483647),
+  mode: ledMode,
+  status: z.enum(['applied', 'failed']),
+  reason: z.enum(['hardware_unavailable', 'storage_error', 'invalid_mode']).optional(),
+});
+
+async function ledSettings(c: Context, id: string) {
+  return (
+    (await c.env.DB.prepare(
+      'SELECT version,mode,updated_at_ms,applied_version,applied_mode,applied_at_ms,ack_version,ack_status,ack_reason FROM device_led_settings WHERE device_id=?',
+    )
+      .bind(id)
+      .first()) ?? {
+      version: 1,
+      mode: 'standard',
+      updated_at_ms: null,
+      applied_version: null,
+      applied_mode: null,
+      applied_at_ms: null,
+      ack_version: null,
+      ack_status: null,
+      ack_reason: null,
+    }
+  );
+}
+
+ownerRoutes.get('/api/devices/:id/led', async (c) => {
+  const id = c.req.param('id');
+  if (!(await own(c, id))) return err(c, 404, 'device_not_found');
+  const row = await ledSettings(c, id);
+  c.header('ETag', etag(Number(row.version)));
+  return c.json(row);
+});
+ownerRoutes.put('/api/devices/:id/led', async (c) => {
+  const id = c.req.param('id');
+  if (!(await own(c, id))) return err(c, 404, 'device_not_found');
+  const previous = await ledSettings(c, id);
+  const version = Number(previous.version);
+  if (c.req.header('If-Match') !== etag(version)) return err(c, 412, 'config_version_conflict');
+  const parsed = ledConfigSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return err(c, 422, 'invalid_led_mode');
+  if (parsed.data.mode === previous.mode) {
+    // Guard even no-op writes with the version read above. Otherwise a
+    // concurrent PUT could advance the mode after the read and this request
+    // would return stale success despite its If-Match value.
+    const result = await c.env.DB.prepare(
+      `INSERT INTO device_led_settings(device_id,version,mode,updated_at_ms) VALUES(?,?,?,?)
+       ON CONFLICT(device_id) DO UPDATE SET mode=device_led_settings.mode
+       WHERE device_led_settings.version=? AND device_led_settings.mode=?`,
+    )
+      .bind(id, version, parsed.data.mode, Date.now(), version, parsed.data.mode)
+      .run();
+    if (result.meta.changes !== 1) return err(c, 412, 'config_version_conflict');
+    const row = await ledSettings(c, id);
+    c.header('ETag', etag(Number(row.version)));
+    return c.json(row);
+  }
+  if (version >= 2147483647) return err(c, 409, 'version_exhausted');
+  const result = await c.env.DB.prepare(
+    `INSERT INTO device_led_settings(device_id,version,mode,updated_at_ms) VALUES(?,?,?,?)
+     ON CONFLICT(device_id) DO UPDATE SET version=excluded.version,mode=excluded.mode,updated_at_ms=excluded.updated_at_ms
+     WHERE device_led_settings.version=?`,
+  )
+    .bind(id, version + 1, parsed.data.mode, Date.now(), version)
+    .run();
+  if (result.meta.changes !== 1) return err(c, 412, 'config_version_conflict');
+  const row = await ledSettings(c, id);
+  c.header('ETag', etag(Number(row.version)));
+  return c.json(row);
+});
+deviceConfigRoutes.post('/v1/devices/:id/led-config', async (c) => {
+  const id = c.req.param('id');
+  const row = await ledSettings(c, id);
+  return c.json({ version: row.version, mode: row.mode });
+});
+deviceConfigRoutes.post('/v1/devices/:id/led-config-ack', async (c) => {
+  const id = c.req.param('id');
+  const parsed = ledAckSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return err(c, 422, 'invalid_led_ack');
+  const ack = parsed.data;
+  const desired = await ledSettings(c, id);
+  if (ack.version !== desired.version || ack.mode !== desired.mode)
+    return err(c, 409, 'stale_led_config');
+  await c.env.DB.prepare(
+    "INSERT OR IGNORE INTO device_led_settings(device_id,version,mode,updated_at_ms) VALUES(?,1,'standard',?)",
+  )
+    .bind(id, Date.now())
+    .run();
+  const now = Date.now();
+  const result = await c.env.DB.prepare(
+    `UPDATE device_led_settings SET
+      applied_version=CASE WHEN ?='applied' THEN ? ELSE applied_version END,
+      applied_mode=CASE WHEN ?='applied' THEN ? ELSE applied_mode END,
+      applied_at_ms=CASE WHEN ?='applied' THEN ? ELSE applied_at_ms END,
+      ack_version=?,ack_status=?,ack_reason=?
+      WHERE device_id=? AND version=? AND mode=?`,
+  )
+    .bind(
+      ack.status,
+      ack.version,
+      ack.status,
+      ack.mode,
+      ack.status,
+      now,
+      ack.version,
+      ack.status,
+      ack.reason ?? null,
+      id,
+      ack.version,
+      ack.mode,
+    )
+    .run();
+  if (result.meta.changes !== 1) return err(c, 409, 'stale_led_config');
+  return c.json({ version: ack.version, mode: ack.mode, status: ack.status });
+});
+
 ownerRoutes.get('/api/settings/nrf-cloud', async (c) => {
   const result = await getNrfCloudSettings(c.env.DB, c.get('ownerId'));
   c.header('ETag', etag(result.plan.version));

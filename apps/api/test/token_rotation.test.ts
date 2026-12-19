@@ -60,18 +60,174 @@ async function fixture(motionTelemetry = false, powerTelemetry = false) {
     ...(motionTelemetry ? { MOTION_TELEMETRY_ENABLED: 'true' } : {}),
     ...(powerTelemetry ? { POWER_TELEMETRY_ENABLED: 'true' } : {}),
   };
-  const request = (path: string, token: string, method = 'GET', body?: unknown) =>
+  const request = (
+    path: string,
+    token: string,
+    method = 'GET',
+    body?: unknown,
+    headers: Record<string, string> = {},
+  ) =>
     app.request(
       path,
       {
         method,
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          ...headers,
+        },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       },
       env,
     );
   return { sqlite, request };
 }
+
+describe('LED configuration', () => {
+  it('keeps desired and applied modes separate across versioned updates and authenticated device ACKs', async () => {
+    const { sqlite, request } = await fixture();
+    try {
+      const ownerPath = `/api/devices/${device}/led`;
+      const devicePath = `/v1/devices/${device}/led-config`;
+      const ackPath = `/v1/devices/${device}/led-config-ack`;
+      expect(await (await request(ownerPath, 'owner-token')).json()).toMatchObject({
+        version: 1,
+        mode: 'standard',
+        applied_version: null,
+        applied_mode: null,
+      });
+      const unchanged = await request(
+        ownerPath,
+        'owner-token',
+        'PUT',
+        { mode: 'standard' },
+        { 'If-Match': '"1"' },
+      );
+      expect(unchanged.status).toBe(200);
+      expect(unchanged.headers.get('ETag')).toBe('"1"');
+      expect((await request(`/api/devices/${otherDevice}/led`, 'owner-token')).status).toBe(404);
+      expect((await request(ownerPath, 'owner-token', 'PUT', { mode: 'silent' })).status).toBe(412);
+      const changed = await request(
+        ownerPath,
+        'owner-token',
+        'PUT',
+        { mode: 'silent' },
+        { 'If-Match': '"1"' },
+      );
+      expect(changed.status).toBe(200);
+      expect(await changed.json()).toMatchObject({
+        version: 2,
+        mode: 'silent',
+        applied_mode: null,
+      });
+      expect(
+        (await request(ownerPath, 'owner-token', 'PUT', { mode: 'eco' }, { 'If-Match': '"1"' }))
+          .status,
+      ).toBe(412);
+      expect(await (await request(devicePath, oldToken, 'POST', {})).json()).toEqual({
+        version: 2,
+        mode: 'silent',
+      });
+      expect(
+        (
+          await request(ackPath, otherToken, 'POST', {
+            version: 2,
+            mode: 'silent',
+            status: 'applied',
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await request(ackPath, oldToken, 'POST', {
+            version: 1,
+            mode: 'standard',
+            status: 'applied',
+          })
+        ).status,
+      ).toBe(409);
+      expect(
+        (
+          await request(ackPath, oldToken, 'POST', {
+            version: 2,
+            mode: 'silent',
+            status: 'failed',
+            reason: 'storage_error',
+          })
+        ).status,
+      ).toBe(200);
+      expect(await (await request(ownerPath, 'owner-token')).json()).toMatchObject({
+        mode: 'silent',
+        applied_mode: null,
+        ack_status: 'failed',
+        ack_reason: 'storage_error',
+      });
+      expect(
+        (
+          await request(ackPath, oldToken, 'POST', {
+            version: 2,
+            mode: 'silent',
+            status: 'applied',
+          })
+        ).status,
+      ).toBe(200);
+      expect(await (await request(ownerPath, 'owner-token')).json()).toMatchObject({
+        version: 2,
+        mode: 'silent',
+        applied_version: 2,
+        applied_mode: 'silent',
+        ack_status: 'applied',
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('keeps latest failed ACK visible after success and refreshes the last apply timestamp', async () => {
+    const { sqlite, request } = await fixture();
+    try {
+      const ownerPath = `/api/devices/${device}/led`;
+      const ackPath = `/v1/devices/${device}/led-config-ack`;
+      const update = await request(
+        ownerPath,
+        'owner-token',
+        'PUT',
+        { mode: 'silent' },
+        { 'If-Match': '"1"' },
+      );
+      expect(update.status).toBe(200);
+
+      const ack = (status: 'applied' | 'failed', reason?: string) =>
+        request(ackPath, oldToken, 'POST', {
+          version: 2,
+          mode: 'silent',
+          status,
+          ...(reason ? { reason } : {}),
+        });
+
+      expect((await ack('applied')).status).toBe(200);
+      sqlite
+        .prepare('UPDATE device_led_settings SET applied_at_ms=1 WHERE device_id=?')
+        .run(device);
+      expect((await ack('applied')).status).toBe(200);
+      const afterReapply = await (await request(ownerPath, 'owner-token')).json();
+      expect(afterReapply.applied_at_ms).toBeGreaterThan(1);
+
+      expect((await ack('failed', 'storage_error')).status).toBe(200);
+      expect(await (await request(ownerPath, 'owner-token')).json()).toMatchObject({
+        version: 2,
+        mode: 'silent',
+        applied_version: 2,
+        applied_mode: 'silent',
+        ack_version: 2,
+        ack_status: 'failed',
+        ack_reason: 'storage_error',
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+});
 
 describe('device token rotation', () => {
   it('scopes rotation to the owner and preserves old tokens only during their grace period', async () => {

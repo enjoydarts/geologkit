@@ -7,6 +7,70 @@
   let busy = $state(false);
   let rotateBusy = $state(false);
   let oneTimeToken = $state('');
+  type LedSettings = {
+    version: number;
+    mode: string;
+    applied_version: number | null;
+    applied_mode: string | null;
+    applied_at_ms: number | null;
+    ack_version: number | null;
+    ack_status: string | null;
+    ack_reason: string | null;
+  };
+  let led = $state<LedSettings | null>(null);
+  let ledBusy = $state(false);
+  let ledStatus = $state('');
+  const ledModes = [
+    { value: 'standard', label: 'Standard', description: '通常の動作状態表示' },
+    { value: 'eco', label: 'Eco', description: '30秒に1回だけ生存確認' },
+    { value: 'silent', label: 'Silent', description: '消灯。ボタン短押しで状態確認' },
+    { value: 'debug', label: 'Debug', description: '詳細な動作状態表示' },
+  ];
+  const ledState = $derived(led ?? (data.led as LedSettings | null));
+  const ledModeName = (mode: string | null | undefined) =>
+    ledModes.find((value) => value.value === mode)?.label ?? '未確認';
+  const ledAckReasonName = (reason: string | null | undefined) => {
+    switch (reason) {
+      case 'hardware_unavailable':
+        return 'LEDハードウェアを利用できません';
+      case 'storage_error':
+        return '設定を端末に保存できません';
+      case 'invalid_mode':
+        return 'モード設定が無効です';
+      default:
+        return '';
+    }
+  };
+  async function saveLed(event: SubmitEvent) {
+    event.preventDefault();
+    if (!s || !ledState) return;
+    ledBusy = true;
+    ledStatus = '';
+    const mode = new FormData(event.currentTarget as HTMLFormElement).get('led_mode');
+    try {
+      const response = await fetch(`/api/devices/${encodeURIComponent(s.id)}/led`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'If-Match': `"${ledState.version}"` },
+        body: JSON.stringify({ mode }),
+      });
+      if (!response.ok)
+        throw new Error(
+          response.status === 412
+            ? '設定が更新されました。再読み込みしてください。'
+            : 'LED設定の保存に失敗しました。',
+        );
+      const saved = (await response.json()) as LedSettings;
+      led = saved;
+      ledStatus =
+        saved.applied_version === saved.version
+          ? '反映済みです。'
+          : '保存しました。端末の次回送信時に反映されます。';
+    } catch (error) {
+      ledStatus = String(error).replace(/^Error: /, '');
+    } finally {
+      ledBusy = false;
+    }
+  }
   async function rotateToken() {
     if (
       !s ||
@@ -102,6 +166,15 @@
   </div>
   <div class="status-row"><span>未送信ログ</span><b>{health?.queue_pending ?? '—'} 件</b></div>
   <div class="status-row">
+    <span>端末認証</span><b>
+      {data.identity?.active === true
+        ? 'モデム鍵登録済み'
+        : data.identity?.active === false
+          ? '初回認証設定待ち'
+          : '未確認'}
+    </b>
+  </div>
+  <div class="status-row">
     <span>欠落カウンタ</span><b>{health?.queue_dropped_total ?? '—'} 件</b>
   </div>
   <div class="status-row">
@@ -137,6 +210,37 @@
     </button>{/if}
   <p role="status" class="muted">{status}</p>
 </section>
+{#if ledState}<section class="panel settings">
+    <h3>本体LED</h3>
+    <div class="status-row"><span>設定中のモード</span><b>{ledModeName(ledState.mode)}</b></div>
+    <div class="status-row">
+      <span>端末への反映</span><b>
+        {ledModeName(ledState.applied_mode)} · {ledState.ack_status === 'failed' &&
+        ledState.ack_version === ledState.version
+          ? `適用失敗${ledAckReasonName(ledState.ack_reason) ? `：${ledAckReasonName(ledState.ack_reason)}` : ''}`
+          : ledState.applied_version === ledState.version
+            ? '反映済み'
+            : '反映待ち'}
+      </b>
+    </div>
+    {#if ledState.applied_at_ms}<div class="status-row">
+        <span>反映時刻</span><b>{new Date(ledState.applied_at_ms).toLocaleString('ja-JP')}</b>
+      </div>{/if}
+    <form class="led-options" onsubmit={saveLed}>
+      {#each ledModes as mode}<label class="led-choice">
+          <input
+            type="radio"
+            name="led_mode"
+            value={mode.value}
+            checked={ledState.mode === mode.value}
+            required
+          />
+          <span><b>{mode.label}</b><small>{mode.description}</small></span>
+        </label>{/each}
+      <button class="primary" type="submit" disabled={ledBusy}>LED設定を保存</button>
+      <p role="status" class="muted">{ledStatus}</p>
+    </form>
+  </section>{/if}
 {#if settings}<form class="panel export-form" onsubmit={save}>
     <label>
       モード<select name="mode" value={settings.mode}>
@@ -151,3 +255,41 @@
       </label>{/each}<button class="primary" disabled={busy}>設定を保存</button>
     <p role="status" class="muted">{status}</p>
   </form>{/if}
+
+<style>
+  .led-options {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+    margin-top: 18px;
+  }
+  .led-choice {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 13px;
+    border: 1px solid var(--glk-border);
+    border-radius: var(--glk-radius-sm);
+    cursor: pointer;
+  }
+  .led-choice:has(input:checked) {
+    background: var(--glk-sunken);
+    border-color: var(--glk-teal, #087f7c);
+  }
+  .led-choice input {
+    width: auto;
+    margin: 3px 0 0;
+  }
+  .led-choice span {
+    display: grid;
+    gap: 3px;
+  }
+  .led-choice small {
+    color: var(--glk-muted);
+  }
+  .led-options button,
+  .led-options p {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+</style>

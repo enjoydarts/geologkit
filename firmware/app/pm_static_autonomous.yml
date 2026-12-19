@@ -136,3 +136,13 @@ geologkit_cloud_grant:
   size: 0x4000
   device: DT_CHOSEN(nordic_pm_ext_flash)
   region: external_flash
+geologkit_led_settings:
+  address: 0x6E4000
+  size: 0x4000
+  device: DT_CHOSEN(nordic_pm_ext_flash)
+  region: external_flash
+geologkit_identity:
+  address: 0x6E8000
+  size: 0x4000
+  device: DT_CHOSEN(nordic_pm_ext_flash)
+  region: external_flash

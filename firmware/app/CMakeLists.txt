@@ -9,6 +9,8 @@ target_sources_ifdef(CONFIG_GEOLOGKIT_LTE_TRANSPORT app PRIVATE src/lte_transpor
 target_sources_ifdef(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK app PRIVATE src/autonomous_uplink.c src/telemetry_queue.c src/provision.c src/telemetry_ack.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_POWER_TELEMETRY app PRIVATE src/power_policy.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_LOCATION_FALLBACK app PRIVATE src/location_fallback.c src/cloud_usage_budget.c src/cloud_usage_store.c)
+target_sources_ifdef(CONFIG_GEOLOGKIT_STATUS_LED app PRIVATE src/status_led.c src/status_led_settings.c src/led_remote_sync.c)
+target_sources_ifdef(CONFIG_GEOLOGKIT_DEVICE_IDENTITY app PRIVATE src/device_identity.c src/device_identity_http.c src/device_identity_store.c)
 if(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
   if(NOT TARGET mbedcrypto_oberon_imported)
     add_subdirectory(${NRFXLIB_DIR}/crypto ${CMAKE_CURRENT_BINARY_DIR}/geologkit_sdk_crypto)

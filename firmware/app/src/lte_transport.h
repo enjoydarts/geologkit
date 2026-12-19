@@ -19,6 +19,9 @@ enum gl_lte_api_path {
 	GL_LTE_API_TELEMETRY = 0,
 	GL_LTE_API_CLOUD_BUDGET,
 	GL_LTE_API_CLOUD_ATTEMPT,
+	GL_LTE_API_LED_CONFIG,
+	GL_LTE_API_LED_ACK,
+	GL_LTE_API_IDENTITY,
 };
 
 enum gl_lte_stage {
@@ -58,6 +61,7 @@ struct gl_lte_request {
 	uint32_t operation_budget_ms;  /* attach + DNS + TLS + HTTP total */
 	bool allow_network_attach;     /* caller must explicitly opt in */
 	enum gl_lte_api_path api_path; /* fixed GeoLogKit API route */
+	bool identity_auth; /* generate a one-use modem JWT instead of a legacy bearer */
 };
 
 struct gl_lte_response {

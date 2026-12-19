@@ -18,10 +18,19 @@
 #include "provision.h"
 #include "telemetry_ack.h"
 #include "telemetry_queue.h"
+#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
+#include "device_identity_http.h"
+#endif
+#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY) || defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
+#include <zephyr/data/json.h>
+#endif
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+#include "led_remote_sync.h"
+#include "status_led.h"
+#endif
 #if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
 #include "location_fallback.h"
 #include "cloud_usage_store.h"
-#include <zephyr/data/json.h>
 #endif
 
 #define UPLOAD_INTERVAL_SECONDS 300u
@@ -29,8 +38,13 @@
 #if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
 /* The Wi-Fi scan/REST SDK occupies additional static RAM. Preserve bounded
  * bursts and queue durability with smaller individual HTTPS envelopes. */
+#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY) && defined(CONFIG_GEOLOGKIT_STATUS_LED)
+#define UPLOAD_BATCH_MAX 12u
+#define UPLOAD_PAYLOAD_MAX 12288u
+#else
 #define UPLOAD_BATCH_MAX 16u
 #define UPLOAD_PAYLOAD_MAX 16384u
+#endif
 #else
 #define UPLOAD_BATCH_MAX 32u
 #define UPLOAD_PAYLOAD_MAX 32768u
@@ -75,6 +89,9 @@ int gl_autonomous_init(void)
     int trial_rc = gl_telemetry_queue_init(&trial_queue, PM_GEOLOGKIT_TRIAL_QUEUE_ID);
     trial_queue_ready = trial_rc == 0;
     printk("GEOLOGKIT_UPLINK {\"status\":\"storage\",\"normal\":%d,\"trial\":%d}\n", rc, trial_rc);
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+    if (rc || trial_rc) gl_status_led_set_condition(GL_STATUS_LED_ERROR, true);
+#endif
     k_sem_give(&queue_initialized);
     return rc ? rc : trial_rc;
 }
@@ -317,6 +334,7 @@ static int upload_one(const struct gl_provision_snapshot *provision, bool attach
         .operation_budget_ms = operation_budget,
         .allow_network_attach = attach,
         .keep_gnss_active = true,
+        .identity_auth = provision->identity_auth,
     };
     rc = gl_lte_transport_post(&request, &response);
     printk("GEOLOGKIT_LTE {\"stage\":%d,\"code\":%d,\"registration\":%d,\"rat\":%d,\"attach_ms\":%u,\"http\":%d}\n",
@@ -346,6 +364,66 @@ static int upload_one(const struct gl_provision_snapshot *provision, bool attach
            (unsigned)upload_record_count, (unsigned)upload_batch_count);
     return 0;
 }
+
+#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
+struct identity_enrollment_ack {
+    bool ok;
+    uint32_t key_version;
+    char auth_method[24];
+};
+static const struct json_obj_descr identity_ack_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct identity_enrollment_ack, ok, JSON_TOK_TRUE),
+    JSON_OBJ_DESCR_PRIM(struct identity_enrollment_ack, key_version, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct identity_enrollment_ack, auth_method, JSON_TOK_STRING_BUF),
+};
+
+static void enroll_identity(const struct gl_provision_snapshot *provision)
+{
+    if (!provision->identity_pending || provision->identity_auth || provision->trial_only ||
+        !gl_provision_is_started()) return;
+    uint8_t public_der[GL_DEVICE_IDENTITY_PUBLIC_DER_MAX];
+    size_t der_len = 0;
+    char public_key[180], nonce[33], audience[80];
+    char proof[GL_DEVICE_IDENTITY_JWT_MAX + 1] = {0};
+    char body[1500] = {0};
+    int rc = gl_provision_identity_public_der(public_der, sizeof(public_der), &der_len);
+    if (!rc) rc = gl_device_identity_base64url(public_der, der_len, public_key, sizeof(public_key));
+    if (!rc) rc = gl_device_identity_nonce(nonce);
+    if (!rc) {
+        int len = snprintf(audience, sizeof(audience), "geologkit:identity:%s", nonce);
+        if (len < 0 || (size_t)len >= sizeof(audience)) rc = -EMSGSIZE;
+    }
+    if (!rc) rc = gl_device_identity_jwt_generate(provision->device_uuid, audience, 120, proof, sizeof(proof));
+    int body_len = 0;
+    if (!rc) {
+        body_len = snprintf(body, sizeof(body),
+            "{\"public_key_spki_b64url\":\"%s\",\"proof_nonce\":\"%s\",\"proof_jwt\":\"%s\"}",
+            public_key, nonce, proof);
+        if (body_len < 0 || (size_t)body_len >= sizeof(body)) rc = -EMSGSIZE;
+    }
+    memset(proof, 0, sizeof(proof));
+    if (!rc) {
+        const struct gl_lte_request request = {
+            .device_uuid = provision->device_uuid, .bearer_token = provision->bearer_token,
+            .ca_sec_tag = (int)provision->ca_sec_tag, .batch_json = body, .batch_len = (size_t)body_len,
+            .profile = GL_LTE_PROFILE_LTEM, .operation_budget_ms = 25000,
+            .allow_network_attach = false, .keep_gnss_active = true, .api_path = GL_LTE_API_IDENTITY,
+        };
+        rc = gl_lte_transport_post(&request, &response);
+        if (!rc && response.http_status != 200 && response.http_status != 201) rc = -EACCES;
+        if (!rc) {
+            struct identity_enrollment_ack ack = {0};
+            int64_t fields = json_obj_parse(response.body, response.body_len, identity_ack_descr,
+                                             ARRAY_SIZE(identity_ack_descr), &ack);
+            if (fields != ((INT64_C(1) << ARRAY_SIZE(identity_ack_descr)) - 1) ||
+                !ack.ok || !ack.key_version || strcmp(ack.auth_method, "modem_es256")) rc = -EBADMSG;
+        }
+    }
+    memset(body, 0, sizeof(body));
+    if (!rc) rc = gl_provision_identity_activate();
+    printk("GEOLOGKIT_IDENTITY {\"status\":\"enrollment\",\"code\":%d}\n", rc);
+}
+#endif
 
 #if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
 struct grant_wire {
@@ -399,6 +477,7 @@ static int cloud_post(const struct gl_provision_snapshot *provision,
         .allow_network_attach = false,
         .keep_gnss_active = true,
         .api_path = api_path,
+        .identity_auth = provision->identity_auth,
     };
     int rc = gl_lte_transport_post(&request, &response);
     return rc ? rc : ((response.http_status == 200 || response.http_status == 201) ? 0 : -EACCES);
@@ -532,7 +611,12 @@ static void uplink_worker(void *a, void *b, void *c)
     k_sem_take(&queue_initialized, K_FOREVER);
     int rc = start_modem();
     printk("GEOLOGKIT_UPLINK {\"status\":\"modem_init\",\"code\":%d}\n", rc);
-    if (rc || !queue_ready || gl_provision_receiver_start() != 0) return;
+    if (rc || !queue_ready || gl_provision_receiver_start() != 0) {
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+        gl_status_led_set_condition(GL_STATUS_LED_ERROR, true);
+#endif
+        return;
+    }
     uint32_t failures = 0;
     int64_t next_attempt = 0;
     int64_t last_dispatch_completed = 0;
@@ -540,6 +624,9 @@ static void uplink_worker(void *a, void *b, void *c)
     for (;;) {
         struct gl_provision_snapshot provision;
         if (!gl_provision_is_started()) {
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+            gl_status_led_set_condition(GL_STATUS_LED_OFFLINE, true);
+#endif
             finish_trial();
             next_attempt = 0;
             last_dispatch_completed = 0;
@@ -574,6 +661,9 @@ static void uplink_worker(void *a, void *b, void *c)
         if (rc) goto stop;
 
         unsigned limit = provision.trial_only ? 1 : UPLOAD_BURST_MAX;
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+        gl_status_led_set_condition(GL_STATUS_LED_SENDING, true);
+#endif
         int http_status = 0;
         uint32_t retry_after = 0;
         for (unsigned sent = 0; sent < limit; ++sent) {
@@ -588,6 +678,13 @@ static void uplink_worker(void *a, void *b, void *c)
             if (rc == -ENOENT) { rc = 0; break; }
             if (rc) break;
         }
+#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
+        if (!rc && gl_provision_is_started() && atomic_get(&power_upload_allowed)) enroll_identity(&provision);
+#endif
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+        if (!rc && !provision.trial_only && gl_provision_is_started() && atomic_get(&power_upload_allowed))
+            (void)gl_led_remote_sync(&provision, &response);
+#endif
 #if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
         if (rc == 0 && location_fallback_ready && !provision.trial_only &&
             atomic_get(&power_upload_allowed) && gl_provision_is_started()) try_groundfix(&provision);
@@ -604,13 +701,21 @@ static void uplink_worker(void *a, void *b, void *c)
         uint32_t wait_seconds = (uint32_t)atomic_get(&power_upload_interval);
         retry_waiting = rc != 0;
         if (rc) {
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+            gl_status_led_set_condition(GL_STATUS_LED_OFFLINE, true);
+#endif
             printk("GEOLOGKIT_UPLINK {\"status\":\"retry_or_stop\",\"code\":%d,\"http\":%d}\n", rc, http_status);
             if (rc == -EDQUOT || rc == -ETIME || rc == -ECANCELED ||
                 (http_status != 0 && http_status != 200 && gl_classify_http_status((unsigned)http_status) == GL_RETRY_PERMANENT)) goto stop;
             gl_retry retry = { .attempts = failures, .retry_after_s = retry_after };
             if (failures < 16u) ++failures;
             wait_seconds = gl_retry_delay(&retry, sys_rand32_get() % 11u);
-        } else failures = 0;
+        } else {
+            failures = 0;
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+            gl_status_led_set_condition(GL_STATUS_LED_OFFLINE, false);
+#endif
+        }
         if (provision.trial_only) {
             struct gl_telemetry_trial_status status;
             rc = gl_telemetry_queue_trial_status(&trial_queue, &status);
@@ -623,8 +728,14 @@ static void uplink_worker(void *a, void *b, void *c)
 stop:
         printk("GEOLOGKIT_UPLINK {\"status\":\"stopped\",\"code\":%d}\n", rc);
         gl_provision_stop();
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+        gl_status_led_set_condition(GL_STATUS_LED_OFFLINE, true);
+#endif
         finish_trial();
 idle:
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+        gl_status_led_set_condition(GL_STATUS_LED_SENDING, false);
+#endif
         erase_snapshot(&provision);
         gl_provision_set_busy(false);
         k_sleep(K_SECONDS(1));

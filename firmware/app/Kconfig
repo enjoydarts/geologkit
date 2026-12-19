@@ -62,6 +62,15 @@ config GEOLOGKIT_NRF_CLOUD_ONBOARDING
 	  Allow the operator to retrieve the modem's identity attestation token
 	  over USB before enabling LTE. This does not contact nRF Cloud.
 
+config GEOLOGKIT_DEVICE_IDENTITY
+	bool "Persistent modem-backed GeoLogKit device identity"
+	depends on GEOLOGKIT_AUTONOMOUS_UPLINK && MODEM_JWT && BASE64
+	default n
+	help
+	  Enroll an independent ES256 key held in the modem and retain only
+	  non-secret device configuration in flash. Authenticate uploads by a
+	  short-lived request-bound JWT after explicit owner enrollment.
+
 config GEOLOGKIT_LOCATION_FALLBACK
 	bool "Opt-in nRF Cloud Wi-Fi and cellular ground fix"
 	depends on GEOLOGKIT_AUTONOMOUS_UPLINK && LOCATION && WIFI
@@ -79,6 +88,14 @@ config GEOLOGKIT_POWER_TELEMETRY
 	help
 	  Enable power telemetry only when the receiving API supports it.
 	  Preserve the existing normal schedule unless another policy is selected.
+
+config GEOLOGKIT_STATUS_LED
+	bool "Physical status LED modes and button peek"
+	depends on GEOLOGKIT_AUTONOMOUS_UPLINK && GPIO && LED && LED_PWM
+	default n
+	help
+	  Display bounded status patterns and persist the desired LED mode.
+	  Silent mode permits a temporary display on a physical short press.
 
 config GEOLOGKIT_ADAPTIVE_POWER
 	bool "Enable automatic low-battery schedule overrides"

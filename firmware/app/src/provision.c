@@ -1,5 +1,9 @@
 #include "provision.h"
 #include "gnss.h"
+#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY) && CONFIG_GEOLOGKIT_DEVICE_IDENTITY
+#include "device_identity.h"
+#include "device_identity_store.h"
+#endif
 
 #include <errno.h>
 #include <stdbool.h>
@@ -33,6 +37,87 @@ static uint8_t sim_digest[32];
 static bool provisioned_valid;
 static bool busy;
 static bool trial_expired;
+static int read_sim_digest(uint8_t digest[32]);
+
+static int read_sim_digest_retry(uint8_t digest[32])
+{
+	int rc = -EIO;
+	for (unsigned int attempt = 0U; attempt < 3U; ++attempt) {
+		rc = read_sim_digest(digest);
+		if (rc == 0) return 0;
+		memset(digest, 0, 32U);
+		if (attempt < 2U) k_sleep(K_MSEC(500));
+	}
+	return rc;
+}
+
+#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY) && CONFIG_GEOLOGKIT_DEVICE_IDENTITY
+static struct gl_device_identity_store identity_store;
+static bool identity_store_ready;
+
+static int identity_store_open(void)
+{
+	if (identity_store_ready) return 0;
+	int rc = gl_identity_store_init(&identity_store, PM_GEOLOGKIT_IDENTITY_ID);
+	if (!rc) identity_store_ready = true;
+	return rc;
+}
+
+static int identity_restore_active(void)
+{
+	int rc = identity_store_open();
+	if (rc) return rc;
+	struct gl_device_identity_snapshot stored;
+	rc = gl_identity_store_load(&identity_store, &stored);
+	if (rc) return rc;
+	if (stored.state != GL_IDENTITY_STORE_ACTIVE) {
+		memset(&stored, 0, sizeof(stored));
+		return -ENOENT;
+	}
+
+	int pause_rc = gl_gnss_tracking_pause();
+	rc = lte_lc_func_mode_set(LTE_LC_FUNC_MODE_OFFLINE);
+	if (rc) goto restore;
+	bool key_exists = false, ca_exists = false;
+	rc = modem_key_mgmt_exists(GL_DEVICE_IDENTITY_SEC_TAG,
+				   MODEM_KEY_MGMT_CRED_TYPE_PRIVATE_CERT, &key_exists);
+	if (!rc) rc = modem_key_mgmt_exists(GL_PROVISION_CA_SEC_TAG,
+						MODEM_KEY_MGMT_CRED_TYPE_CA_CHAIN, &ca_exists);
+	if (!rc && (!key_exists || !ca_exists)) rc = -ENOENT;
+	uint8_t current_digest[32] = {0};
+	if (!rc) rc = read_sim_digest_retry(current_digest);
+	if (!rc && memcmp(current_digest, stored.sim_digest, sizeof(current_digest)) != 0) rc = -EPERM;
+	memset(current_digest, 0, sizeof(current_digest));
+restore:
+	{
+		int restore_rc = lte_lc_func_mode_set(LTE_LC_FUNC_MODE_ACTIVATE_GNSS);
+		if (restore_rc && !rc) rc = restore_rc;
+		if (!restore_rc && pause_rc != -EINVAL) {
+			restore_rc = gl_gnss_tracking_resume();
+			if (restore_rc && !rc) rc = restore_rc;
+		}
+	}
+	if (!rc) {
+		k_mutex_lock(&provision_lock, K_FOREVER);
+		memset(&provisioned, 0, sizeof(provisioned));
+		strcpy(provisioned.device_uuid, stored.device_uuid);
+		strcpy(provisioned.apn, stored.apn);
+		strcpy(provisioned.rat, "lte-m");
+		provisioned.profile = stored.profile;
+		provisioned.trial_only = false;
+		provisioned.ca_sec_tag = GL_PROVISION_CA_SEC_TAG;
+		provisioned.sim_binding_valid = true;
+		provisioned.identity_auth = true;
+		provisioned.identity_pending = false;
+		provisioned.send_enabled = stored.started;
+		memcpy(sim_digest, stored.sim_digest, sizeof(sim_digest));
+		provisioned_valid = true;
+		k_mutex_unlock(&provision_lock);
+	}
+	memset(&stored, 0, sizeof(stored));
+	return rc;
+}
+#endif
 
 #if defined(CONFIG_GEOLOGKIT_CREDENTIAL_VAULT) && CONFIG_GEOLOGKIT_CREDENTIAL_VAULT
 #define VAULT_RECORD_ID 0x7300U
@@ -392,7 +477,7 @@ static void provision_receiver(void *a, void *b, void *c)
 		uart_reply(err == 0 ? "GLP1:OK\r\n" : "GLP1:ERR\r\n");
 	}
 }
-K_THREAD_DEFINE(gl_provision_rx, 4096, provision_receiver, NULL, NULL, NULL, 8, 0, 0);
+K_THREAD_DEFINE(gl_provision_rx, 6144, provision_receiver, NULL, NULL, NULL, 8, 0, 0);
 
 int gl_provision_receiver_start(void)
 {
@@ -407,8 +492,72 @@ int gl_provision_receiver_start(void)
 	if (restore_rc != 0 && restore_rc != -ENOENT)
 		printk("GEOLOGKIT_PROVISION {\"status\":\"vault_restore\",\"code\":%d}\n", restore_rc);
 	#endif
+	#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY) && CONFIG_GEOLOGKIT_DEVICE_IDENTITY
+	int identity_rc = identity_restore_active();
+	if (identity_rc != 0 && identity_rc != -ENOENT)
+		printk("GEOLOGKIT_IDENTITY {\"status\":\"restore_failed\",\"code\":%d}\n", identity_rc);
+	#endif
 	k_sem_give(&receiver_sem);
 	return 0;
+}
+
+int gl_provision_identity_public_der(uint8_t *der, size_t capacity, size_t *length)
+{
+#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY) && CONFIG_GEOLOGKIT_DEVICE_IDENTITY
+	if (!der || !length || capacity == 0U) return -EINVAL;
+	k_mutex_lock(&provision_lock, K_FOREVER);
+	if (!provisioned_valid || !provisioned.identity_pending || provisioned.identity_auth ||
+	    provisioned.trial_only || !provisioned.sim_binding_valid || !identity_store_ready) {
+		k_mutex_unlock(&provision_lock);
+		return -EPERM;
+	}
+	struct gl_device_identity_snapshot stored;
+	int rc = gl_identity_store_load(&identity_store, &stored);
+	if (!rc && (stored.state != GL_IDENTITY_STORE_PENDING ||
+		    strcmp(stored.device_uuid, provisioned.device_uuid) != 0 ||
+		    memcmp(stored.sim_digest, sim_digest, sizeof(sim_digest)) != 0 ||
+		    stored.public_der_len == 0U)) rc = -EPERM;
+	if (!rc && stored.public_der_len > capacity) rc = -EMSGSIZE;
+	if (!rc) {
+		memcpy(der, stored.public_der, stored.public_der_len);
+		*length = stored.public_der_len;
+	} else {
+		memset(der, 0, capacity);
+		*length = 0U;
+	}
+	memset(&stored, 0, sizeof(stored));
+	k_mutex_unlock(&provision_lock);
+	return rc;
+#else
+	ARG_UNUSED(der);
+	ARG_UNUSED(capacity);
+	ARG_UNUSED(length);
+	return -ENOTSUP;
+#endif
+}
+
+int gl_provision_identity_activate(void)
+{
+#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY) && CONFIG_GEOLOGKIT_DEVICE_IDENTITY
+	k_mutex_lock(&provision_lock, K_FOREVER);
+	if (!provisioned_valid || !provisioned.identity_pending ||
+	    provisioned.identity_auth || !provisioned.send_enabled || provisioned.trial_only ||
+	    !provisioned.sim_binding_valid || !identity_store_ready) {
+		k_mutex_unlock(&provision_lock);
+		return -EPERM;
+	}
+	int rc = gl_identity_store_activate(&identity_store, true, true,
+					   provisioned.device_uuid, sim_digest);
+	if (!rc) {
+		provisioned.identity_pending = false;
+		provisioned.identity_auth = true;
+		memset(provisioned.bearer_token, 0, sizeof(provisioned.bearer_token));
+	}
+	k_mutex_unlock(&provision_lock);
+	return rc;
+#else
+	return -ENOTSUP;
+#endif
 }
 
 static bool uuid_valid(const char *s)
@@ -536,6 +685,54 @@ int gl_provision_apply(const struct gl_provision_config *c)
 		err = read_sim_digest(digest);
 		if (err) printk("GEOLOGKIT_PROVISION {\"status\":\"sim_error\",\"code\":%d}\n", err);
 	}
+	bool identity_pending = false;
+	bool identity_auth = false;
+	bool discard_bearer = false;
+	#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY) && CONFIG_GEOLOGKIT_DEVICE_IDENTITY
+	if (!err && strcmp(c->profile, "onomondo_trial") != 0) {
+		enum gl_provision_profile profile =
+			strcmp(c->profile, "onomondo_production") == 0 ?
+			GL_PROVISION_PROFILE_ONOMONDO_PRODUCTION : GL_PROVISION_PROFILE_SORACOM;
+		int identity_rc = identity_store_open();
+		if (!identity_rc) {
+			identity_rc = gl_identity_store_begin_pending(&identity_store, c->device_uuid,
+							      profile, c->apn, digest);
+		}
+		if (identity_rc == 0) {
+			uint8_t public_der[GL_DEVICE_IDENTITY_PUBLIC_DER_MAX] = {0};
+			size_t public_der_len = 0U;
+			identity_rc = gl_device_identity_keygen_public_der(public_der, sizeof(public_der),
+									   &public_der_len);
+			if (!identity_rc)
+				identity_rc = gl_identity_store_store_public_der(&identity_store, public_der,
+										 public_der_len);
+			memset(public_der, 0, sizeof(public_der));
+			if (!identity_rc) identity_pending = true;
+		} else if (identity_rc == -EALREADY) {
+			struct gl_device_identity_snapshot stored;
+			int load_rc = gl_identity_store_load(&identity_store, &stored);
+			if (!load_rc && stored.state == GL_IDENTITY_STORE_ACTIVE &&
+			    strcmp(stored.device_uuid, c->device_uuid) == 0 &&
+			    stored.profile == profile && strcmp(stored.apn, c->apn) == 0 &&
+			    memcmp(stored.sim_digest, digest, sizeof(digest)) == 0) {
+				bool key_exists = false;
+				int key_rc = modem_key_mgmt_exists(GL_DEVICE_IDENTITY_SEC_TAG,
+							   MODEM_KEY_MGMT_CRED_TYPE_PRIVATE_CERT,
+							   &key_exists);
+				if (!key_rc && key_exists) {
+					identity_auth = true;
+					discard_bearer = true;
+				} else if (key_rc) {
+					identity_rc = key_rc;
+				}
+			}
+			memset(&stored, 0, sizeof(stored));
+			if (load_rc) identity_rc = load_rc;
+		}
+		if (identity_rc)
+			printk("GEOLOGKIT_IDENTITY {\"status\":\"prepare_failed\",\"code\":%d}\n", identity_rc);
+	}
+	#endif
 	int gnss_rc = lte_lc_func_mode_set(LTE_LC_FUNC_MODE_ACTIVATE_GNSS);
 	if (gnss_rc) {
 		printk("GEOLOGKIT_PROVISION {\"status\":\"gnss_restore_error\",\"code\":%d}\n", gnss_rc);
@@ -548,7 +745,7 @@ int gl_provision_apply(const struct gl_provision_config *c)
 	if (err == 0) {
 		memset(&provisioned, 0, sizeof(provisioned));
 		strcpy(provisioned.device_uuid, c->device_uuid);
-		strcpy(provisioned.bearer_token, c->bearer_token);
+		if (!discard_bearer) strcpy(provisioned.bearer_token, c->bearer_token);
 		strcpy(provisioned.apn, c->apn);
 	strcpy(provisioned.rat, c->rat);
 		provisioned.profile = strcmp(c->profile, "onomondo_trial") == 0 ?
@@ -559,6 +756,8 @@ int gl_provision_apply(const struct gl_provision_config *c)
 		provisioned.trial_budget_ms = provisioned.trial_only ? GL_ONOMONDO_TRIAL_BUDGET_MS : 0U;
 		provisioned.ca_sec_tag = GL_PROVISION_CA_SEC_TAG;
 		provisioned.sim_binding_valid = true;
+		provisioned.identity_auth = identity_auth;
+		provisioned.identity_pending = identity_pending;
 		memcpy(sim_digest, digest, sizeof(sim_digest));
 		provisioned_valid = true;
 		#if defined(CONFIG_GEOLOGKIT_CREDENTIAL_VAULT) && CONFIG_GEOLOGKIT_CREDENTIAL_VAULT
@@ -582,6 +781,12 @@ int gl_provision_start(void)
 	k_mutex_lock(&provision_lock, K_FOREVER);
 	if (!provisioned_valid || busy || trial_expired) { k_mutex_unlock(&provision_lock); return -EPERM; }
 	if (provisioned.send_enabled) { k_mutex_unlock(&provision_lock); return -EALREADY; }
+	#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY) && CONFIG_GEOLOGKIT_DEVICE_IDENTITY
+	if (provisioned.identity_auth) {
+		int identity_rc = gl_identity_store_start(&identity_store, true);
+		if (identity_rc) { k_mutex_unlock(&provision_lock); return identity_rc; }
+	}
+	#endif
 	if (provisioned.trial_only) {
 		uint8_t id[16];
 		sys_rand_get(id, sizeof(id));
@@ -611,10 +816,22 @@ int gl_provision_start(void)
 int gl_provision_stop(void)
 {
 	k_mutex_lock(&provision_lock, K_FOREVER);
+	bool keep_identity = provisioned_valid && provisioned.identity_auth;
 	provisioned.send_enabled = false;
 	int rc = 0;
+	#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY) && CONFIG_GEOLOGKIT_DEVICE_IDENTITY
+	if (identity_store_ready) {
+		rc = gl_identity_store_stop(&identity_store);
+		if (rc) {
+			printk("GEOLOGKIT_IDENTITY {\"status\":\"stop_persist_failed\",\"code\":%d}\n", rc);
+			/* Best effort fail-closed fallback; never delete the modem key. */
+			int clear_rc = gl_identity_store_clear(&identity_store);
+			if (!clear_rc) rc = 0;
+		}
+	}
+	#endif
 	#if defined(CONFIG_GEOLOGKIT_CREDENTIAL_VAULT) && CONFIG_GEOLOGKIT_CREDENTIAL_VAULT
-	if (provisioned_valid) {
+	if (provisioned_valid && !keep_identity) {
 		rc = vault_write(false);
 		if (rc != 0) printk("GEOLOGKIT_PROVISION {\"status\":\"vault_error\",\"code\":%d}\n", rc);
 		if (rc != 0 && vault_fs_init() == 0) {
@@ -624,12 +841,19 @@ int gl_provision_stop(void)
 		}
 	}
 	#endif
-	provisioned_valid = false;
 	trial_expired = false;
-	memset(&provisioned, 0, sizeof(provisioned));
-	memset(sim_digest, 0, sizeof(sim_digest));
-	provisioned.test_run_id[0] = '\0';
-	provisioned.trial_deadline_ms = 0;
+	if (keep_identity) {
+		/* Preserve only the modem identity and non-secret binding for START-only. */
+		memset(provisioned.bearer_token, 0, sizeof(provisioned.bearer_token));
+		provisioned.identity_pending = false;
+		provisioned.trial_only = false;
+		provisioned.test_run_id[0] = '\0';
+		provisioned.trial_deadline_ms = 0;
+	} else {
+		provisioned_valid = false;
+		memset(&provisioned, 0, sizeof(provisioned));
+		memset(sim_digest, 0, sizeof(sim_digest));
+	}
 	k_mutex_unlock(&provision_lock);
 	return rc;
 }
@@ -662,7 +886,7 @@ int gl_provision_snapshot(struct gl_provision_snapshot *out)
 int gl_provision_verify_current_sim(void)
 {
 	uint8_t digest[32] = {0};
-	int err = read_sim_digest(digest);
+	int err = read_sim_digest_retry(digest);
 	k_mutex_lock(&provision_lock, K_FOREVER);
 	if (err == 0 && (!provisioned_valid || !provisioned.sim_binding_valid ||
 			memcmp(digest, sim_digest, sizeof(sim_digest)) != 0)) err = -EPERM;

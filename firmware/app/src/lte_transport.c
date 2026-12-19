@@ -1,5 +1,8 @@
 #include "lte_transport.h"
 #include "lte_http_parser.h"
+#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
+#include "device_identity_http.h"
+#endif
 
 #include <errno.h>
 #include <stdio.h>
@@ -142,7 +145,7 @@ int gl_lte_transport_post(const struct gl_lte_request *request,
 			  struct gl_lte_response *response)
 {
 	if (!request || !response || !valid_uuid(request->device_uuid) ||
-	    !valid_token(request->bearer_token) || request->ca_sec_tag < 0 ||
+	    (!request->identity_auth && !valid_token(request->bearer_token)) || request->ca_sec_tag < 0 ||
 	    !request->batch_json || !request->batch_len ||
 	    request->batch_len > GL_LTE_MAX_BATCH_BYTES ||
 	    request->operation_budget_ms < MIN_BUDGET_MS ||
@@ -153,8 +156,15 @@ int gl_lte_transport_post(const struct gl_lte_request *request,
 	case GL_LTE_API_TELEMETRY: api_suffix = "telemetry"; break;
 	case GL_LTE_API_CLOUD_BUDGET: api_suffix = "cloud-budget"; break;
 	case GL_LTE_API_CLOUD_ATTEMPT: api_suffix = "cloud-budget/attempts"; break;
+	case GL_LTE_API_LED_CONFIG: api_suffix = "led-config"; break;
+	case GL_LTE_API_LED_ACK: api_suffix = "led-config-ack"; break;
+	case GL_LTE_API_IDENTITY: api_suffix = "identity"; break;
 	default: return -EINVAL;
 	}
+	if (request->identity_auth && request->api_path == GL_LTE_API_IDENTITY) return -EPERM;
+#if !defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
+	if (request->identity_auth) return -ENOTSUP;
+#endif
 	memset(response, 0, sizeof(*response));
 	int64_t deadline = k_uptime_get() + request->operation_budget_ms;
 	int err = k_mutex_lock(&transport_mutex, K_NO_WAIT);
@@ -284,16 +294,38 @@ int gl_lte_transport_post(const struct gl_lte_request *request,
 	response->stage = GL_LTE_STAGE_TLS_CONNECT;
 	if (zsock_connect(fd, result->ai_addr, result->ai_addrlen) < 0) { err = -errno; goto done; }
 	if (k_uptime_get() >= deadline) { err = -ETIMEDOUT; goto done; }
+	const char *authorization = request->bearer_token;
+#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
+	char identity_token[GL_DEVICE_IDENTITY_JWT_MAX + 1] = {0};
+	if (request->identity_auth) {
+		err = gl_device_identity_http_token(request->device_uuid, api_suffix,
+			request->batch_json, request->batch_len, identity_token);
+		/* LTE network time can arrive after attach, particularly after a cold boot. */
+		if (err == -ETIME) err = -EAGAIN;
+		if (err) { memset(identity_token, 0, sizeof(identity_token)); goto done; }
+		authorization = identity_token;
+	}
+	char headers[1536];
+#else
 	char headers[1024];
+#endif
 	int hlen = snprintf(headers, sizeof(headers),
 		"POST " API_PATH_PREFIX "%s/%s HTTP/1.1\r\n"
 		"Host: " API_HOST "\r\nAuthorization: Bearer %s\r\n"
 		"Content-Type: application/json\r\nAccept: application/json\r\n"
 		"Content-Length: %u\r\nConnection: close\r\n\r\n",
-		request->device_uuid, api_suffix, request->bearer_token, (unsigned int)request->batch_len);
-	if (hlen < 0 || (size_t)hlen >= sizeof(headers)) { err = -E2BIG; goto done; }
+		request->device_uuid, api_suffix, authorization, (unsigned int)request->batch_len);
+#if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
+	memset(identity_token, 0, sizeof(identity_token));
+#endif
+	if (hlen < 0 || (size_t)hlen >= sizeof(headers)) {
+		memset(headers, 0, sizeof(headers));
+		err = -E2BIG;
+		goto done;
+	}
 	response->stage = GL_LTE_STAGE_HTTP_SEND;
 	err = send_all(fd, headers, (size_t)hlen, deadline);
+	memset(headers, 0, sizeof(headers));
 	if (!err) err = send_all(fd, request->batch_json, request->batch_len, deadline);
 	if (!err) {
 		response->stage = GL_LTE_STAGE_HTTP_RESPONSE;

@@ -18,11 +18,17 @@
 #if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
 #include "power_policy.h"
 #endif
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+#include "status_led_settings.h"
+#include <pm_config.h>
+#endif
 
 #define SAMPLE_PERIOD_SECONDS 60
 #define FUEL_GAUGE_PERIOD_SECONDS 1
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
-#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED) || defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
+#define FIRMWARE_VERSION "0.1.5"
+#elif defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
 #define FIRMWARE_VERSION "0.1.4"
 #else
 #define FIRMWARE_VERSION "0.1.3"
@@ -141,6 +147,10 @@ static void power_apply_policy(gl_health *health)
     health->power.effective_mode = power_policy.effective_mode;
     health->power.mode_reason = power_policy.mode_reason;
     if (power_policy.warning_active) power_add_flag(&health->power, "battery_warning_20_percent");
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+    gl_status_led_set_condition(GL_STATUS_LED_LOW_BATTERY, power_policy.warning_active);
+    gl_status_led_set_low_power(power_policy.critical);
+#endif
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
     if (!power_policy.gnss_allowed && location_tracking_started) {
         if (gl_gnss_tracking_pause() == 0) location_tracking_started = false;
@@ -444,7 +454,12 @@ static void poll_location(gl_batch_encoder *encoder)
 #endif
     if (!gl_autonomous_modem_ready()) return;
 #if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
-    if (!power_policy.gnss_allowed) return;
+    if (!power_policy.gnss_allowed) {
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+        gl_status_led_set_condition(GL_STATUS_LED_GNSS_SEEKING, false);
+#endif
+        return;
+    }
 #endif
     struct gl_gnss_fix fix = {0};
     int rc;
@@ -460,6 +475,9 @@ static void poll_location(gl_batch_encoder *encoder)
         if (rc == -EBUSY) rc = gl_gnss_tracking_resume();
         if (rc) return;
         tracking = true;
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+        gl_status_led_set_condition(GL_STATUS_LED_GNSS_SEEKING, true);
+#endif
 #if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
         location_tracking_started = true;
         location_intermittent = intermittent;
@@ -502,6 +520,9 @@ static void poll_location(gl_batch_encoder *encoder)
         if (rc == 0) return;
     }
     const bool fresh_fix = rc > 0 && fix.valid;
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+    gl_status_led_set_condition(GL_STATUS_LED_GNSS_SEEKING, !fresh_fix);
+#endif
     /* Publish the first fix promptly, then observe at the normal 30 s cadence. */
     const bool first_fix = fresh_fix && !had_fix;
     if (rc > 0) had_fix = fresh_fix;
@@ -554,6 +575,10 @@ static void poll_location(gl_batch_encoder *encoder)
 
 int main(void)
 {
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+    int led_rc = gl_led_settings_init(PM_GEOLOGKIT_LED_SETTINGS_ID);
+    if (led_rc) printk("GEOLOGKIT_LED {\"status\":\"init\",\"code\":%d}\n", led_rc);
+#endif
 #if defined(CONFIG_GEOLOGKIT_MOTION_PROBE)
     printk("GEOLOGKIT_MOTION_PROBE {\"event\":\"main_started\"}\n");
 #endif

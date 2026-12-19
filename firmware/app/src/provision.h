@@ -13,6 +13,7 @@
 #define GL_PROVISION_CA_WIRE_MAX GL_PROVISION_FRAME_MAX
 #define GL_PROVISION_CA_SEC_TAG 0x474C4B01U
 #define GL_PROVISION_FRAME_MAX 12288U
+#define GL_PROVISION_IDENTITY_PUBLIC_DER_MAX 128U
 
 /* Values are decoded by the USB provisioning command. Never log this object. */
 struct gl_provision_config {
@@ -43,6 +44,8 @@ struct gl_provision_snapshot {
 	bool trial_only;
 	bool sim_binding_valid;
 	bool send_enabled;
+	bool identity_auth;
+	bool identity_pending;
 };
 
 /* Rejects unsupported SIM profiles and malformed fields without side effects. */
@@ -60,5 +63,9 @@ int gl_provision_verify_current_sim(void);
 void gl_provision_set_busy(bool busy);
 bool gl_provision_is_started(void);
 int gl_provision_receiver_start(void);
+/* Returns stored non-secret DER SPKI only while USB provision is pending. */
+int gl_provision_identity_public_der(uint8_t *der, size_t capacity, size_t *length);
+/* Called only after the enrollment response has been strictly validated. */
+int gl_provision_identity_activate(void);
 
 #endif

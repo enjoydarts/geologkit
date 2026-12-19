@@ -24,5 +24,6 @@ firmware/telemetry_ack_test
 firmware/lte_http_parser_test
 firmware/power_policy_test
 firmware/cloud_usage_budget_test
+firmware/status_led_priority_test
 firmware/core
 .cloudflare/
