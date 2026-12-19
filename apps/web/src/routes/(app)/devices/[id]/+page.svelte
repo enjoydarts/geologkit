@@ -81,6 +81,21 @@
     <span>最終送信プロファイル</span><b>{s?.uplink?.profile_id ?? 'unknown'}</b>
   </div>
   <div class="status-row">
+    <span>バッテリー残量</span><b>
+      {health?.battery_pct == null ? '—' : `${health.battery_pct} %`}
+    </b>
+  </div>
+  <div class="status-row">
+    <span>充電状態</span><b>
+      {health?.charging === true ? '充電中' : health?.charging === false ? '充電停止中' : '不明'}
+    </b>
+  </div>
+  {#if health?.battery_mv != null}
+    <div class="status-row">
+      <span>バッテリー電圧</span><b>{(health.battery_mv / 1000).toFixed(2)} V</b>
+    </div>
+  {/if}
+  <div class="status-row">
     <span>設定バージョン</span><b>
       {settings?.version ?? '—'} / 反映 {settings?.applied_version ?? '—'}
     </b>

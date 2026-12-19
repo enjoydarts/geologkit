@@ -7,6 +7,7 @@
   let host: HTMLDivElement;
   let shell: HTMLDivElement;
   let failed = $state(false);
+  let mapError = $state(false);
   let expanded = $state(false);
   let mapInstance: import('maplibre-gl').Map | undefined;
   let expandButton: HTMLButtonElement;
@@ -97,9 +98,10 @@
           zoom: last ? 12 : 2,
         });
         mapInstance = map;
-        map.on('error', () => (failed = true));
+        map.on('error', () => (mapError = true));
         map.on('load', () => {
           if (!map) return;
+          mapError = false;
           const byMethod = segmentsByMethod(points);
           for (const method of methods) {
             const paths = byMethod[method.id];
@@ -271,7 +273,12 @@
     {#if failed}<div class="map-fallback">
         <span>地図を読み込めません</span><small>地図以外の記録は引き続き利用できます</small>
       </div>{/if}
-    {#if !points.length}<div class="map-empty">位置データがありません</div>{/if}
+    {#if !failed && (!points.length || mapError)}
+      <div class="map-notice">
+        {#if mapError}<span>地図の一部を読み込めません</span>{/if}
+        {#if !points.length}<span>位置データがありません</span>{/if}
+      </div>
+    {/if}
   </div>
   <div class="map-meta">
     <ul class="map-legend" aria-label="軌跡の測位方式">
@@ -384,8 +391,7 @@
     margin: 0;
     font: 400 12px/18px var(--glk-font, sans-serif);
   }
-  .map-fallback,
-  .map-empty {
+  .map-fallback {
     position: absolute;
     z-index: 2;
     inset: 0;
@@ -399,6 +405,23 @@
   }
   .map-fallback small {
     color: var(--glk-muted, #526760);
+  }
+  .map-notice {
+    position: absolute;
+    z-index: 2;
+    top: 12px;
+    left: 12px;
+    max-width: calc(100% - 140px);
+    display: grid;
+    gap: 4px;
+    padding: 8px 12px;
+    border: 1px solid var(--glk-border, #d4e0da);
+    border-radius: 10px;
+    background: var(--glk-surface, white);
+    color: var(--glk-text, #142e2b);
+    box-shadow: var(--glk-shadow);
+    font-size: 13px;
+    pointer-events: none;
   }
   :global(.map-fix-marker) {
     width: 16px;

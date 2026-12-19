@@ -107,9 +107,12 @@
             {health?.charging === true
               ? '充電中'
               : health?.charging === false
-                ? '給電なし'
-                : '給電状態不明'}
+                ? '充電停止中'
+                : '充電状態不明'}
           </small>
+          {#if health?.battery_mv != null}
+            <small class="value-note">{(health.battery_mv / 1000).toFixed(2)} V</small>
+          {/if}
         </div>
       </div>
       <p class="measurement-note">端末近傍の測定値です。気象観測値ではありません。</p>
