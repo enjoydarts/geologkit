@@ -270,7 +270,7 @@
     </button>{/if}
   <p role="status" class="muted">{status}</p>
 </section>
-{#if ledState}<section class="panel settings">
+{#if ledState}<section class="panel settings led-settings">
     <h3>本体LED</h3>
     <div class="status-row"><span>設定中のモード</span><b>{ledModeName(ledState.mode)}</b></div>
     <div class="status-row">
@@ -317,17 +317,26 @@
   </form>{/if}
 
 <style>
+  .led-settings {
+    margin-top: 18px;
+  }
+  .led-settings h3 {
+    margin-bottom: 16px;
+  }
   .led-options {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 12px;
-    margin-top: 18px;
+    grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+    gap: 16px;
+    margin-top: 24px;
+    padding-top: 20px;
+    border-top: 1px solid var(--glk-border);
   }
   .led-choice {
     display: flex;
     align-items: flex-start;
     gap: 12px;
-    padding: 13px;
+    min-height: 88px;
+    padding: 18px;
     border: 1px solid var(--glk-border);
     border-radius: var(--glk-radius-sm);
     cursor: pointer;
@@ -342,7 +351,8 @@
   }
   .led-choice span {
     display: grid;
-    gap: 3px;
+    gap: 8px;
+    line-height: 1.55;
   }
   .led-choice small {
     color: var(--glk-muted);
@@ -351,5 +361,12 @@
   .led-options p {
     grid-column: 1 / -1;
     justify-self: start;
+    margin: 0;
+  }
+  .led-options button {
+    margin-top: 4px;
+  }
+  .led-settings .status-row + .status-row {
+    margin-top: 12px;
   }
 </style>

@@ -63,7 +63,7 @@
   <title>クラウド使用量 | GeoLogKit</title>
 </svelte:head>
 
-<section class="intro usage-intro">
+<section class="intro">
   <div>
     <p class="muted">nRF Cloud · 契約と利用量</p>
     <h2>クラウド使用量</h2>
@@ -98,10 +98,10 @@
   </section>
 {/if}
 
-<section class="usage-overview" aria-label="使用量の概要">
-  <div class="usage-plan">
-    <span class="eyebrow">契約状態</span>
-    <strong>{planNames[plan?.plan ?? 'unknown'] ?? '未確認'}</strong>
+<section class="metrics usage-overview" aria-label="使用量の概要">
+  <article>
+    <span class="metric-label">契約状態</span>
+    <strong class="small-value">{planNames[plan?.plan ?? 'unknown'] ?? '未確認'}</strong>
     <small>
       {plan?.source === 'provider_verified'
         ? 'Providerで確認'
@@ -109,28 +109,26 @@
           ? '手動確認'
           : '確認が必要'}
     </small>
-  </div>
-  <dl class="usage-stats">
-    <div>
-      <dt>今月の推定額</dt>
-      <dd>{formatMoney(estimate?.estimated_usd)}</dd>
-    </div>
-    <div>
-      <dt>最低料金</dt>
-      <dd>{formatMoney(estimate?.minimum_usd)}</dd>
-    </div>
-    <div>
-      <dt>Provider確定請求</dt>
-      <dd>{formatMoney(estimate?.actual_usd)}</dd>
-    </div>
-    <div>
-      <dt>月末予測</dt>
-      <dd>{formatMoney(estimate?.forecast_usd)}</dd>
-    </div>
-  </dl>
+  </article>
+  <article>
+    <span class="metric-label">今月の推定額</span><strong>
+      {formatMoney(estimate?.estimated_usd)}
+    </strong>
+  </article>
+  <article>
+    <span class="metric-label">最低料金</span><strong>{formatMoney(estimate?.minimum_usd)}</strong>
+  </article>
+  <article>
+    <span class="metric-label">Provider確定請求</span><strong>
+      {formatMoney(estimate?.actual_usd)}
+    </strong>
+  </article>
+  <article>
+    <span class="metric-label">月末予測</span><strong>{formatMoney(estimate?.forecast_usd)}</strong>
+  </article>
 </section>
 
-<section class="usage-context" aria-label="請求期間と更新情報">
+<section class="panel usage-context" aria-label="請求期間と更新情報">
   <span>
     請求期間 <strong>
       {formatDate(plan?.period_start_ms)} – {formatDate(plan?.period_end_ms)}
@@ -164,19 +162,16 @@
   </section>
 {/if}
 
-<section class="usage-section">
-  <div class="usage-section-heading">
-    <div>
-      <p class="eyebrow">METER BREAKDOWN</p>
-      <h3>メーター別利用量</h3>
-    </div>
+<section class="panel usage-section">
+  <div class="panel-head">
+    <h3>メーター別利用量</h3>
     <span class:unknown={!usageKnown} class="usage-freshness">
       {usageKnown
         ? 'Provider利用量を取得済み'
         : estimateKnown
           ? 'GeoLogKit推定 · Provider請求利用量は未取得'
           : '推定利用量は未取得'}
-      · 料金表 {overview.rates_confirmed ? '確認済み' : '未確認'}
+      · 料金表 {overview?.rates_confirmed ? '確認済み' : '未確認'}
     </span>
   </div>
   {#if meters.length}
@@ -210,30 +205,37 @@
   {/if}
 </section>
 
-<section class="usage-section">
-  <div class="usage-section-heading">
-    <div>
-      <p class="eyebrow">DAILY ACTIVITY</p>
-      <h3>日別の利用状況</h3>
-    </div>
+<section class="panel usage-section">
+  <div class="panel-head">
+    <h3>日別の利用状況</h3>
     <span class="usage-freshness">JST</span>
   </div>
   {#if records.length}
-    <div class="usage-daily" role="list" aria-label="日別利用量">
-      {#each records as row, i (`${row.day_ms}-${row.meter_key}-${i}`)}
-        <div class="usage-day" role="listitem">
-          <time datetime={new Date(row.day_ms).toISOString()}>
-            {new Intl.DateTimeFormat('ja-JP', { month: 'numeric', day: 'numeric' }).format(
-              row.day_ms,
-            )}
-          </time>
-          <span>{meterNames[row.meter_key] ?? row.meter_key}</span>
-          <strong>{row.attempted ?? '—'} 回</strong>
-          <small>
-            {overview.rates_confirmed && estimateKnown ? formatMoney(row.estimated_usd) : '未取得'}
-          </small>
-        </div>
-      {/each}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>日付</th><th>メーター</th><th>試行</th><th>推定額</th></tr></thead>
+        <tbody>
+          {#each records as row, i (`${row.day_ms}-${row.meter_key}-${i}`)}
+            <tr>
+              <td>
+                <time datetime={new Date(row.day_ms).toISOString()}>
+                  {new Intl.DateTimeFormat('ja-JP', { month: 'numeric', day: 'numeric' }).format(
+                    row.day_ms,
+                  )}
+                </time>
+              </td>
+              <td>{meterNames[row.meter_key] ?? row.meter_key}</td><td>
+                {row.attempted ?? '—'} 回
+              </td>
+              <td>
+                {overview?.rates_confirmed && estimateKnown
+                  ? formatMoney(row.estimated_usd)
+                  : '未取得'}
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
     </div>
   {:else}
     <p class="usage-empty">
@@ -242,9 +244,8 @@
   {/if}
 </section>
 
-<section class="usage-budget" aria-label="予算状態">
-  <div>
-    <p class="eyebrow">BUDGET CONTROL</p>
+<section class="panel usage-budget" aria-label="予算状態">
+  <div class="panel-head">
     <h3>予算と予約</h3>
   </div>
   <dl>
@@ -272,18 +273,10 @@
 </section>
 
 <style>
-  .usage-intro {
-    align-items: center;
-  }
   .usage-actions {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
-  }
-  .usage-intro h2 {
-    margin: 2px 0 0;
-    font-size: clamp(28px, 4vw, 38px);
-    letter-spacing: -0.04em;
   }
   .usage-billing-link {
     text-decoration: none;
@@ -316,56 +309,11 @@
     color: var(--glk-muted);
     font-size: 13px;
   }
-  .usage-overview {
-    display: grid;
-    grid-template-columns: minmax(150px, 0.7fr) 3fr;
-    border-top: 1px solid var(--glk-border);
-    border-bottom: 1px solid var(--glk-border);
-  }
-  .usage-plan {
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    gap: 4px;
-    padding: 20px 24px 20px 0;
-    border-right: 1px solid var(--glk-border);
-  }
-  .usage-plan strong {
-    font-size: 24px;
-    letter-spacing: -0.03em;
-  }
-  .usage-plan small {
-    color: var(--glk-muted);
-  }
-  .usage-stats {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    margin: 0;
-  }
-  .usage-stats div {
-    padding: 20px 16px;
-    border-right: 1px solid var(--glk-border);
-  }
-  .usage-stats div:last-child {
-    border-right: 0;
-  }
-  .usage-stats dt,
-  .usage-budget dt {
-    color: var(--glk-muted);
-    font-size: 12px;
-  }
-  .usage-stats dd,
-  .usage-budget dd {
-    margin: 7px 0 0;
-    font-size: 21px;
-    font-weight: 650;
-    font-variant-numeric: tabular-nums;
-  }
   .usage-context {
     display: flex;
+    margin-bottom: 16px;
     flex-wrap: wrap;
     gap: 8px 26px;
-    padding: 12px 0 24px;
     color: var(--glk-muted);
     font-size: 12px;
   }
@@ -391,17 +339,8 @@
   .usage-section {
     margin: 24px 0;
   }
-  .usage-section-heading {
-    display: flex;
-    align-items: end;
-    justify-content: space-between;
-    gap: 16px;
-    margin-bottom: 10px;
-  }
-  .usage-section-heading h3,
-  .usage-budget h3 {
-    margin: 2px 0 0;
-    font-size: 18px;
+  .usage-overview {
+    grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
   }
   .usage-freshness {
     color: var(--glk-muted);
@@ -416,38 +355,27 @@
     color: var(--glk-muted);
     font-size: 13px;
   }
-  .usage-daily {
-    border-top: 1px solid var(--glk-border);
-  }
-  .usage-day {
-    display: grid;
-    grid-template-columns: 90px minmax(150px, 1fr) 100px 100px;
-    gap: 16px;
-    align-items: center;
-    padding: 11px 4px;
-    border-bottom: 1px solid var(--glk-border);
-    font-size: 13px;
-  }
-  .usage-day time,
-  .usage-day small {
-    color: var(--glk-muted);
-  }
-  .usage-day strong {
-    font-variant-numeric: tabular-nums;
-  }
   .usage-budget {
     display: grid;
-    grid-template-columns: minmax(180px, 0.8fr) 3fr;
+    grid-template-columns: 1fr;
     gap: 18px;
-    padding: 18px 0;
-    border-top: 1px solid var(--glk-border);
-    border-bottom: 1px solid var(--glk-border);
   }
   .usage-budget dl {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 12px;
     margin: 0;
+  }
+  .usage-budget dt {
+    color: var(--glk-muted);
+    font-size: 12px;
+  }
+  .usage-budget dd {
+    margin: 7px 0 0;
+    font-size: 20px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
   }
   .usage-budget p {
     grid-column: 1 / -1;
@@ -457,47 +385,15 @@
   }
   @media (max-width: 760px) {
     .usage-overview {
-      grid-template-columns: 1fr;
-    }
-    .usage-plan {
-      padding: 16px 0;
-      border-right: 0;
-      border-bottom: 1px solid var(--glk-border);
-    }
-    .usage-stats {
       grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-    .usage-stats div:nth-child(2) {
-      border-right: 0;
-    }
-    .usage-stats div:nth-child(-n + 2) {
-      border-bottom: 1px solid var(--glk-border);
-    }
-    .usage-budget {
-      grid-template-columns: 1fr;
     }
     .usage-budget dl {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .usage-day {
-      grid-template-columns: 64px 1fr auto;
-      gap: 8px;
-    }
-    .usage-day small {
-      grid-column: 2;
-    }
   }
-  @media (max-width: 420px) {
-    .usage-intro {
-      align-items: flex-start;
-      flex-direction: column;
-    }
-    .usage-day {
-      grid-template-columns: 60px 1fr;
-    }
-    .usage-day strong,
-    .usage-day small {
-      grid-column: 2;
+  @media (max-width: 359px) {
+    .usage-overview {
+      grid-template-columns: 1fr;
     }
   }
 </style>
