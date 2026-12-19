@@ -122,6 +122,66 @@ describe('device token rotation', () => {
 });
 
 describe('telemetry ingestion against SQLite', () => {
+  it('shows latest received untimed environment in summary while preferring timed data', async () => {
+    const { sqlite, request } = await fixture();
+    try {
+      const record = (id: string, kind: string, observed_at_ms: number | null, data: object) => ({
+        id,
+        kind,
+        observed_at_ms,
+        time_quality: observed_at_ms === null ? 'unknown' : 'network',
+        boot_id: 'hardware-boot',
+        monotonic_ms: id.endsWith('2') ? 120000 : 60000,
+        data,
+      });
+      const post = async (records: object[], batch_id: string) =>
+        request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', {
+          schema_version: 1,
+          batch_id,
+          firmware_version: '0.1.0',
+          records,
+        });
+      const untimedEnvironment = record('hardware-env-1', 'environment', null, {
+        status: 'ok',
+        temperature_c: 19.07,
+        humidity_pct: 40.838,
+        pressure_hpa: 1021.27,
+      });
+      expect((await post([untimedEnvironment], 'untimed-env')).status).toBe(200);
+
+      let summary = await (await request(`/api/devices/${device}/summary`, 'owner-token')).json();
+      expect(summary.environment).toMatchObject({ data: { temperature_c: 19.07 } });
+      expect(summary.location).toBeNull();
+
+      const timedEnvironment = record('timed-env-1', 'environment', Date.now() - 120000, {
+        status: 'ok',
+        temperature_c: 18,
+      });
+      expect((await post([timedEnvironment], 'timed-env')).status).toBe(200);
+      const newerUntimedEnvironment = record('hardware-env-2', 'environment', null, {
+        status: 'ok',
+        temperature_c: 20,
+      });
+      expect((await post([newerUntimedEnvironment], 'newer-untimed-env')).status).toBe(200);
+
+      summary = await (await request(`/api/devices/${device}/summary`, 'owner-token')).json();
+      expect(summary.environment).toMatchObject({ data: { temperature_c: 18 } });
+
+      const untimedLocation = record('hardware-location-1', 'location', null, {
+        method: 'gnss',
+        status: 'ok',
+        lat: 35,
+        lon: 139,
+      });
+      expect((await post([untimedLocation], 'untimed-location')).status).toBe(200);
+      summary = await (await request(`/api/devices/${device}/summary`, 'owner-token')).json();
+      expect(summary.location).toBeNull();
+      expect(summary.last_good_location).toBeNull();
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('rejects an invalid batch and concurrent conflicting records atomically', async () => {
     const { sqlite, request } = await fixture();
     try {

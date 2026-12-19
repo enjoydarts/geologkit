@@ -93,18 +93,25 @@ ownerRoutes.get('/api/devices/:id/summary', async (c) => {
   const id = c.req.param('id'),
     device = await own(c, id);
   if (!device) return err(c, 404, 'device_not_found');
-  const latest = async (kind: string) => {
+  const latest = async (kind: string, allowUnknownTime = false) => {
     const row = await c.env.DB.prepare(
       'SELECT payload_json FROM telemetry_records WHERE device_id=? AND kind=? AND observed_at_ms IS NOT NULL ORDER BY observed_at_ms DESC,record_id DESC LIMIT 1',
     )
       .bind(id, kind)
       .first<{ payload_json: string }>();
-    return row ? JSON.parse(row.payload_json) : null;
+    if (row) return JSON.parse(row.payload_json);
+    if (!allowUnknownTime) return null;
+    const fallback = await c.env.DB.prepare(
+      'SELECT payload_json FROM telemetry_records WHERE device_id=? AND kind=? ORDER BY received_at_ms DESC,record_id DESC LIMIT 1',
+    )
+      .bind(id, kind)
+      .first<{ payload_json: string }>();
+    return fallback ? JSON.parse(fallback.payload_json) : null;
   };
   const [location, environment, health, settings, uplink, lastGood] = await Promise.all([
     latest('location'),
-    latest('environment'),
-    latest('health'),
+    latest('environment', true),
+    latest('health', true),
     config(c, id),
     c.env.DB.prepare(
       'SELECT profile_id,serving_plmn,rat,test_run_id,received_at_ms,accepted_count,duplicate_count FROM upload_receipts WHERE device_id=? ORDER BY received_at_ms DESC LIMIT 1',
