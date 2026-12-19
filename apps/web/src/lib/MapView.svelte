@@ -108,7 +108,7 @@
   }
 
   const methods = [
-    { id: 'gnss', label: 'GNSS', color: '--glk-track', dash: [] },
+    { id: 'gnss', label: 'GNSS', color: '--glk-map-track', dash: [] },
     { id: 'wifi', label: 'Wi-Fi', color: '--glk-wifi', dash: [1.5, 1] },
     { id: 'cell', label: 'Cell', color: '--glk-cell', dash: [0.5, 1.5] },
     { id: 'groundfix', label: 'Ground fix', color: '--glk-pressure', dash: [3, 1] },
@@ -116,6 +116,20 @@
 
   function themeColor(token: string) {
     return getComputedStyle(document.documentElement).getPropertyValue(token).trim();
+  }
+
+  function fixPointColor(): import('maplibre-gl').ExpressionSpecification {
+    return [
+      'match',
+      ['get', 'method'],
+      'wifi',
+      themeColor('--glk-wifi'),
+      'cell',
+      themeColor('--glk-cell'),
+      'groundfix',
+      themeColor('--glk-pressure'),
+      themeColor('--glk-map-track'),
+    ];
   }
 
   function updateTrackSources(map: import('maplibre-gl').Map, records: LocationRecord[]) {
@@ -189,7 +203,7 @@
         source: 'recorded-fixes',
         paint: {
           'circle-radius': 2,
-          'circle-color': themeColor('--glk-track'),
+          'circle-color': fixPointColor(),
           'circle-stroke-color': '#fff',
           'circle-stroke-width': 0.5,
         },
@@ -235,7 +249,7 @@
         .setLngLat([point.data.lon!, point.data.lat!])
         .addTo(map);
     }
-    fixMarkerElement!.style.setProperty('--fix-color', `var(${style?.color ?? '--glk-track'})`);
+    fixMarkerElement!.style.setProperty('--fix-color', `var(${style?.color ?? '--glk-map-track'})`);
     fixMarkerElement!.setAttribute('aria-label', `最終測位 ${point.data.method}`);
     fixMarker!.setLngLat([point.data.lon!, point.data.lat!]);
 
@@ -247,7 +261,7 @@
     }
     if (source) source.setData(data);
     else {
-      const color = themeColor(style?.color ?? '--glk-track');
+      const color = themeColor(style?.color ?? '--glk-map-track');
       map.addSource('fix-accuracy', { type: 'geojson', data });
       map.addLayer({
         id: 'fix-accuracy-fill',
@@ -262,7 +276,7 @@
         paint: { 'line-color': color, 'line-width': 1.5, 'line-opacity': 0.75 },
       });
     }
-    const color = themeColor(style?.color ?? '--glk-track');
+    const color = themeColor(style?.color ?? '--glk-map-track');
     if (map.getLayer('fix-accuracy-fill'))
       map.setPaintProperty('fix-accuracy-fill', 'fill-color', color);
     if (map.getLayer('fix-accuracy-outline'))
@@ -339,6 +353,8 @@
             if (map.getLayer(`track-${method.id}`))
               map.setPaintProperty(`track-${method.id}`, 'line-color', themeColor(method.color));
           }
+          if (map.getLayer('recorded-fix-points'))
+            map.setPaintProperty('recorded-fix-points', 'circle-color', fixPointColor());
           if (latestValidPoint) updateFixOverlay(map, latestValidPoint);
         });
         themeObserver.observe(document.documentElement, {
