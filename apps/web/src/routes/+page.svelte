@@ -71,6 +71,9 @@
       </div>
       <a href="/tracks">履歴を見る ↗</a>
     </div>
+    {#if data.locationsTruncated}<p class="muted">
+        直近24時間から3,000件を表示しています。続きは「移動履歴」で確認できます。
+      </p>{/if}
     {#key data.device?.id}<MapView
         points={locations}
         focusPoint={lastGoodRecord as import('$lib/track').LocationRecord | null}

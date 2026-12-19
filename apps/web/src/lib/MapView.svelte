@@ -14,6 +14,7 @@
   let failed = $state(false);
   let mapError = $state(false);
   let expanded = $state(false);
+  let nativeFullscreen = $state(false);
   let mapInstance: import('maplibre-gl').Map | undefined;
   let mapLoaded = $state(false);
   let initialFixHandled = false;
@@ -35,10 +36,31 @@
       return counts;
     }, {}),
   );
+  const hasTrajectory = $derived(points.filter(isValidLocation).length > 1);
 
   async function resizeMap() {
     await tick();
     requestAnimationFrame(() => mapInstance?.resize());
+  }
+
+  function fitTrajectory() {
+    const map = mapInstance;
+    if (!map || !mapLib) return;
+    const coordinates = points
+      .filter(isValidLocation)
+      .map((point) => [point.data.lon!, point.data.lat!] as [number, number]);
+    if (!coordinates.length) return;
+    userInteracted = true;
+    initialFixHandled = true;
+    if (coordinates.length === 1) {
+      map.easeTo({ center: coordinates[0], zoom: 14 });
+      return;
+    }
+    const bounds = coordinates.reduce(
+      (current, coordinate) => current.extend(coordinate),
+      new mapLib.LngLatBounds(coordinates[0], coordinates[0]),
+    );
+    map.fitBounds(bounds, { padding: expanded ? 72 : 56, maxZoom: 14, duration: 500 });
   }
 
   async function toggleExpanded() {
@@ -51,15 +73,18 @@
         }
       }
       expanded = false;
+      nativeFullscreen = false;
       await resizeMap();
       return;
     }
     expanded = true;
+    await resizeMap();
     if (shell.requestFullscreen) {
       try {
         await shell.requestFullscreen();
+        nativeFullscreen = document.fullscreenElement === shell;
       } catch {
-        /* Expanded in-page view remains available. */
+        nativeFullscreen = false;
       }
     }
     await resizeMap();
@@ -284,6 +309,7 @@
     const onFullscreenChange = () => {
       if (document.fullscreenElement !== shell && expanded) {
         expanded = false;
+        nativeFullscreen = false;
         expandButton?.focus();
       }
       void resizeMap();
@@ -307,8 +333,11 @@
   });
 </script>
 
-<div bind:this={shell} class="map-view" class:expanded>
+<div bind:this={shell} class="map-view" class:expanded class:native-fullscreen={nativeFullscreen}>
   <div class="map-tools">
+    {#if hasTrajectory}
+      <button type="button" class="map-fit" onclick={fitTrajectory}>軌跡全体</button>
+    {/if}
     <button
       type="button"
       class="map-expand"
@@ -384,6 +413,19 @@
     z-index: 3;
     top: 12px;
     right: 12px;
+    display: flex;
+    gap: 8px;
+  }
+  .map-fit {
+    min-height: 44px;
+    padding: 0 14px;
+    border: 1px solid var(--glk-border, #d4e0da);
+    border-radius: 10px;
+    background: var(--glk-surface, white);
+    color: var(--glk-text, #142e2b);
+    font: inherit;
+    box-shadow: var(--glk-shadow);
+    cursor: pointer;
   }
   .map-expand {
     min-height: 44px;
@@ -496,6 +538,25 @@
     padding: 16px;
     background: var(--glk-bg, #f3f6f4);
   }
+  .map-view.expanded:not(.native-fullscreen) {
+    position: fixed;
+    z-index: 10000;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+      max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+    background: var(--glk-bg, #f3f6f4);
+  }
+  .map-view.expanded:not(.native-fullscreen) .map-tools {
+    top: max(8px, env(safe-area-inset-top));
+    right: max(8px, env(safe-area-inset-right));
+  }
+  .map-view.expanded:not(.native-fullscreen) .map-wrap {
+    flex: 1;
+    min-height: 0;
+    height: auto;
+  }
   :global(:fullscreen.map-view .map-wrap) {
     flex: 1;
     min-height: 0;
@@ -508,7 +569,8 @@
       height: min(58vh, 520px);
     }
     :global(:fullscreen.map-view) {
-      padding: 8px;
+      padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+        max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
     }
   }
 </style>
