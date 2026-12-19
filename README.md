@@ -45,7 +45,7 @@ nrfutil sdk-manager toolchain launch --ncs-version v3.2.0 --chdir "$PWD/west-wor
   west build -b thingy91x/nrf9151/ns -s "$PWD/firmware/app" -d "$PWD/firmware/build/thingy91x"
 ```
 
-If SDK Manager installed the SDK under `/opt/nordic/ncs/v3.2.0`, use that directory for `--chdir` instead. The build currently emits environmental telemetry over the serial diagnostic channel. GNSS initialization and network transport are not implemented yet.
+If SDK Manager installed the SDK under `/opt/nordic/ncs/v3.2.0`, use that directory for `--chdir` instead. The build emits environmental and battery telemetry over the serial diagnostic channel every 60 seconds. The nPM1300 fuel gauge uses the LP803448 battery model, sampled once per second, to estimate remaining charge. Battery voltage and charging status are measured by the PMIC. GNSS initialization and network transport are not implemented yet.
 
 The sysbuild output contains `firmware/build/thingy91x/app/zephyr/zephyr.signed.hex` and `firmware/build/thingy91x/dfu_application.zip`. Before writing firmware, identify the Thingy:91 X serial number and follow Nordic's instructions for MCUboot serial recovery on the nRF91 SiP. See [Programming application firmware using MCUboot serial recovery](https://docs.nordicsemi.com/r/bundle/nrfutil/page/nrfutil-device/nrfutil-device-program.html/programming-application-firmware-using-mcuboot-serial-recovery). Factory application and modem firmware downloads are available from [Nordic Thingy:91 X Downloads](https://www.nordicsemi.com/Products/Development-hardware/Nordic-Thingy-91-X/Download). Check Nordic's package contents and recovery guidance before using factory images. The optional GNSS module still requires modem initialization during hardware integration.
 

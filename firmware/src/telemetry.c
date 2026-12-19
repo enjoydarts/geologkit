@@ -154,6 +154,9 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
         append(&writer, ",\"battery_mv\":");
         if (health->has_battery_mv) append(&writer, "%d", health->battery_mv);
         else append(&writer, "null");
+        if (health->has_charging) {
+            append(&writer, ",\"charging\":%s", health->charging ? "true" : "false");
+        }
         append(&writer, "}}");
     }
     append(&writer, "]}");

@@ -24,6 +24,14 @@ static void test_telemetry(bool fixture_only) {
  location.status = "timeout";
  assert(gl_encode_batch(&encoder, &time, &location, NULL, NULL, json, sizeof json, &length) == 0);
  assert(strstr(json, "\"lat\":null") && strstr(json, "\"lon\":null"));
+ assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) == 0);
+ assert(!strstr(json, "\"charging\":"));
+ health.has_charging = true;
+ assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) == 0);
+ assert(strstr(json, "\"charging\":false"));
+ health.charging = true;
+ assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) == 0);
+ assert(strstr(json, "\"charging\":true"));
 }
 int main(int argc, char **argv) {
  if (argc == 2 && strcmp(argv[1], "--fixture") == 0) { test_telemetry(true); return 0; }

@@ -6,3 +6,8 @@ GeoLogKit's original source code is MIT-licensed. Third-party packages keep
 
 The installed JavaScript dependency inventory is recorded in sbom.cdx.json.
 The firmware SDK and toolchain require a separate inventory after installation.
+
+The LP803448 battery model in firmware/app/third_party/nordic was obtained
+from Nordic Semiconductor's Asset Tracker Template v1.2.9. It is distributed
+under the accompanying Nordic 5-Clause license for use with Nordic ICs.
+Source: https://github.com/nrfconnect/Asset-Tracker-Template/blob/v1.2.9/app/src/common/lp803448_model.h

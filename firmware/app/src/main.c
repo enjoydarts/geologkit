@@ -1,17 +1,74 @@
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/sensor.h>
+#include <zephyr/drivers/sensor/npm13xx_charger.h>
+#include <zephyr/drivers/mfd/npm13xx.h>
 #include <zephyr/random/random.h>
 #include <zephyr/sys/printk.h>
 #include <math.h>
+#include <nrf_fuel_gauge.h>
 #include "geologkit_core.h"
+#include "lp803448_model.h"
 
 #define SAMPLE_PERIOD_SECONDS 60
-#define FIRMWARE_VERSION "0.1.0"
+#define FUEL_GAUGE_PERIOD_SECONDS 1
+#define FIRMWARE_VERSION "0.1.1"
 #define TELEMETRY_BUFFER_SIZE 2048
+#define NPM13XX_CHARGE_COMPLETE_MASK BIT(1)
+#define NPM13XX_CHARGE_TRICKLE_MASK BIT(2)
+#define NPM13XX_CHARGE_CC_MASK BIT(3)
+#define NPM13XX_CHARGE_CV_MASK BIT(4)
 
 static const struct device *const sensor = DEVICE_DT_GET_ANY(bosch_bme680);
+static const struct device *const charger = DEVICE_DT_GET(DT_NODELABEL(npm1300_charger));
+static const struct device *const pmic = DEVICE_DT_GET(DT_NODELABEL(pmic_main));
 static char batch[TELEMETRY_BUFFER_SIZE];
+static bool fuel_gauge_ready;
+static int64_t fuel_gauge_reference_ms;
+
+static void inform_charging_state(int status)
+{
+    enum nrf_fuel_gauge_charge_state charge_state = NRF_FUEL_GAUGE_CHARGE_STATE_IDLE;
+    if (status & NPM13XX_CHARGE_COMPLETE_MASK) {
+        charge_state = NRF_FUEL_GAUGE_CHARGE_STATE_COMPLETE;
+    } else if (status & NPM13XX_CHARGE_TRICKLE_MASK) {
+        charge_state = NRF_FUEL_GAUGE_CHARGE_STATE_TRICKLE;
+    } else if (status & NPM13XX_CHARGE_CC_MASK) {
+        charge_state = NRF_FUEL_GAUGE_CHARGE_STATE_CC;
+    } else if (status & NPM13XX_CHARGE_CV_MASK) {
+        charge_state = NRF_FUEL_GAUGE_CHARGE_STATE_CV;
+    }
+    const union nrf_fuel_gauge_ext_state_info_data state = {.charge_state = charge_state};
+    (void)nrf_fuel_gauge_ext_state_update(NRF_FUEL_GAUGE_EXT_STATE_INFO_CHARGE_STATE_CHANGE, &state);
+}
+
+static bool initialize_fuel_gauge(void)
+{
+    struct sensor_value value;
+    if (!device_is_ready(pmic) || !device_is_ready(charger) || sensor_sample_fetch(charger) != 0) {
+        return false;
+    }
+    if (sensor_channel_get(charger, SENSOR_CHAN_GAUGE_VOLTAGE, &value) != 0) return false;
+    struct nrf_fuel_gauge_init_parameters parameters = {
+        .model = &battery_model,
+        .v0 = (float)sensor_value_to_double(&value),
+    };
+    if (sensor_channel_get(charger, SENSOR_CHAN_GAUGE_AVG_CURRENT, &value) != 0) return false;
+    parameters.i0 = -(float)sensor_value_to_double(&value);
+    if (sensor_channel_get(charger, SENSOR_CHAN_GAUGE_TEMP, &value) != 0) return false;
+    parameters.t0 = (float)sensor_value_to_double(&value);
+    if (sensor_channel_get(charger, SENSOR_CHAN_GAUGE_DESIRED_CHARGING_CURRENT, &value) != 0) return false;
+    const float max_charge_current = (float)sensor_value_to_double(&value);
+    if (nrf_fuel_gauge_init(&parameters, NULL) < 0 ||
+        nrf_fuel_gauge_ext_state_update(NRF_FUEL_GAUGE_EXT_STATE_INFO_CHARGE_CURRENT_LIMIT,
+                                        &(union nrf_fuel_gauge_ext_state_info_data){
+                                            .charge_current_limit = max_charge_current}) < 0 ||
+        nrf_fuel_gauge_ext_state_update(NRF_FUEL_GAUGE_EXT_STATE_INFO_TERM_CURRENT,
+                                        &(union nrf_fuel_gauge_ext_state_info_data){
+                                            .charge_term_current = max_charge_current / 10.0f}) < 0) return false;
+    fuel_gauge_reference_ms = k_uptime_get();
+    return true;
+}
 
 static bool read_channel(enum sensor_channel channel, double *result)
 {
@@ -45,6 +102,60 @@ static gl_environment sample_environment(void)
     return environment;
 }
 
+static gl_health sample_health(void)
+{
+    gl_health health = {0};
+    struct sensor_value value;
+
+    if (!device_is_ready(charger) || sensor_sample_fetch(charger) != 0) {
+        return health;
+    }
+
+    if (sensor_channel_get(charger, SENSOR_CHAN_GAUGE_VOLTAGE, &value) == 0) {
+        health.battery_mv = value.val1 * 1000 + value.val2 / 1000;
+        health.has_battery_mv = true;
+    }
+
+    if (sensor_channel_get(charger, SENSOR_CHAN_NPM13XX_CHARGER_STATUS, &value) == 0) {
+        const int status = value.val1;
+        health.charging = !(status & NPM13XX_CHARGE_COMPLETE_MASK) &&
+                          (status & (NPM13XX_CHARGE_TRICKLE_MASK |
+                                     NPM13XX_CHARGE_CC_MASK |
+                                     NPM13XX_CHARGE_CV_MASK));
+        health.has_charging = true;
+        if (fuel_gauge_ready) {
+            inform_charging_state(status);
+            struct sensor_value vbus;
+            if (sensor_channel_get(charger, SENSOR_CHAN_NPM13XX_CHARGER_VBUS_STATUS, &vbus) == 0) {
+                (void)nrf_fuel_gauge_ext_state_update(
+                    vbus.val1 & BIT(0) ? NRF_FUEL_GAUGE_EXT_STATE_INFO_VBUS_CONNECTED
+                                       : NRF_FUEL_GAUGE_EXT_STATE_INFO_VBUS_DISCONNECTED,
+                    NULL);
+            }
+        }
+    }
+
+    if (fuel_gauge_ready) {
+        struct sensor_value voltage_value, current_value, temperature_value;
+        if (sensor_channel_get(charger, SENSOR_CHAN_GAUGE_VOLTAGE, &voltage_value) == 0 &&
+            sensor_channel_get(charger, SENSOR_CHAN_GAUGE_AVG_CURRENT, &current_value) == 0 &&
+            sensor_channel_get(charger, SENSOR_CHAN_GAUGE_TEMP, &temperature_value) == 0) {
+            const float voltage = (float)sensor_value_to_double(&voltage_value);
+            const float current = -(float)sensor_value_to_double(&current_value);
+            const float temperature = (float)sensor_value_to_double(&temperature_value);
+            const float delta = (float)(k_uptime_get() - fuel_gauge_reference_ms) / 1000.0f;
+            const float percentage = nrf_fuel_gauge_process(voltage, current, temperature, delta, NULL);
+            fuel_gauge_reference_ms = k_uptime_get();
+            if (isfinite(percentage) && percentage >= 0.0f && percentage <= 100.0f) {
+                health.battery_pct = (int)(percentage + 0.5f);
+                health.has_battery_pct = true;
+            }
+        }
+    }
+
+    return health;
+}
+
 int main(void)
 {
     const uint64_t boot_nonce = ((uint64_t)sys_rand32_get() << 32) | sys_rand32_get();
@@ -57,9 +168,19 @@ int main(void)
     if (!device_is_ready(sensor)) {
         printk("BME680 device unavailable; environmental records will report error\n");
     }
+    fuel_gauge_ready = initialize_fuel_gauge();
+    if (!fuel_gauge_ready) printk("Fuel gauge unavailable; battery percentage will be omitted\n");
 
+    uint32_t seconds_until_report = 0;
+    gl_health health = {0};
     for (;;) {
-        gl_environment environment = sample_environment();
+        health = sample_health();
+        seconds_until_report += FUEL_GAUGE_PERIOD_SECONDS;
+        if (seconds_until_report < SAMPLE_PERIOD_SECONDS) {
+            k_sleep(K_SECONDS(FUEL_GAUGE_PERIOD_SECONDS));
+            continue;
+        }
+        gl_environment next_environment = sample_environment();
         uint64_t monotonic_ms = k_uptime_get();
         gl_observation_time timestamp = {
             .observed_at_ms = 0,
@@ -67,13 +188,14 @@ int main(void)
             .timestamp_known = false,
             .time_quality = "unknown",
         };
-        if (gl_encode_batch(&encoder, &timestamp, NULL, &environment, NULL,
+        if (gl_encode_batch(&encoder, &timestamp, NULL, &next_environment, &health,
                             batch, sizeof(batch), NULL) != 0) {
             printk("Telemetry encoding failed\n");
         } else {
             printk("GEOLOGKIT_TELEMETRY %s\n", batch);
+            seconds_until_report = 0;
         }
-        k_sleep(K_SECONDS(SAMPLE_PERIOD_SECONDS));
+        k_sleep(K_SECONDS(FUEL_GAUGE_PERIOD_SECONDS));
     }
     return 0;
 }
