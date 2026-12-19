@@ -60,7 +60,16 @@
       (current, coordinate) => current.extend(coordinate),
       new mapLib.LngLatBounds(coordinates[0], coordinates[0]),
     );
-    map.fitBounds(bounds, { padding: expanded ? 72 : 56, maxZoom: 14, duration: 500 });
+    map.fitBounds(bounds, { padding: expanded ? 72 : 56, maxZoom: 14, duration: 0 });
+  }
+
+  function focusLatest() {
+    const map = mapInstance;
+    const point = latestValidPoint;
+    if (!map || !point) return;
+    userInteracted = true;
+    initialFixHandled = true;
+    map.easeTo({ center: [point.data.lon!, point.data.lat!], zoom: 14, duration: 300 });
   }
 
   async function toggleExpanded() {
@@ -105,15 +114,19 @@
     const byMethod = segmentsByMethod(records);
     for (const method of methods) {
       const id = `track-${method.id}`;
+      const coordinates = byMethod[method.id];
       const data = {
-        type: 'Feature' as const,
-        geometry: { type: 'MultiLineString' as const, coordinates: byMethod[method.id] },
-        properties: {},
+        type: 'FeatureCollection' as const,
+        features: coordinates.map((line) => ({
+          type: 'Feature' as const,
+          geometry: { type: 'LineString' as const, coordinates: line },
+          properties: {},
+        })),
       };
       const source = map.getSource(id) as import('maplibre-gl').GeoJSONSource | undefined;
       if (source) {
         source.setData(data);
-      } else if (byMethod[method.id].length) {
+      } else if (coordinates.length) {
         map.addSource(id, { type: 'geojson', data });
         map.addLayer({
           id,
@@ -123,10 +136,39 @@
           paint: {
             'line-color': themeColor(method.color),
             'line-width': 4,
-            'line-dasharray': [...method.dash],
+            ...(method.dash.length ? { 'line-dasharray': [...method.dash] } : {}),
           },
         });
       }
+    }
+
+    const fixes = records.filter(isValidLocation).map((point) => ({
+      type: 'Feature' as const,
+      geometry: {
+        type: 'Point' as const,
+        coordinates: [point.data.lon!, point.data.lat!] as [number, number],
+      },
+      properties: { method: point.data.method },
+    }));
+    const pointData = { type: 'FeatureCollection' as const, features: fixes };
+    const pointSource = map.getSource('recorded-fixes') as
+      | import('maplibre-gl').GeoJSONSource
+      | undefined;
+    if (pointSource) {
+      pointSource.setData(pointData);
+    } else if (fixes.length) {
+      map.addSource('recorded-fixes', { type: 'geojson', data: pointData });
+      map.addLayer({
+        id: 'recorded-fix-points',
+        type: 'circle',
+        source: 'recorded-fixes',
+        paint: {
+          'circle-radius': 3,
+          'circle-color': themeColor('--glk-track'),
+          'circle-stroke-color': '#fff',
+          'circle-stroke-width': 1,
+        },
+      });
     }
   }
 
@@ -217,6 +259,13 @@
         );
         const last = latestValidPoint;
         const coordinates = valid.map((r) => [r.data.lon!, r.data.lat!] as [number, number]);
+        const initialBounds =
+          coordinates.length > 1
+            ? coordinates.reduce(
+                (bounds, coordinate) => bounds.extend(coordinate),
+                new lib.LngLatBounds(coordinates[0], coordinates[0]),
+              )
+            : undefined;
         const style = import.meta.env.VITE_MAP_STYLE || {
           version: 8 as const,
           sources: {
@@ -234,6 +283,8 @@
           style,
           center: last ? [last.data.lon!, last.data.lat!] : [0, 0],
           zoom: last ? 14 : 2,
+          bounds: initialBounds,
+          fitBoundsOptions: { padding: 56, maxZoom: 14 },
         });
         mapInstance = map;
         const rememberMapInteraction = () => {
@@ -252,12 +303,13 @@
           mapError = false;
           updateTrackSources(map, points);
           updateFixOverlay(map, latestValidPoint);
-          if (large && coordinates.length > 1) {
+          if ((large || !userInteracted) && coordinates.length > 1) {
             const bounds = coordinates.reduce(
               (b, p) => b.extend(p),
               new lib.LngLatBounds(coordinates[0], coordinates[0]),
             );
-            map.fitBounds(bounds, { padding: 56, maxZoom: 14 });
+            map.fitBounds(bounds, { padding: 56, maxZoom: 14, duration: 0 });
+            initialFixHandled = true;
           }
         });
         themeObserver = new MutationObserver(() => {
@@ -337,6 +389,9 @@
   <div class="map-tools">
     {#if hasTrajectory}
       <button type="button" class="map-fit" onclick={fitTrajectory}>軌跡全体</button>
+    {/if}
+    {#if latestValidPoint}
+      <button type="button" class="map-fit" onclick={focusLatest}>最新地点</button>
     {/if}
     <button
       type="button"
