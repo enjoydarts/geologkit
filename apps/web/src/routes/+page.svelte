@@ -1,0 +1,357 @@
+<script lang="ts">
+  import MapView from '$lib/MapView.svelte';
+  import MetricChart from '$lib/MetricChart.svelte';
+  let { data } = $props();
+  const summary = $derived(data.summary as any);
+  const lastGoodRecord = $derived(summary?.last_good_location);
+  const lastGood = $derived(lastGoodRecord?.data);
+  const environmentRecord = $derived(summary?.environment);
+  const environment = $derived(environmentRecord?.data);
+  const health = $derived(summary?.health?.data);
+  const locations = $derived(data.locations as import('$lib/track').LocationRecord[]);
+  const envRows = $derived(
+    (data.environmentRows ?? []) as {
+      observed_at_ms: number;
+      data?: Record<string, number | null>;
+    }[],
+  );
+  const observedAt = (value: unknown) =>
+    typeof value === 'number' && Number.isFinite(value)
+      ? new Intl.DateTimeFormat('ja-JP', {
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          timeZoneName: 'short',
+        }).format(value)
+      : '時刻不明';
+</script>
+
+<section class="intro overview-intro">
+  <div>
+    <p class="muted">{data.device?.name ?? 'デバイス'} · 今日の記録</p>
+    <h2>概要</h2>
+  </div>
+  <span class="outline">過去24時間</span>
+</section>
+
+<div class="overview-grid">
+  <section class="panel overview-map">
+    <div class="panel-head">
+      <div>
+        <h3>位置と軌跡</h3>
+        <p>記録された測位点 · 欠測区間は接続しません</p>
+      </div>
+      <a href="/tracks">履歴を見る ↗</a>
+    </div>
+    {#key data.device?.id}<MapView points={locations} />{/key}
+    <div class="fix-summary">
+      <div>
+        <span class="metric-label">最終測位</span>
+        <strong>
+          {lastGood?.status === 'ok' ? observedAt(lastGoodRecord.observed_at_ms) : '—'}
+        </strong>
+      </div>
+      <div>
+        <span class="metric-label">測位方式・精度</span>
+        <strong>
+          {lastGood?.status === 'ok'
+            ? `${lastGood.method ?? '—'} · ${lastGood.accuracy_m == null ? '精度不明' : `±${lastGood.accuracy_m} m`}`
+            : '位置データなし'}
+        </strong>
+      </div>
+      {#if lastGood?.status === 'ok'}
+        <div class="coordinates">
+          <span class="metric-label">座標</span>
+          <strong>{Number(lastGood.lat).toFixed(5)}, {Number(lastGood.lon).toFixed(5)}</strong>
+        </div>
+      {/if}
+    </div>
+  </section>
+
+  <aside class="overview-side">
+    <section class="panel observation-panel">
+      <div class="panel-head">
+        <div>
+          <h3>最新の観測</h3>
+          <p>
+            {environmentRecord?.observed_at_ms != null
+              ? observedAt(environmentRecord.observed_at_ms)
+              : '測定時刻は未取得'}
+          </p>
+        </div>
+        <a href="/environment">環境の履歴 ↗</a>
+      </div>
+      <div class="observation-grid">
+        <div class="observation-value temperature">
+          <span>気温</span><strong>
+            {environment?.temperature_c == null ? '—' : environment.temperature_c}<small>°C</small>
+          </strong>
+        </div>
+        <div class="observation-value humidity">
+          <span>湿度</span><strong>
+            {environment?.humidity_pct == null ? '—' : environment.humidity_pct}<small>%</small>
+          </strong>
+        </div>
+        <div class="observation-value pressure">
+          <span>気圧</span><strong>
+            {environment?.pressure_hpa == null ? '—' : environment.pressure_hpa}<small>hPa</small>
+          </strong>
+        </div>
+        <div class="observation-value battery">
+          <span>バッテリー</span><strong>
+            {health?.battery_pct == null ? '—' : health.battery_pct}<small>%</small>
+          </strong>
+          <small class="value-note">
+            {health?.charging === true
+              ? '充電中'
+              : health?.charging === false
+                ? '給電なし'
+                : '給電状態不明'}
+          </small>
+        </div>
+      </div>
+      <p class="measurement-note">端末近傍の測定値です。気象観測値ではありません。</p>
+    </section>
+
+    <section class="panel status-panel">
+      <div class="panel-head">
+        <div>
+          <h3>端末と通信</h3>
+          <p>受信状態と測位状態を分けて表示</p>
+        </div>
+        <a href={data.device ? `/devices/${data.device.id}` : '/devices'}>端末詳細 ↗</a>
+      </div>
+      <dl class="status-list">
+        <div>
+          <dt>最終受信</dt>
+          <dd>
+            {summary?.last_seen_ms != null ? observedAt(summary.last_seen_ms) : '受信記録なし'}
+          </dd>
+        </div>
+        <div>
+          <dt>最終測位</dt>
+          <dd>
+            {lastGood?.status === 'ok' ? observedAt(lastGoodRecord.observed_at_ms) : '測位記録なし'}
+          </dd>
+        </div>
+        <div>
+          <dt>未送信キュー</dt>
+          <dd>{health?.queue_pending == null ? '—' : `${health.queue_pending} 件`}</dd>
+        </div>
+        <div>
+          <dt>送信プロファイル</dt>
+          <dd>{summary?.uplink?.profile_id ?? '—'}</dd>
+        </div>
+      </dl>
+    </section>
+    <p class="privacy-note">🔒 記録はオーナーのみ閲覧できます</p>
+  </aside>
+</div>
+
+<section class="panel history-panel">
+  <div class="panel-head">
+    <div>
+      <h3>環境の推移</h3>
+      <p>観測点 {envRows.length} 件 · 欠測値は線で補完しません</p>
+    </div>
+    <a href="/environment">詳細を見る ↗</a>
+  </div>
+  {#if envRows.length}
+    <div class="overview-charts">
+      <section>
+        <h4>気温 <small>°C</small></h4>
+        <MetricChart rows={envRows} metric="temperature_c" unit="°C" />
+      </section>
+      <section>
+        <h4>湿度 <small>%</small></h4>
+        <MetricChart rows={envRows} metric="humidity_pct" unit="%" />
+      </section>
+      <section>
+        <h4>気圧 <small>hPa</small></h4>
+        <MetricChart rows={envRows} metric="pressure_hpa" unit="hPa" />
+      </section>
+    </div>
+  {:else}
+    <p class="empty">環境記録はまだありません。</p>
+  {/if}
+</section>
+
+<style>
+  .overview-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+  .overview-map {
+    min-width: 0;
+  }
+  .overview-map :global(.map-wrap) {
+    height: clamp(360px, 48vh, 620px);
+  }
+  .overview-side {
+    display: grid;
+    gap: 14px;
+    min-width: 0;
+  }
+  .fix-summary {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px 20px;
+    padding: 16px 2px 0;
+  }
+  .fix-summary strong {
+    display: block;
+    margin-top: 5px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--glk-text, inherit);
+    overflow-wrap: anywhere;
+  }
+  .coordinates {
+    grid-column: 1/-1;
+  }
+  .metric-label {
+    color: var(--glk-muted, #89948d);
+    font-size: 12px;
+  }
+  .observation-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px;
+    border: 1px solid var(--glk-border, #e9ece7);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .observation-value {
+    background: var(--glk-sunken, #f7f8f5);
+    padding: 15px;
+    min-width: 0;
+  }
+  .observation-value > span {
+    display: block;
+    color: var(--glk-muted, #89948d);
+    font-size: 12px;
+  }
+  .observation-value strong {
+    display: block;
+    margin-top: 7px;
+    font-size: 24px;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+  }
+  .observation-value strong small {
+    margin-left: 4px;
+    color: var(--glk-muted, #89948d);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .temperature strong {
+    color: var(--glk-temp, inherit);
+  }
+  .humidity strong {
+    color: var(--glk-humidity, inherit);
+  }
+  .pressure strong {
+    color: var(--glk-pressure, inherit);
+  }
+  .battery strong {
+    color: var(--glk-battery, inherit);
+  }
+  .value-note {
+    display: block;
+    margin-top: 4px;
+    color: var(--glk-muted, #89948d);
+    font-size: 11px;
+  }
+  .measurement-note {
+    margin-top: 12px;
+    color: var(--glk-muted, #89948d);
+    font-size: 12px;
+  }
+  .status-list {
+    margin: 0;
+  }
+  .status-list div {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--glk-border, #e9ece7);
+    font-size: 13px;
+  }
+  .status-list div:last-child {
+    border-bottom: 0;
+  }
+  .status-list dt {
+    color: var(--glk-muted, #89948d);
+  }
+  .status-list dd {
+    margin: 0;
+    text-align: right;
+    overflow-wrap: anywhere;
+    font-weight: 550;
+  }
+  .privacy-note {
+    color: var(--glk-muted, #89948d);
+    font-size: 12px;
+  }
+  .history-panel {
+    margin-top: 18px;
+  }
+  .overview-charts {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .overview-charts section {
+    min-width: 0;
+    padding: 12px;
+    border: 1px solid var(--glk-border, #e9ece7);
+    border-radius: 10px;
+  }
+  .overview-charts h4 {
+    margin: 0;
+    font-size: 13px;
+  }
+  .overview-charts h4 small {
+    color: var(--glk-muted, #89948d);
+    font-size: 11px;
+    font-weight: 400;
+  }
+  @media (max-width: 1100px) {
+    .overview-grid {
+      grid-template-columns: minmax(0, 1.4fr) minmax(260px, 1fr);
+    }
+  }
+  @media (max-width: 850px) {
+    .overview-grid {
+      grid-template-columns: 1fr;
+    }
+    .overview-side {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .privacy-note {
+      grid-column: 1/-1;
+    }
+    .overview-charts {
+      grid-template-columns: 1fr;
+    }
+  }
+  @media (max-width: 560px) {
+    .overview-side {
+      grid-template-columns: 1fr;
+    }
+    .overview-map :global(.map-wrap) {
+      height: 340px;
+    }
+    .fix-summary {
+      grid-template-columns: 1fr;
+    }
+    .coordinates {
+      grid-column: auto;
+    }
+  }
+</style>

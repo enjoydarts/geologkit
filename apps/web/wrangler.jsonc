@@ -1,0 +1,17 @@
+{
+  "name": "geologkit-web-local",
+  "main": ".svelte-kit/cloudflare/_worker.js",
+  "compatibility_date": "2026-12-19",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "binding": "ASSETS",
+    "directory": ".svelte-kit/cloudflare"
+  },
+  "services": [
+    {
+      "binding": "API",
+      "service": "geologkit-api-local"
+    }
+  ]
+}

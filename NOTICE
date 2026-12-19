@@ -1,0 +1,8 @@
+GeoLogKit's original source code is MIT-licensed. Third-party packages keep
+ their own licenses. Nordic Semiconductor SDK, Zephyr, modem firmware and map
+ data are covered by their respective licenses. Hardware firmware binaries and
+ third-party SDKs are not bundled by this repository. Review the relevant
+ upstream licensing and map provider usage terms before redistributing.
+
+The installed JavaScript dependency inventory is recorded in sbom.cdx.json.
+The firmware SDK and toolchain require a separate inventory after installation.

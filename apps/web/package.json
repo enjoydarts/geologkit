@@ -1,0 +1,27 @@
+{
+  "name": "@geologkit/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite dev",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "lint": "prettier --check .",
+    "typecheck": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json"
+  },
+  "dependencies": {
+    "@sveltejs/adapter-cloudflare": "7.2.10",
+    "@sveltejs/kit": "2.70.4",
+    "echarts": "6.1.0",
+    "maplibre-gl": "5.12.0",
+    "svelte": "5.60.2"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "6.2.4",
+    "prettier": "3.7.4",
+    "svelte-check": "4.7.9",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  }
+}

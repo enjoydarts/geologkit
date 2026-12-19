@@ -1,0 +1,277 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { describe, expect, it, vi } from 'vitest';
+import app from '../src/index';
+import { digest } from '../src/digest';
+import { makeBatch } from '../../../scripts/simulator/generate.mjs';
+
+const device = '00000000-0000-4000-8000-000000000001';
+const otherDevice = '00000000-0000-4000-8000-000000000002';
+const oldToken = 'a'.repeat(43);
+const otherToken = 'b'.repeat(43);
+
+async function fixture() {
+  const sqlite = new DatabaseSync(':memory:');
+  const migrations = resolve(import.meta.dirname, '../migrations');
+  for (const file of readdirSync(migrations).sort()) {
+    sqlite.exec(readFileSync(resolve(migrations, file), 'utf8'));
+  }
+  sqlite.exec("INSERT INTO owners VALUES ('owner',0),('other',0)");
+  const insert = sqlite.prepare(
+    'INSERT INTO devices(id,owner_id,name,token_hash,created_at_ms) VALUES (?,?,?,?,?)',
+  );
+  insert.run(device, 'owner', 'test', await digest(oldToken), 0);
+  insert.run(otherDevice, 'other', 'other', await digest(otherToken), 0);
+
+  // Run the worker's SQL against SQLite, including the migration triggers.
+  const DB = {
+    prepare(sql: string) {
+      return {
+        bind(...values: Parameters<ReturnType<typeof sqlite.prepare>['run']>) {
+          const statement = sqlite.prepare(sql);
+          const execute = () => ({ meta: { changes: statement.run(...values).changes } });
+          return {
+            first: async () => statement.get(...values) ?? null,
+            all: async () => ({ results: statement.all(...values) }),
+            run: async () => execute(),
+            execute,
+          };
+        },
+      };
+    },
+    async batch(statements: { execute: () => { meta: { changes: number | bigint } } }[]) {
+      sqlite.exec('BEGIN');
+      try {
+        const results = statements.map((statement) => statement.execute());
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  };
+  const env = {
+    DB: DB as unknown as D1Database,
+    LOCAL_MODE: 'true',
+    LOCAL_OWNER_ID: 'owner',
+    LOCAL_OWNER_TOKEN: 'owner-token',
+  };
+  const request = (path: string, token: string, method = 'GET', body?: unknown) =>
+    app.request(
+      path,
+      {
+        method,
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      env,
+    );
+  return { sqlite, request };
+}
+
+describe('device token rotation', () => {
+  it('scopes rotation to the owner and preserves old tokens only during their grace period', async () => {
+    const { sqlite, request } = await fixture();
+    try {
+      const rotate = (id: string, token: string) =>
+        request(`/api/devices/${id}/tokens/rotate`, token, 'POST');
+      const config = (id: string, token: string) => request(`/v1/devices/${id}/config`, token);
+
+      expect((await rotate(device, oldToken)).status).toBe(401);
+      expect((await rotate(otherDevice, 'owner-token')).status).toBe(404);
+      expect((await config(otherDevice, oldToken)).status).toBe(403);
+      expect((await request(`/api/devices/${otherDevice}/summary`, 'owner-token')).status).toBe(
+        404,
+      );
+      const devices = await (await request('/api/devices', 'owner-token')).json();
+      expect(devices.devices.map((record) => record.id)).toEqual([device]);
+
+      const response = await rotate(device, 'owner-token');
+      expect(response.status).toBe(201);
+      expect(response.headers.get('Cache-Control')).toContain('no-store');
+      const { token, previous_token_expires_at_ms } = (await response.json()) as {
+        token: string;
+        previous_token_expires_at_ms: number;
+      };
+      expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(token).not.toBe(oldToken);
+      expect(previous_token_expires_at_ms).toBeGreaterThan(Date.now());
+      expect((await config(device, token)).status).toBe(200);
+      expect((await config(device, oldToken)).status).toBe(200);
+      expect((await config(otherDevice, token)).status).toBe(403);
+
+      const hashes = sqlite.prepare('SELECT token_hash FROM device_tokens').all();
+      expect(hashes.map((row) => row.token_hash)).toContain(await digest(token));
+      expect(hashes.map((row) => row.token_hash)).not.toContain(token);
+      sqlite
+        .prepare('UPDATE device_tokens SET expires_at_ms=0 WHERE token_hash=?')
+        .run(await digest(oldToken));
+      expect((await config(device, oldToken)).status).toBe(403);
+      sqlite.prepare('UPDATE devices SET revoked_at_ms=1 WHERE id=?').run(device);
+      expect((await config(device, token)).status).toBe(403);
+      expect((await rotate(device, 'owner-token')).status).toBe(404);
+      expect(sqlite.prepare('SELECT action FROM audit_events').all()).toEqual([
+        { action: 'device_token_rotated' },
+      ]);
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe('telemetry ingestion against SQLite', () => {
+  it('rejects an invalid batch and concurrent conflicting records atomically', async () => {
+    const { sqlite, request } = await fixture();
+    try {
+      const telemetry = (batch: unknown) =>
+        request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', batch);
+      const count = () =>
+        sqlite.prepare('SELECT COUNT(*) AS count FROM telemetry_records').get()?.count;
+      const batch = makeBatch({ count: 2 });
+      const invalid = structuredClone(batch);
+      invalid.records.at(-1).id = '';
+      expect((await telemetry(invalid)).status).toBe(422);
+      expect(count()).toBe(0);
+      const competing = structuredClone(batch);
+      competing.records[0].monotonic_ms += 1;
+      competing.records[1].id = 'competing-only';
+      const responses = await Promise.all([telemetry(batch), telemetry(competing)]);
+      expect(responses.map((response) => response.status).sort()).toEqual([200, 409]);
+      expect(count()).toBe(batch.records.length);
+      const winner = responses[0].status === 200 ? batch : competing;
+      const retry = await telemetry(winner);
+      expect(retry.status).toBe(200);
+      expect((await retry.json()).duplicates).toHaveLength(winner.records.length);
+      expect(count()).toBe(winner.records.length);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('returns 429 with Retry-After and resets the per-device limit in the next minute', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-19T02:00:00.000Z'));
+    const { sqlite, request } = await fixture();
+    try {
+      const post = () => request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', {});
+      for (let i = 0; i < 30; i++) expect((await post()).status).toBe(422);
+      const limited = await post();
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get('Retry-After')).toBe('60');
+      expect(
+        (await request(`/v1/devices/${otherDevice}/telemetry`, otherToken, 'POST', {})).status,
+      ).toBe(422);
+      vi.setSystemTime(new Date('2026-12-19T02:01:00.000Z'));
+      expect((await post()).status).toBe(422);
+    } finally {
+      sqlite.close();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('network comparison', () => {
+  it('compares independent runs and handles counter gaps, resets and GNSS-only samples', async () => {
+    const { sqlite, request } = await fixture();
+    try {
+      const time = Date.now() - 60000;
+      const health = (index: number, data: Record<string, unknown>, boot = 'boot-a') => ({
+        id: `health-${index}`,
+        kind: 'health',
+        boot_id: boot,
+        monotonic_ms: index * 1000,
+        observed_at_ms: time + index * 1000,
+        time_quality: 'network',
+        cellular_profile_id: 'soracom_air_jp',
+        test_run_id: 'run-a',
+        data,
+      });
+      const counter = (tx: number, rx: number) => ({
+        uplink_tx_bytes_total: tx,
+        uplink_rx_bytes_total: rx,
+      });
+      const location = (index: number, method: string, status: string) => ({
+        ...health(index, {}),
+        id: `location-${index}`,
+        kind: 'location',
+        data: {
+          method,
+          status,
+          lat: status === 'ok' ? 0.1 : null,
+          lon: status === 'ok' ? 0.1 : null,
+        },
+      });
+      const batch = {
+        schema_version: 1,
+        batch_id: 'test-run-batch',
+        firmware_version: 'simulator',
+        uplink: { profile_id: 'soracom_air_jp', test_run_id: 'run-a' },
+        records: [
+          health(1, { ...counter(100, 100), attach_ms: 10, rsrp_dbm: -90 }),
+          health(2, { ...counter(120, 130), attach_ms: 30, rsrp_dbm: -80 }),
+          health(3, {}),
+          health(4, counter(140, 150)),
+          health(5, counter(10, 20)),
+          health(6, counter(20, 40)),
+          health(7, counter(1000, 2000), 'boot-b'),
+          location(8, 'gnss', 'ok'),
+          location(9, 'gnss', 'timeout'),
+          location(10, 'wifi', 'ok'),
+          {
+            ...health(11, {
+              test_run_id: 'run-b',
+              cellular_profile_id: 'onomondo_trial',
+              attach_ms: 50,
+            }),
+            test_run_id: undefined,
+            cellular_profile_id: undefined,
+          },
+        ],
+      };
+      expect(
+        (await request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', batch)).status,
+      ).toBe(200);
+      const path = `/api/devices/${device}/network/compare?test_run_ids=run-a,run-b`;
+      const result = await request(path, 'owner-token');
+      expect(result.status).toBe(200);
+      const body = await result.json();
+      expect(body.comparisons).toMatchObject([
+        {
+          test_run_id: 'run-a',
+          profile_id: 'soracom_air_jp',
+          upload_attempts: 1,
+          health_records: 7,
+          attach_ms_median: 20,
+          attach_ms_p95: 30,
+          attach_sample_count: 2,
+          rsrp_min_dbm: -90,
+          rsrp_max_dbm: -80,
+          byte_delta_sum: 80,
+          byte_delta_sample_count: 2,
+          gnss_fix_rate: 0.5,
+          gnss_fix_sample_count: 2,
+        },
+        {
+          test_run_id: 'run-b',
+          profile_id: 'onomondo_trial',
+          upload_attempts: 0,
+          health_records: 1,
+          attach_ms_median: 50,
+        },
+      ]);
+      expect((await request(path + '&sample_limit=1', 'owner-token')).status).toBe(422);
+      expect(
+        (
+          await request(
+            `/api/devices/${otherDevice}/network/compare?test_run_ids=run-a,run-b`,
+            'owner-token',
+          )
+        ).status,
+      ).toBe(404);
+    } finally {
+      sqlite.close();
+    }
+  });
+});

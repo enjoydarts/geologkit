@@ -1,0 +1,435 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import 'maplibre-gl/dist/maplibre-gl.css';
+  import { segmentsByMethod, type LocationRecord } from '$lib/track';
+
+  let { points = [], large = false }: { points: LocationRecord[]; large?: boolean } = $props();
+  let host: HTMLDivElement;
+  let shell: HTMLDivElement;
+  let failed = $state(false);
+  let expanded = $state(false);
+  let mapInstance: import('maplibre-gl').Map | undefined;
+  let expandButton: HTMLButtonElement;
+  let countByMethod = $derived(
+    points.reduce<Record<string, number>>((counts, point) => {
+      if (
+        point.data.status === 'ok' &&
+        Number.isFinite(point.data.lat) &&
+        Number.isFinite(point.data.lon)
+      ) {
+        counts[point.data.method] = (counts[point.data.method] ?? 0) + 1;
+      }
+      return counts;
+    }, {}),
+  );
+
+  async function resizeMap() {
+    await tick();
+    requestAnimationFrame(() => mapInstance?.resize());
+  }
+
+  async function toggleExpanded() {
+    if (expanded) {
+      if (document.fullscreenElement === shell) {
+        try {
+          await document.exitFullscreen();
+        } catch {
+          return;
+        }
+      }
+      expanded = false;
+      await resizeMap();
+      return;
+    }
+    expanded = true;
+    if (shell.requestFullscreen) {
+      try {
+        await shell.requestFullscreen();
+      } catch {
+        /* Expanded in-page view remains available. */
+      }
+    }
+    await resizeMap();
+  }
+
+  const methods = [
+    { id: 'gnss', label: 'GNSS', color: '--glk-track', dash: [] },
+    { id: 'wifi', label: 'Wi-Fi', color: '--glk-wifi', dash: [1.5, 1] },
+    { id: 'cell', label: 'Cell', color: '--glk-cell', dash: [0.5, 1.5] },
+    { id: 'groundfix', label: 'Ground fix', color: '--glk-pressure', dash: [3, 1] },
+  ] as const;
+
+  function themeColor(token: string) {
+    return getComputedStyle(document.documentElement).getPropertyValue(token).trim();
+  }
+
+  onMount(() => {
+    let map: import('maplibre-gl').Map | undefined;
+    let cancelled = false;
+    let themeObserver: MutationObserver | undefined;
+    void (async () => {
+      try {
+        const lib = await import('maplibre-gl');
+        if (cancelled) return;
+        const valid = points.filter(
+          (p) =>
+            p.data.status === 'ok' && Number.isFinite(p.data.lat) && Number.isFinite(p.data.lon),
+        );
+        const last = valid.at(-1);
+        const lastMethodStyle = methods.find((m) => m.id === last?.data.method);
+        const coordinates = valid.map((r) => [r.data.lon!, r.data.lat!] as [number, number]);
+        const style = import.meta.env.VITE_MAP_STYLE || {
+          version: 8 as const,
+          sources: {
+            osm: {
+              type: 'raster' as const,
+              tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+              tileSize: 256,
+              attribution: '© OpenStreetMap contributors',
+            },
+          },
+          layers: [{ id: 'osm', type: 'raster' as const, source: 'osm' }],
+        };
+        map = new lib.Map({
+          container: host,
+          style,
+          center: last ? [last.data.lon!, last.data.lat!] : [0, 0],
+          zoom: last ? 12 : 2,
+        });
+        mapInstance = map;
+        map.on('error', () => (failed = true));
+        map.on('load', () => {
+          if (!map) return;
+          const byMethod = segmentsByMethod(points);
+          for (const method of methods) {
+            const paths = byMethod[method.id];
+            if (!paths.length) continue;
+            map.addSource(`track-${method.id}`, {
+              type: 'geojson',
+              data: {
+                type: 'Feature',
+                geometry: { type: 'MultiLineString', coordinates: paths },
+                properties: {},
+              },
+            });
+            map.addLayer({
+              id: `track-${method.id}`,
+              type: 'line',
+              source: `track-${method.id}`,
+              layout: { 'line-cap': 'round', 'line-join': 'round' },
+              paint: {
+                'line-color': themeColor(method.color),
+                'line-width': 4,
+                'line-dasharray': [...method.dash],
+              },
+            });
+          }
+
+          // The most recent reported accuracy is rendered as a geodesic radius in meters.
+          if (
+            last?.data.accuracy_m &&
+            Number.isFinite(last.data.accuracy_m) &&
+            last.data.accuracy_m > 0
+          ) {
+            const radius = last.data.accuracy_m;
+            const lat = last.data.lat!;
+            const lon = last.data.lon!;
+            const circle = Array.from({ length: 65 }, (_, i) => {
+              const bearing = (i / 64) * Math.PI * 2;
+              const angular = radius / 6371008.8;
+              const lat1 = (lat * Math.PI) / 180;
+              const lon1 = (lon * Math.PI) / 180;
+              const lat2 = Math.asin(
+                Math.sin(lat1) * Math.cos(angular) +
+                  Math.cos(lat1) * Math.sin(angular) * Math.cos(bearing),
+              );
+              const lon2 =
+                lon1 +
+                Math.atan2(
+                  Math.sin(bearing) * Math.sin(angular) * Math.cos(lat1),
+                  Math.cos(angular) - Math.sin(lat1) * Math.sin(lat2),
+                );
+              return [(lon2 * 180) / Math.PI, (lat2 * 180) / Math.PI];
+            });
+            const color = themeColor(lastMethodStyle?.color ?? '--glk-track');
+            map.addSource('fix-accuracy', {
+              type: 'geojson',
+              data: {
+                type: 'Feature',
+                geometry: { type: 'Polygon', coordinates: [circle] },
+                properties: {},
+              },
+            });
+            map.addLayer({
+              id: 'fix-accuracy-fill',
+              type: 'fill',
+              source: 'fix-accuracy',
+              paint: { 'fill-color': color, 'fill-opacity': 0.16 },
+            });
+            map.addLayer({
+              id: 'fix-accuracy-outline',
+              type: 'line',
+              source: 'fix-accuracy',
+              paint: { 'line-color': color, 'line-width': 1.5, 'line-opacity': 0.75 },
+            });
+          }
+
+          if (last) {
+            const marker = document.createElement('div');
+            marker.className = 'map-fix-marker';
+            marker.style.setProperty(
+              '--fix-color',
+              `var(${lastMethodStyle?.color ?? '--glk-track'})`,
+            );
+            marker.setAttribute('aria-label', `最終測位 ${last.data.method}`);
+            new lib.Marker({ element: marker, anchor: 'center' })
+              .setLngLat([last.data.lon!, last.data.lat!])
+              .addTo(map);
+          }
+          if (coordinates.length > 1) {
+            const bounds = coordinates.reduce(
+              (b, p) => b.extend(p),
+              new lib.LngLatBounds(coordinates[0], coordinates[0]),
+            );
+            map.fitBounds(bounds, { padding: 56, maxZoom: 14 });
+          }
+        });
+        themeObserver = new MutationObserver(() => {
+          if (!map?.isStyleLoaded()) return;
+          for (const method of methods) {
+            if (map.getLayer(`track-${method.id}`))
+              map.setPaintProperty(`track-${method.id}`, 'line-color', themeColor(method.color));
+          }
+          if (map.getLayer('fix-accuracy-fill')) {
+            const color = themeColor(lastMethodStyle?.color ?? '--glk-track');
+            map.setPaintProperty('fix-accuracy-fill', 'fill-color', color);
+            map.setPaintProperty('fix-accuracy-outline', 'line-color', color);
+          }
+        });
+        themeObserver.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ['data-theme'],
+        });
+      } catch {
+        failed = true;
+      }
+    })();
+    return () => {
+      cancelled = true;
+      themeObserver?.disconnect();
+      map?.remove();
+      mapInstance = undefined;
+    };
+  });
+
+  onMount(() => {
+    const onFullscreenChange = () => {
+      if (document.fullscreenElement !== shell && expanded) {
+        expanded = false;
+        expandButton?.focus();
+      }
+      void resizeMap();
+    };
+    const onKeydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && expanded && !document.fullscreenElement) {
+        expanded = false;
+        expandButton?.focus();
+        void resizeMap();
+      }
+    };
+    const observer = new ResizeObserver(() => mapInstance?.resize());
+    observer.observe(host);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    document.addEventListener('keydown', onKeydown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      document.removeEventListener('keydown', onKeydown);
+      observer.disconnect();
+    };
+  });
+</script>
+
+<div bind:this={shell} class="map-view" class:expanded>
+  <div class="map-tools">
+    <button
+      type="button"
+      class="map-expand"
+      bind:this={expandButton}
+      aria-pressed={expanded}
+      onclick={toggleExpanded}
+    >
+      {expanded ? '全画面を終了' : '全画面で表示'}
+    </button>
+  </div>
+  <div class="map-wrap" class:map-large={large}>
+    <div
+      bind:this={host}
+      class="map"
+      role="img"
+      aria-label="測位方式ごとの軌跡と最終測位の精度範囲を示す地図"
+    ></div>
+    {#if failed}<div class="map-fallback">
+        <span>地図を読み込めません</span><small>地図以外の記録は引き続き利用できます</small>
+      </div>{/if}
+    {#if !points.length}<div class="map-empty">位置データがありません</div>{/if}
+  </div>
+  <div class="map-meta">
+    <ul class="map-legend" aria-label="軌跡の測位方式">
+      {#each methods as method}
+        {#if countByMethod[method.id]}
+          <li>
+            <span
+              class="legend-line"
+              class:legend-dashed={method.id === 'wifi'}
+              class:legend-dotted={method.id === 'cell'}
+              class:legend-ground={method.id === 'groundfix'}
+              style={`--legend-color:var(${method.color})`}
+              aria-hidden="true"
+            ></span>{method.label}<span class="legend-count">{countByMethod[method.id]}</span>
+          </li>
+        {/if}
+      {/each}
+    </ul>
+    <p class="muted map-privacy">
+      地図タイル提供元に表示範囲が伝わる場合があります。© OpenStreetMap contributors
+    </p>
+  </div>
+</div>
+
+<style>
+  .map-view {
+    position: relative;
+    min-width: 0;
+  }
+  .map-wrap {
+    position: relative;
+    min-height: 360px;
+    height: clamp(360px, 48vh, 640px);
+    overflow: hidden;
+    border-radius: var(--glk-radius-md, 12px);
+    background: var(--glk-map-bg, #e9efe9);
+  }
+  .map-wrap.map-large {
+    height: clamp(420px, 68vh, 900px);
+  }
+  .map {
+    position: absolute;
+    inset: 0;
+  }
+  .map-tools {
+    position: absolute;
+    z-index: 3;
+    top: 12px;
+    right: 12px;
+  }
+  .map-expand {
+    min-height: 44px;
+    padding: 0 14px;
+    border: 1px solid var(--glk-border, #d4e0da);
+    border-radius: 10px;
+    background: var(--glk-surface, white);
+    color: var(--glk-text, #142e2b);
+    font: inherit;
+    box-shadow: var(--glk-shadow);
+    cursor: pointer;
+  }
+  .map-expand:focus-visible {
+    outline: 3px solid var(--glk-focus, #087568);
+    outline-offset: 2px;
+  }
+  .map-meta {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-top: 10px;
+  }
+  .map-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    color: var(--glk-text, #142e2b);
+    font: 500 12px/18px var(--glk-font, sans-serif);
+  }
+  .map-legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .legend-line {
+    width: 22px;
+    height: 0;
+    border-top: 3px solid var(--legend-color);
+    border-radius: 2px;
+  }
+  .legend-line.legend-dashed {
+    border-top-style: dashed;
+  }
+  .legend-line.legend-dotted {
+    border-top-style: dotted;
+  }
+  .legend-line.legend-ground {
+    border-top-style: double;
+  }
+  .legend-count {
+    color: var(--glk-muted, #526760);
+    font-variant-numeric: tabular-nums;
+  }
+  .map-privacy {
+    flex: 1 1 250px;
+    margin: 0;
+    font: 400 12px/18px var(--glk-font, sans-serif);
+  }
+  .map-fallback,
+  .map-empty {
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    gap: 4px;
+    background: var(--glk-map-bg, #e9efe9);
+    color: var(--glk-text, #142e2b);
+    text-align: center;
+  }
+  .map-fallback small {
+    color: var(--glk-muted, #526760);
+  }
+  :global(.map-fix-marker) {
+    width: 16px;
+    height: 16px;
+    border: 3px solid white;
+    border-radius: 50%;
+    background: var(--fix-color);
+    box-shadow: 0 1px 7px rgb(0 0 0 / 0.4);
+  }
+  :global(.maplibregl-ctrl-attrib) {
+    font-size: 10px;
+  }
+  :global(:fullscreen.map-view) {
+    display: flex;
+    flex-direction: column;
+    padding: 16px;
+    background: var(--glk-bg, #f3f6f4);
+  }
+  :global(:fullscreen.map-view .map-wrap) {
+    flex: 1;
+    min-height: 0;
+    height: auto;
+  }
+  @media (max-width: 767px) {
+    .map-wrap,
+    .map-wrap.map-large {
+      min-height: 300px;
+      height: min(58vh, 520px);
+    }
+    :global(:fullscreen.map-view) {
+      padding: 8px;
+    }
+  }
+</style>

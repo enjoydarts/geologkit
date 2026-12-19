@@ -1,0 +1,167 @@
+#include "geologkit_core.h"
+
+#include <inttypes.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef struct {
+    char *buffer;
+    size_t capacity;
+    size_t used;
+    bool failed;
+} json_writer;
+
+static void append(json_writer *writer, const char *format, ...)
+{
+    if (writer->failed) return;
+    va_list args;
+    va_start(args, format);
+    int count = vsnprintf(writer->buffer + writer->used, writer->capacity - writer->used, format, args);
+    va_end(args);
+    if (count < 0 || (size_t)count >= writer->capacity - writer->used) {
+        writer->failed = true;
+        return;
+    }
+    writer->used += (size_t)count;
+}
+
+static void json_string(json_writer *writer, const char *value)
+{
+    append(writer, "\"");
+    for (const unsigned char *p = (const unsigned char *)value; *p; ++p) {
+        if (*p == '"' || *p == '\\') append(writer, "\\%c", *p);
+        else if (*p < 0x20) append(writer, "\\u%04x", (unsigned)*p);
+        else append(writer, "%c", *p);
+    }
+    append(writer, "\"");
+}
+
+static bool one_of(const char *value, const char *const *options, size_t count)
+{
+    if (!value) return false;
+    for (size_t i = 0; i < count; ++i) if (strcmp(value, options[i]) == 0) return true;
+    return false;
+}
+
+static bool in_range(double value, double minimum, double maximum)
+{
+    return isfinite(value) && value >= minimum && value <= maximum;
+}
+
+/* Format fixed decimal measurements without relying on float printf support. */
+static void number(json_writer *writer, double value, bool present, unsigned precision)
+{
+    if (!present) {
+        append(writer, "null");
+        return;
+    }
+    uint64_t scale = 1;
+    for (unsigned i = 0; i < precision; ++i) scale *= 10;
+    double magnitude = value < 0 ? -value : value;
+    uint64_t fixed = (uint64_t)(magnitude * (double)scale + 0.5);
+    append(writer, "%s%" PRIu64 ".%0*" PRIu64, value < 0 && fixed ? "-" : "", fixed / scale,
+           (int)precision, fixed % scale);
+}
+
+static void record_begin(json_writer *writer, const gl_batch_encoder *encoder,
+                         const gl_observation_time *time, uint32_t sequence, const char *kind)
+{
+    append(writer, "{\"id\":\"%016" PRIx64 "-%" PRIu32 "\",\"kind\":\"%s\",\"observed_at_ms\":",
+           encoder->boot_nonce, sequence, kind);
+    if (time->timestamp_known) append(writer, "%" PRIu64, time->observed_at_ms);
+    else append(writer, "null");
+    append(writer, ",\"boot_id\":\"%016" PRIx64 "\",\"monotonic_ms\":%" PRIu64 ",\"time_quality\":\"%s\",\"data\":{",
+           encoder->boot_nonce, time->monotonic_ms, time->time_quality);
+}
+
+static bool valid_location(const gl_location *location)
+{
+    static const char *const methods[] = { "gnss", "wifi", "cell", "groundfix", "none" };
+    static const char *const statuses[] = { "ok", "no_fix", "timeout", "error" };
+    if (!location) return true;
+    if (!one_of(location->method, methods, sizeof methods / sizeof methods[0]) ||
+        !one_of(location->status, statuses, sizeof statuses / sizeof statuses[0])) return false;
+    if (strcmp(location->status, "ok") == 0 &&
+        (!in_range(location->latitude, -90, 90) || !in_range(location->longitude, -180, 180))) return false;
+    return !location->has_accuracy || in_range(location->accuracy_m, 0, 1000000000);
+}
+
+static bool valid_environment(const gl_environment *environment)
+{
+    static const char *const statuses[] = { "ok", "partial", "error" };
+    return !environment || (one_of(environment->status, statuses, sizeof statuses / sizeof statuses[0]) &&
+           (!environment->has_temperature || in_range(environment->temperature_c, -80, 100)) &&
+           (!environment->has_humidity || in_range(environment->humidity_pct, 0, 100)) &&
+           (!environment->has_pressure || in_range(environment->pressure_hpa, 100, 1200)));
+}
+
+int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
+                    const gl_location *location, const gl_environment *environment,
+                    const gl_health *health, char *output, size_t capacity, size_t *written)
+{
+    static const char *const qualities[] = { "gnss", "network", "estimated", "unknown" };
+    const uint64_t safe_integer = UINT64_C(9007199254740991);
+    if (written) *written = 0;
+    if (!output || !capacity) return -1;
+    output[0] = '\0';
+    unsigned count = (location != NULL) + (environment != NULL) + (health != NULL);
+    if (!encoder || !time || !count || !encoder->firmware_version || strlen(encoder->firmware_version) > 64 ||
+        !one_of(time->time_quality, qualities, sizeof qualities / sizeof qualities[0]) ||
+        (time->timestamp_known == (strcmp(time->time_quality, "unknown") == 0)) ||
+        time->monotonic_ms > safe_integer || (time->timestamp_known && time->observed_at_ms > safe_integer) ||
+        count > UINT32_MAX - encoder->sequence || !valid_location(location) || !valid_environment(environment) ||
+        (health && ((health->has_battery_pct && (health->battery_pct < 0 || health->battery_pct > 100)) ||
+                    (health->has_battery_mv && (health->battery_mv < 0 || health->battery_mv > 10000))))) return -1;
+
+    /* Leave room for the C terminator while keeping JSON below the API body limit. */
+    json_writer writer = { output, capacity > 65537 ? 65537 : capacity, 0, false };
+    uint32_t next = encoder->sequence;
+    append(&writer, "{\"schema_version\":1,\"batch_id\":\"%016" PRIx64 "-%" PRIu32 "\",\"firmware_version\":",
+           encoder->boot_nonce, next);
+    json_string(&writer, encoder->firmware_version);
+    append(&writer, ",\"records\":[");
+
+    if (location) {
+        record_begin(&writer, encoder, time, next++, "location");
+        bool fixed = strcmp(location->status, "ok") == 0;
+        append(&writer, "\"method\":\"%s\",\"status\":\"%s\",\"lat\":", location->method, location->status);
+        number(&writer, location->latitude, fixed, 7);
+        append(&writer, ",\"lon\":");
+        number(&writer, location->longitude, fixed, 7);
+        append(&writer, ",\"accuracy_m\":");
+        number(&writer, location->accuracy_m, location->has_accuracy, 3);
+        append(&writer, "}}");
+    }
+    if (environment) {
+        if (location) append(&writer, ",");
+        record_begin(&writer, encoder, time, next++, "environment");
+        append(&writer, "\"status\":\"%s\",\"temperature_c\":", environment->status);
+        number(&writer, environment->temperature_c, environment->has_temperature, 3);
+        append(&writer, ",\"humidity_pct\":");
+        number(&writer, environment->humidity_pct, environment->has_humidity, 3);
+        append(&writer, ",\"pressure_hpa\":");
+        number(&writer, environment->pressure_hpa, environment->has_pressure, 3);
+        append(&writer, "}}");
+    }
+    if (health) {
+        if (location || environment) append(&writer, ",");
+        record_begin(&writer, encoder, time, next++, "health");
+        append(&writer, "\"battery_pct\":");
+        if (health->has_battery_pct) append(&writer, "%d", health->battery_pct);
+        else append(&writer, "null");
+        append(&writer, ",\"battery_mv\":");
+        if (health->has_battery_mv) append(&writer, "%d", health->battery_mv);
+        else append(&writer, "null");
+        append(&writer, "}}");
+    }
+    append(&writer, "]}");
+    if (writer.failed) {
+        output[0] = '\0';
+        return -1;
+    }
+    encoder->sequence = next;
+    if (written) *written = writer.used;
+    return 0;
+}

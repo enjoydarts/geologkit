@@ -1,0 +1,12 @@
+ALTER TABLE devices ADD COLUMN firmware_version TEXT;
+ALTER TABLE devices ADD COLUMN last_seen_ms INTEGER;
+ALTER TABLE device_config ADD COLUMN applied_version INTEGER;
+ALTER TABLE device_config ADD COLUMN applied_at_ms INTEGER;
+ALTER TABLE device_config ADD COLUMN ack_status TEXT;
+ALTER TABLE device_config ADD COLUMN ack_reason TEXT;
+CREATE TABLE export_jobs(id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES owners(id), device_id TEXT NOT NULL REFERENCES devices(id), object_key TEXT NOT NULL, format TEXT NOT NULL, created_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL, record_count INTEGER NOT NULL);
+CREATE INDEX export_owner ON export_jobs(owner_id,id);
+CREATE TABLE audit_events(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,device_id TEXT NOT NULL, action TEXT NOT NULL, created_at_ms INTEGER NOT NULL);
+CREATE TABLE upload_receipts(id TEXT PRIMARY KEY, device_id TEXT NOT NULL REFERENCES devices(id), received_at_ms INTEGER NOT NULL, profile_id TEXT, serving_plmn TEXT, rat TEXT, test_run_id TEXT, accepted_count INTEGER NOT NULL, duplicate_count INTEGER NOT NULL);
+CREATE INDEX upload_receipts_latest ON upload_receipts(device_id,received_at_ms DESC);
+CREATE UNIQUE INDEX devices_by_token_hash ON devices(token_hash);

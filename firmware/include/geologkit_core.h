@@ -1,0 +1,49 @@
+#ifndef GEOLOGKIT_CORE_H
+#define GEOLOGKIT_CORE_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef enum { GL_PROFILE_SORACOM, GL_PROFILE_ONOMONDO, GL_PROFILE_CUSTOM, GL_PROFILE_UNKNOWN } gl_profile_id;
+typedef struct { gl_profile_id id; const char *name; const char *apn; const char *username; const char *password; bool test_only; } gl_cellular_profile;
+typedef struct { uint64_t used_bytes; uint64_t limit_bytes; bool active; } gl_test_budget;
+typedef struct { uint32_t gps_s, environment_s, upload_s; } gl_schedule;
+typedef struct { uint32_t attempts; uint32_t retry_after_s; } gl_retry;
+
+extern const gl_cellular_profile gl_profiles[2];
+/* Only the selected profile and an explicit local SIM binding may enable IP. */
+bool gl_profile_may_attach(gl_profile_id selected, gl_profile_id bound_sim, bool sim_known, bool test_started);
+bool gl_budget_charge(gl_test_budget *budget, uint64_t tx_bytes, uint64_t rx_bytes);
+bool gl_budget_start(gl_test_budget *budget, uint64_t persisted_used, uint64_t limit, bool remaining_confirmed);
+uint32_t gl_retry_delay(const gl_retry *retry, uint32_t jitter_s);
+/* ACK list is applied only after server commit. */
+bool gl_record_acknowledged(const char *record_id, const char *const *accepted, size_t count);
+typedef struct { uint32_t gps_s, environment_s, upload_s; } gl_intervals;
+bool gl_due(uint64_t now_ms, uint64_t last_ms, uint32_t interval_s);
+/* File-backed host reference queue, append+fsync; ACK tombstones are durable. */
+int gl_queue_append(const char *path, const char *record_id, const char *payload);
+int gl_queue_ack(const char *path, const char *record_id);
+size_t gl_queue_pending(const char *path, char *out, size_t capacity);
+/* Removes a torn final append before future writes. Returns 0 on success. */
+int gl_queue_recover(const char *path);
+typedef enum { GL_RETRY_RETRYABLE, GL_RETRY_PERMANENT, GL_RETRY_RETRY_AFTER } gl_retry_class;
+gl_retry_class gl_classify_http_status(unsigned status);
+typedef struct {
+    uint64_t boot_nonce;
+    uint32_t sequence;
+    const char *firmware_version;
+} gl_batch_encoder;
+typedef struct {
+    uint64_t observed_at_ms;
+    uint64_t monotonic_ms;
+    bool timestamp_known;
+    const char *time_quality;
+} gl_observation_time;
+typedef struct { double latitude, longitude, accuracy_m; bool has_accuracy; const char *method; const char *status; } gl_location;
+typedef struct { double temperature_c, humidity_pct, pressure_hpa; bool has_temperature, has_humidity, has_pressure; const char *status; } gl_environment;
+typedef struct { int battery_pct, battery_mv; bool has_battery_pct, has_battery_mv; } gl_health;
+/* IDs derive from a boot nonce and persistent sequence number. */
+int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
+                    const gl_location *location, const gl_environment *environment,
+                    const gl_health *health, char *output, size_t capacity, size_t *written);
+#endif

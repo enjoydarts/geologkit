@@ -1,0 +1,22 @@
+{
+  "name": "@geologkit/api",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "test": "node --experimental-sqlite node_modules/vitest/vitest.mjs run",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "wrangler deploy --dry-run --outdir dist"
+  },
+  "dependencies": {
+    "@geologkit/contracts": "workspace:*",
+    "hono": "4.13.23",
+    "jose": "6.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261217.1",
+    "wrangler": "4.176.0",
+    "vitest": "4.1.0"
+  }
+}

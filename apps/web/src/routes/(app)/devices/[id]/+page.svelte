@@ -1,0 +1,126 @@
+<script lang="ts">
+  let { data } = $props();
+  let s = $derived(data.summary);
+  let health = $derived(s?.health?.data);
+  let settings = $derived(s?.config);
+  let status = $state('');
+  let busy = $state(false);
+  let rotateBusy = $state(false);
+  let oneTimeToken = $state('');
+  async function rotateToken() {
+    if (
+      !s ||
+      !confirm(
+        '端末トークンを更新しますか？旧トークンは24時間後に失効します。新しい値を端末に設定してください。',
+      )
+    )
+      return;
+    rotateBusy = true;
+    status = '';
+    oneTimeToken = '';
+    try {
+      const r = await fetch(`/api/devices/${s.id}/tokens/rotate`, { method: 'POST' });
+      if (!r.ok) throw Error('トークンを更新できませんでした。');
+      const result = await r.json();
+      oneTimeToken = result.token;
+      status = `旧トークンの有効期限 ${new Date(result.previous_token_expires_at_ms).toLocaleString('ja-JP')}`;
+    } catch (e) {
+      status = String(e).replace(/^Error: /, '');
+    } finally {
+      rotateBusy = false;
+    }
+  }
+  async function save(e: SubmitEvent) {
+    e.preventDefault();
+    if (!s || !settings) return;
+    busy = true;
+    status = '';
+    const form = new FormData(e.currentTarget as HTMLFormElement);
+    try {
+      const body = {
+        mode: String(form.get('mode')),
+        gps_interval_s: Number(form.get('gps_interval_s')),
+        env_interval_s: Number(form.get('env_interval_s')),
+        upload_interval_s: Number(form.get('upload_interval_s')),
+        fallback_cooldown_s: Number(form.get('fallback_cooldown_s')),
+        daily_fallback_budget: Number(form.get('daily_fallback_budget')),
+        monthly_fallback_budget: Number(form.get('monthly_fallback_budget')),
+      };
+      const r = await fetch(`/api/devices/${s.id}/config`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'If-Match': `"${settings.version}"` },
+        body: JSON.stringify(body),
+      });
+      if (!r.ok)
+        throw Error(
+          r.status === 412
+            ? '設定が変更されました。再読み込みしてください。'
+            : '設定値を確認してください。',
+        );
+      status = '保存しました。端末への反映待ちです。';
+    } catch (e) {
+      status = String(e).replace(/^Error: /, '');
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<section class="intro">
+  <div>
+    <p class="muted">設定と端末状態</p>
+    <h2>{s?.name ?? 'デバイス'}</h2>
+  </div>
+</section>
+<section class="panel settings">
+  <h3>端末情報</h3>
+  <div class="status-row">
+    <span>観測時プロファイル</span><b>{health?.cellular_profile_id ?? 'unknown'}</b>
+  </div>
+  <div class="status-row">
+    <span>最終送信プロファイル</span><b>{s?.uplink?.profile_id ?? 'unknown'}</b>
+  </div>
+  <div class="status-row">
+    <span>設定バージョン</span><b>
+      {settings?.version ?? '—'} / 反映 {settings?.applied_version ?? '—'}
+    </b>
+  </div>
+  <div class="status-row"><span>未送信ログ</span><b>{health?.queue_pending ?? '—'} 件</b></div>
+  <div class="status-row">
+    <span>欠落カウンタ</span><b>{health?.queue_dropped_total ?? '—'} 件</b>
+  </div>
+  <div class="privacy-note">
+    回線を切り替える場合は、端末の電源を切ってからSIMを交換し、USB接続で端末を設定してください。画面上の操作だけでは回線は切り替わりません。SIM識別子や認証情報は表示されません。
+  </div>
+  <h3>端末トークン</h3>
+  <p class="muted">
+    更新後の値は一度だけ表示されます。USBで端末へ設定し、旧トークンは24時間後に失効します。
+  </p>
+  <button class="primary" type="button" onclick={rotateToken} disabled={rotateBusy}>
+    トークンを更新
+  </button>
+  {#if oneTimeToken}<label>
+      新しいトークン<input
+        readonly
+        value={oneTimeToken}
+        onfocus={(event) => event.currentTarget.select()}
+      />
+    </label><button type="button" onclick={() => (oneTimeToken = '')}>
+      保存済み・表示を閉じる
+    </button>{/if}
+  <p role="status" class="muted">{status}</p>
+</section>
+{#if settings}<form class="panel export-form" onsubmit={save}>
+    <label>
+      モード<select name="mode" value={settings.mode}>
+        {#each ['normal_moving', 'stationary', 'high_accuracy', 'low_power', 'usb_power'] as m}<option
+            value={m}
+          >
+            {m}
+          </option>{/each}
+      </select>
+    </label>{#each [['gps_interval_s', '測位間隔 (秒)'], ['env_interval_s', '環境間隔 (秒)'], ['upload_interval_s', '送信間隔 (秒)'], ['fallback_cooldown_s', '測位支援クールダウン (秒)'], ['daily_fallback_budget', '日次上限'], ['monthly_fallback_budget', '月次上限']] as [key, label]}<label>
+        {label}<input name={key} type="number" min="0" value={settings[key]} required />
+      </label>{/each}<button class="primary" disabled={busy}>設定を保存</button>
+    <p role="status" class="muted">{status}</p>
+  </form>{/if}

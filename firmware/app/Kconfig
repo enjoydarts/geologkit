@@ -1,0 +1,11 @@
+mainmenu "GeoLogKit Firmware"
+
+source "Kconfig.zephyr"
+
+config GEOLOGKIT_GNSS
+	bool "Experimental modem GNSS acquisition"
+	depends on NRF_MODEM_LIB
+	default n
+	help
+	  Build the Nordic modem GNSS acquisition module. Device initialization
+	  and functional mode must be configured before starting acquisition.
