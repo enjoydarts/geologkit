@@ -226,6 +226,15 @@
   {/if}
 </section>
 
+<section class="cloud-usage-link" aria-label="クラウド使用量">
+  <div>
+    <p class="eyebrow">nRF CLOUD</p>
+    <strong>契約と利用量を確認</strong>
+    <span>未確認の契約や利用量は推定で補いません。</span>
+  </div>
+  <a class="outline" href="/usage">使用量を見る ↗</a>
+</section>
+
 <style>
   .overview-grid {
     display: grid;
@@ -374,6 +383,31 @@
     color: var(--glk-muted, #89948d);
     font-size: 11px;
     font-weight: 400;
+  }
+  .cloud-usage-link {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-top: 18px;
+    padding: 16px 18px;
+    border-top: 1px solid var(--glk-border);
+    border-bottom: 1px solid var(--glk-border);
+  }
+  .cloud-usage-link div {
+    display: grid;
+    gap: 3px;
+  }
+  .cloud-usage-link strong {
+    font-size: 15px;
+  }
+  .cloud-usage-link span {
+    color: var(--glk-muted);
+    font-size: 12px;
+  }
+  .cloud-usage-link a {
+    flex: 0 0 auto;
+    text-decoration: none;
   }
   @media (max-width: 1100px) {
     .overview-grid {

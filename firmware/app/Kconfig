@@ -53,3 +53,37 @@ config GEOLOGKIT_CREDENTIAL_VAULT
 	help
 	  Encrypt credentials with a pre-provisioned hardware unique key.
 	  Never install or modify a hardware key from application firmware.
+
+config GEOLOGKIT_NRF_CLOUD_ONBOARDING
+	bool "Read nRF Cloud device attestation over local USB"
+	depends on GEOLOGKIT_AUTONOMOUS_UPLINK
+	default n
+	help
+	  Allow the operator to retrieve the modem's identity attestation token
+	  over USB before enabling LTE. This does not contact nRF Cloud.
+
+config GEOLOGKIT_LOCATION_FALLBACK
+	bool "Opt-in nRF Cloud Wi-Fi and cellular ground fix"
+	depends on GEOLOGKIT_AUTONOMOUS_UPLINK && LOCATION && WIFI
+	depends on LOCATION_METHOD_WIFI && LOCATION_METHOD_CELLULAR && LOCATION_SERVICE_NRF_CLOUD
+	depends on NRF_CLOUD_REST && DATE_TIME
+	default n
+	help
+	  Use device-direct nRF Cloud ground fixes only after GNSS failure.
+	  Enable only for an enrolled device with verified location-service quota.
+
+config GEOLOGKIT_POWER_TELEMETRY
+	bool "Opt-in v1.3 power telemetry and policy reporting"
+	depends on GEOLOGKIT_AUTONOMOUS_UPLINK
+	default n
+	help
+	  Enable power telemetry only when the receiving API supports it.
+	  Preserve the existing normal schedule unless another policy is selected.
+
+config GEOLOGKIT_ADAPTIVE_POWER
+	bool "Enable automatic low-battery schedule overrides"
+	depends on GEOLOGKIT_POWER_TELEMETRY
+	default n
+	help
+	  Enable debounced 20/10/5 percent power policy decisions. Keep disabled
+	  until low-battery behavior is validated on the target hardware.

@@ -102,6 +102,34 @@ static bool valid_environment(const gl_environment *environment)
            (!environment->has_pressure || in_range(environment->pressure_hpa, 100, 1200)));
 }
 
+static bool valid_power(const gl_power_data *power)
+{
+    static const char *const soc_quality[] = { "measured", "estimated", "initializing", "unavailable", "stale", "error" };
+    static const char *const source[] = { "battery", "usb", "unknown" };
+    static const char *const charging[] = { "charging", "not_charging", "charged", "unknown" };
+    static const char *const modes[] = { "normal_moving", "stationary", "high_accuracy", "eco_moving",
+        "low_power", "usb_power", "critical_reserve", "unknown" };
+    if (!power->enabled) return true;
+    if ((power->has_battery_current_ma && !in_range(power->battery_current_ma, -10000, 10000)) ||
+        (power->has_battery_temp_c && !in_range(power->battery_temp_c, -50, 100)) ||
+        (power->has_soc_pct && !in_range(power->soc_pct, 0, 100)) ||
+        (power->has_current_coverage_ratio && !in_range(power->current_coverage_ratio, 0, 1)) ||
+        !one_of(power->soc_quality, soc_quality, sizeof soc_quality / sizeof soc_quality[0]) ||
+        !one_of(power->power_source, source, sizeof source / sizeof source[0]) ||
+        !one_of(power->charging_state, charging, sizeof charging / sizeof charging[0]) ||
+        (power->requested_mode && !one_of(power->requested_mode, modes, sizeof modes / sizeof modes[0])) ||
+        (power->effective_mode && !one_of(power->effective_mode, modes, sizeof modes / sizeof modes[0])) ||
+        (power->model_id && strlen(power->model_id) > 64) ||
+        (power->mode_reason && strlen(power->mode_reason) > 64) ||
+        (power->has_policy_version && !power->policy_version) || power->quality_flag_count > 8) return false;
+    for (size_t i = 0; i < power->quality_flag_count; ++i) {
+        if (!power->quality_flags[i] || strlen(power->quality_flags[i]) > 64) return false;
+        for (size_t j = 0; j < i; ++j)
+            if (strcmp(power->quality_flags[i], power->quality_flags[j]) == 0) return false;
+    }
+    return true;
+}
+
 int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
                     const gl_location *location, const gl_environment *environment,
                     const gl_health *health, char *output, size_t capacity, size_t *written)
@@ -119,7 +147,8 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
         (time->test_run_id && (strlen(time->test_run_id) == 0 || strlen(time->test_run_id) > 128)) ||
         count > UINT32_MAX - encoder->sequence || !valid_location(location) || !valid_environment(environment) ||
         (health && ((health->has_battery_pct && (health->battery_pct < 0 || health->battery_pct > 100)) ||
-                    (health->has_battery_mv && (health->battery_mv < 0 || health->battery_mv > 10000))))) return -1;
+                    (health->has_battery_mv && (health->battery_mv < 0 || health->battery_mv > 10000)) ||
+                    !valid_power(&health->power)))) return -1;
 
     /* Leave room for the C terminator while keeping JSON below the API body limit. */
     json_writer writer = { output, capacity > 65537 ? 65537 : capacity, 0, false };
@@ -165,6 +194,45 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
         }
         if (health->has_queue_pending) append(&writer, ",\"queue_pending\":%" PRIu32, health->queue_pending);
         if (health->has_queue_dropped_total) append(&writer, ",\"queue_dropped_total\":%" PRIu32, health->queue_dropped_total);
+        if (health->power.enabled) {
+            const gl_power_data *power = &health->power;
+            append(&writer, ",\"power\":{\"battery_current_ma\":");
+            number(&writer, power->battery_current_ma, power->has_battery_current_ma, 3);
+            append(&writer, ",\"battery_temp_c\":");
+            number(&writer, power->battery_temp_c, power->has_battery_temp_c, 2);
+            append(&writer, ",\"soc_pct\":");
+            number(&writer, power->soc_pct, power->has_soc_pct, 2);
+            append(&writer, ",\"soc_quality\":"); json_string(&writer, power->soc_quality);
+            append(&writer, ",\"model_id\":");
+            if (power->model_id) json_string(&writer, power->model_id); else append(&writer, "null");
+            append(&writer, ",\"power_source\":"); json_string(&writer, power->power_source);
+            append(&writer, ",\"charging_state\":"); json_string(&writer, power->charging_state);
+            if (power->requested_mode) {
+                append(&writer, ",\"requested_mode\":"); json_string(&writer, power->requested_mode);
+            }
+            if (power->effective_mode) {
+                append(&writer, ",\"effective_mode\":"); json_string(&writer, power->effective_mode);
+            }
+            if (power->mode_reason) {
+                append(&writer, ",\"mode_reason\":"); json_string(&writer, power->mode_reason);
+            }
+            if (power->has_policy_version) append(&writer, ",\"policy_version\":%" PRIu32, power->policy_version);
+            if (power->has_current_sample_count)
+                append(&writer, ",\"current_sample_count\":%" PRIu32, power->current_sample_count);
+            if (power->has_elapsed_battery_only_s)
+                append(&writer, ",\"elapsed_battery_only_s\":%" PRIu32,
+                       power->elapsed_battery_only_s);
+            if (power->has_current_coverage_ratio) {
+                append(&writer, ",\"current_coverage_ratio\":");
+                number(&writer, power->current_coverage_ratio, true, 3);
+            }
+            append(&writer, ",\"quality_flags\":[");
+            for (size_t i = 0; i < power->quality_flag_count; ++i) {
+                if (i) append(&writer, ",");
+                json_string(&writer, power->quality_flags[i]);
+            }
+            append(&writer, "]}");
+        }
         append(&writer, "}}");
     }
     append(&writer, "]}");

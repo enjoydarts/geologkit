@@ -274,6 +274,35 @@ static void uart_reply(const char *reply)
 	while (*reply != '\0') uart_poll_out(provision_uart, (unsigned char)*reply++);
 }
 
+#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_ONBOARDING)
+/* Respond only to an explicit local provisioning request while LTE is stopped. */
+static void reply_attestation(void)
+{
+	char attest[128] = {0};
+	char cose[128] = {0};
+	k_mutex_lock(&provision_lock, K_FOREVER);
+	int count = -EBUSY;
+	if (!busy && !provisioned.send_enabled) {
+		count = nrf_modem_at_scanf("AT%ATTESTTOKEN", "%%ATTESTTOKEN: \"%127[^.].%127[^\"]\"",
+					  attest, cose);
+	}
+	if (count == 2) {
+		k_sched_lock();
+		uart_reply("GLA1:");
+		uart_reply(attest);
+		uart_reply(".");
+		uart_reply(cose);
+		uart_reply("\r\n");
+		k_sched_unlock();
+	} else {
+		uart_reply("GLA1:ERR\r\n");
+	}
+	memset(attest, 0, sizeof(attest));
+	memset(cose, 0, sizeof(cose));
+	k_mutex_unlock(&provision_lock);
+}
+#endif
+
 static bool decode_ca_newlines(char *s, size_t *length)
 {
 	size_t r = 0, w = 0, n = *length;
@@ -336,6 +365,12 @@ static void provision_receiver(void *a, void *b, void *c)
 			uart_reply(gl_provision_stop() == 0 ? "GLT1:OK\r\n" : "GLT1:ERR\r\n");
 			continue;
 		}
+#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_ONBOARDING)
+		if (memcmp(magic, "GLA1", 4U) == 0) {
+			reply_attestation();
+			continue;
+		}
+#endif
 		if (memcmp(magic, "GLP1", 4U) != 0) continue;
 		uint8_t sizebuf[4];
 		for (size_t i = 0; i < sizeof(sizebuf); i++) {

@@ -1,0 +1,10 @@
+/* Opt-in Thingy:91 X nRF7002 support for scan-only ground-fix builds. */
+#include <thingy91x_wifi.dtsi>
+
+&bme680 {
+	status = "okay";
+};
+
+&npm1300_charger {
+	status = "okay";
+};

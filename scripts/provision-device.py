@@ -4,6 +4,7 @@
 import argparse
 import json
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -110,6 +111,35 @@ def serial_control(args, command: bytes, prefix: str, success: str):
     print(success)
 
 
+def copy_attestation(args):
+    if not args.port:
+        fail("provide --port for a serial control command")
+    port = get_serial(args)
+    response = bytearray()
+    token_pattern = re.compile(rb"GLA1:([A-Za-z0-9_-]{1,127}\.[A-Za-z0-9_-]{1,127})\r?\n")
+    try:
+        write_all(port, b"GLA1")
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            response.extend(port.read(256))
+            if len(response) > 1024:
+                del response[:-1024]
+            if b"GLA1:ERR" in response:
+                fail("attestation unavailable; stop the LTE worker and check firmware support")
+            match = token_pattern.search(response)
+            if match:
+                try:
+                    subprocess.run(["pbcopy"], input=match.group(1), check=True)
+                except (OSError, subprocess.CalledProcessError):
+                    fail("could not copy the attestation token to the macOS clipboard")
+                print("Device attestation token copied to clipboard for nRF Cloud onboarding.")
+                return
+        fail("device did not return an attestation token")
+    finally:
+        response[:] = b"\0" * len(response)
+        port.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", help="JSON file with deviceId and deviceToken")
@@ -124,11 +154,15 @@ def main():
     controls = parser.add_mutually_exclusive_group()
     controls.add_argument("--start-only", action="store_true", help="start a restored configuration")
     controls.add_argument("--stop", action="store_true", help="stop sending and clear active RAM credentials")
+    controls.add_argument("--attestation-clipboard", action="store_true", help="copy the device identity attestation to the macOS clipboard before LTE starts")
     args = parser.parse_args()
 
-    if args.start_only or args.stop:
+    if args.start_only or args.stop or args.attestation_clipboard:
         if args.config or args.ca or args.profile or args.start or args.configure_only or args.dry_run:
             fail("control commands cannot be combined with provisioning options")
+        if args.attestation_clipboard:
+            copy_attestation(args)
+            return
         serial_control(args, b"GLS1" if args.start_only else b"GLT1",
                        "GLS1" if args.start_only else "GLT1",
                        "Explicit START accepted." if args.start_only else "STOP accepted; future sends are disabled.")

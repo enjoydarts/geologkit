@@ -15,6 +15,12 @@ enum gl_lte_profile {
 	GL_LTE_PROFILE_NBIOT,
 };
 
+enum gl_lte_api_path {
+	GL_LTE_API_TELEMETRY = 0,
+	GL_LTE_API_CLOUD_BUDGET,
+	GL_LTE_API_CLOUD_ATTEMPT,
+};
+
 enum gl_lte_stage {
 	GL_LTE_STAGE_NONE,
 	GL_LTE_STAGE_SYSTEM_MODE,
@@ -51,6 +57,7 @@ struct gl_lte_request {
 	bool keep_gnss_active;         /* require combined LTE + GNSS system mode */
 	uint32_t operation_budget_ms;  /* attach + DNS + TLS + HTTP total */
 	bool allow_network_attach;     /* caller must explicitly opt in */
+	enum gl_lte_api_path api_path; /* fixed GeoLogKit API route */
 };
 
 struct gl_lte_response {

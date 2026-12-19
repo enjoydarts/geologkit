@@ -18,12 +18,24 @@
 #include "provision.h"
 #include "telemetry_ack.h"
 #include "telemetry_queue.h"
+#if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
+#include "location_fallback.h"
+#include "cloud_usage_store.h"
+#include <zephyr/data/json.h>
+#endif
 
 #define UPLOAD_INTERVAL_SECONDS 300u
 #define UPLOAD_BURST_MAX 2u
+#if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
+/* The Wi-Fi scan/REST SDK occupies additional static RAM. Preserve bounded
+ * bursts and queue durability with smaller individual HTTPS envelopes. */
+#define UPLOAD_BATCH_MAX 16u
+#define UPLOAD_PAYLOAD_MAX 16384u
+#else
 #define UPLOAD_BATCH_MAX 32u
-#define UPLOAD_RECORD_MAX (UPLOAD_BATCH_MAX * GL_TQ_RECORD_IDS_MAX)
 #define UPLOAD_PAYLOAD_MAX 32768u
+#endif
+#define UPLOAD_RECORD_MAX (UPLOAD_BATCH_MAX * GL_TQ_RECORD_IDS_MAX)
 #define UPLOAD_METADATA_RESERVE 256u
 #define UPLOAD_OPERATION_BUDGET_MS 120000u
 #define EPOCH_2020_MS INT64_C(1577836800000)
@@ -40,6 +52,14 @@ static char upload_record_ids[UPLOAD_RECORD_MAX][GL_TQ_ID_MAX + 1];
 static size_t upload_batch_count, upload_record_count;
 static bool queue_ready, trial_queue_ready;
 static atomic_t modem_ready;
+static atomic_t power_upload_interval = ATOMIC_INIT(UPLOAD_INTERVAL_SECONDS);
+static atomic_t power_upload_allowed = ATOMIC_INIT(1);
+#if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
+static atomic_t gnss_needs_fallback;
+static bool location_fallback_ready;
+K_MSGQ_DEFINE(groundfix_results, sizeof(gl_location), 1, 4);
+static bool cloud_grant_ready;
+#endif
 static char active_trial[GL_TQ_ID_MAX + 1];
 static int64_t trial_deadline;
 static uint64_t server_time_ms;
@@ -62,6 +82,33 @@ int gl_autonomous_init(void)
 bool gl_autonomous_modem_ready(void)
 {
     return atomic_get(&modem_ready) != 0;
+}
+
+void gl_autonomous_set_power_policy(uint32_t upload_interval_seconds, bool upload_allowed)
+{
+    if (upload_interval_seconds >= 60U && upload_interval_seconds <= 3600U)
+        atomic_set(&power_upload_interval, (atomic_val_t)upload_interval_seconds);
+    atomic_set(&power_upload_allowed, upload_allowed ? 1 : 0);
+}
+
+void gl_autonomous_note_gnss_result(bool valid)
+{
+#if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
+    atomic_set(&gnss_needs_fallback, valid ? 0 : 1);
+#else
+    ARG_UNUSED(valid);
+#endif
+}
+
+bool gl_autonomous_take_groundfix(gl_location *location)
+{
+#if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
+    if (k_msgq_get(&groundfix_results, location, K_NO_WAIT) != 0) return false;
+    return atomic_get(&gnss_needs_fallback) != 0;
+#else
+    ARG_UNUSED(location);
+    return false;
+#endif
 }
 
 void gl_autonomous_observation(gl_observation_time *time, char run_id[GL_AUTONOMOUS_RUN_ID_SIZE])
@@ -243,6 +290,7 @@ static int peek_next(const struct gl_provision_snapshot *provision)
 
 static int upload_one(const struct gl_provision_snapshot *provision, bool attach)
 {
+    if (!atomic_get(&power_upload_allowed)) return -EAGAIN;
     size_t upload_len;
     int rc = make_upload_payload(provision, &upload_len);
     if (rc) return rc;
@@ -299,9 +347,179 @@ static int upload_one(const struct gl_provision_snapshot *provision, bool attach
     return 0;
 }
 
+#if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
+struct grant_wire {
+    char device_id[GL_CUB_DEVICE_ID_MAX + 1];
+    char period_id[GL_CUB_PERIOD_ID_MAX + 1];
+    char grant_id[GL_CUB_GRANT_ID_MAX + 1];
+    char meter[16];
+    uint32_t version, max_allocation, max_per_day, fallback_cooldown_s;
+    uint64_t issued_at_utc_s, expires_at_utc_s;
+    bool warn_only;
+};
+static const struct json_obj_descr grant_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct grant_wire, device_id, JSON_TOK_STRING_BUF),
+    JSON_OBJ_DESCR_PRIM(struct grant_wire, period_id, JSON_TOK_STRING_BUF),
+    JSON_OBJ_DESCR_PRIM(struct grant_wire, grant_id, JSON_TOK_STRING_BUF),
+    JSON_OBJ_DESCR_PRIM(struct grant_wire, meter, JSON_TOK_STRING_BUF),
+    JSON_OBJ_DESCR_PRIM(struct grant_wire, version, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct grant_wire, issued_at_utc_s, JSON_TOK_UINT64),
+    JSON_OBJ_DESCR_PRIM(struct grant_wire, expires_at_utc_s, JSON_TOK_UINT64),
+    JSON_OBJ_DESCR_PRIM(struct grant_wire, max_allocation, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct grant_wire, max_per_day, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct grant_wire, fallback_cooldown_s, JSON_TOK_UINT),
+    JSON_OBJ_DESCR_PRIM(struct grant_wire, warn_only, JSON_TOK_TRUE),
+};
+
+static bool safe_cloud_id(const char *value, size_t size)
+{
+    size_t n = strnlen(value, size);
+    if (!n || n == size) return false;
+    for (size_t i = 0; i < n; ++i) {
+        char c = value[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == ':')) return false;
+    }
+    return true;
+}
+
+static int cloud_post(const struct gl_provision_snapshot *provision,
+                      enum gl_lte_api_path api_path, const char *body)
+{
+    if (!gl_provision_is_started() || !atomic_get(&power_upload_allowed) || provision->trial_only)
+        return -ECANCELED;
+    const struct gl_lte_request request = {
+        .device_uuid = provision->device_uuid,
+        .bearer_token = provision->bearer_token,
+        .ca_sec_tag = (int)provision->ca_sec_tag,
+        .batch_json = body,
+        .batch_len = strlen(body),
+        .profile = GL_LTE_PROFILE_LTEM,
+        .operation_budget_ms = 20000,
+        .allow_network_attach = false,
+        .keep_gnss_active = true,
+        .api_path = api_path,
+    };
+    int rc = gl_lte_transport_post(&request, &response);
+    return rc ? rc : ((response.http_status == 200 || response.http_status == 201) ? 0 : -EACCES);
+}
+
+static int fetch_groundfix_grant(const struct gl_provision_snapshot *provision, uint64_t utc_s)
+{
+    int rc = cloud_post(provision, GL_LTE_API_CLOUD_BUDGET, "{\"meter\":\"groundfix\"}");
+    if (rc) return rc;
+    struct grant_wire wire = {0};
+    int64_t fields = json_obj_parse(response.body, response.body_len, grant_descr, ARRAY_SIZE(grant_descr), &wire);
+    if (fields != ((INT64_C(1) << ARRAY_SIZE(grant_descr)) - 1) ||
+        strcmp(wire.device_id, provision->device_uuid) || strcmp(wire.meter, "groundfix") ||
+        !safe_cloud_id(wire.grant_id, sizeof(wire.grant_id)) || !safe_cloud_id(wire.period_id, sizeof(wire.period_id)))
+        return -EBADMSG;
+    struct gl_cub_grant grant = {
+        .meter = GL_CUB_METER_GROUNDFIX, .version = wire.version,
+        .issued_at_utc_s = wire.issued_at_utc_s, .expires_at_utc_s = wire.expires_at_utc_s,
+        .max_allocation = wire.max_allocation, .max_per_day = wire.max_per_day,
+        .fallback_cooldown_s = wire.fallback_cooldown_s, .warn_only = wire.warn_only,
+    };
+    strcpy(grant.device_id, wire.device_id);
+    strcpy(grant.period_id, wire.period_id);
+    strcpy(grant.grant_id, wire.grant_id);
+    int64_t now_ms;
+    if (!date_time_is_valid() || date_time_now(&now_ms) || now_ms < EPOCH_2020_MS ||
+        (uint64_t)now_ms / 1000U < utc_s) return -ETIME;
+    utc_s = (uint64_t)now_ms / 1000U;
+    return gl_cloud_store_install(&grant, utc_s);
+}
+
+struct attempt_wire {
+    char grant_id[GL_CUB_GRANT_ID_MAX + 1];
+    char request_id[GL_CUB_ATTEMPT_ID_MAX + 1];
+    char status[20];
+};
+static const struct json_obj_descr attempt_descr[] = {
+    JSON_OBJ_DESCR_PRIM(struct attempt_wire, grant_id, JSON_TOK_STRING_BUF),
+    JSON_OBJ_DESCR_PRIM(struct attempt_wire, request_id, JSON_TOK_STRING_BUF),
+    JSON_OBJ_DESCR_PRIM(struct attempt_wire, status, JSON_TOK_STRING_BUF),
+};
+
+static int report_cloud_attempt(const struct gl_provision_snapshot *provision, const char *grant_id,
+                                const char *request_id, const char *result)
+{
+    if (!safe_cloud_id(grant_id, GL_CUB_GRANT_ID_MAX + 1) ||
+        !safe_cloud_id(request_id, GL_CUB_ATTEMPT_ID_MAX + 1)) return -EINVAL;
+    char body[320];
+    int len = snprintf(body, sizeof(body),
+        "{\"grant_id\":\"%s\",\"request_id\":\"%s\",\"meter\":\"groundfix\",\"result\":\"%s\"}",
+        grant_id, request_id, result);
+    if (len < 0 || (size_t)len >= sizeof(body)) return -EMSGSIZE;
+    int rc = cloud_post(provision, GL_LTE_API_CLOUD_ATTEMPT, body);
+    if (rc) return rc;
+    struct attempt_wire wire = {0};
+    int64_t fields = json_obj_parse(response.body, response.body_len, attempt_descr, ARRAY_SIZE(attempt_descr), &wire);
+    if (fields != ((INT64_C(1) << ARRAY_SIZE(attempt_descr)) - 1) ||
+        strcmp(wire.grant_id, grant_id) || strcmp(wire.request_id, request_id)) return -EBADMSG;
+    if (strcmp(wire.status, result) == 0) return 0;
+    if (!strcmp(wire.status, "succeeded") || !strcmp(wire.status, "uncertain") ||
+        !strcmp(wire.status, "failed") || !strcmp(wire.status, "reconciled")) return -EALREADY;
+    return -EBADMSG;
+}
+
+static void try_groundfix(const struct gl_provision_snapshot *provision)
+{
+    int64_t utc_ms;
+    if (!cloud_grant_ready || !date_time_is_valid() || date_time_now(&utc_ms) || utc_ms < EPOCH_2020_MS) return;
+    uint64_t utc_s = (uint64_t)utc_ms / 1000U;
+    const struct gl_cub_meter_state *meter = gl_cloud_store_meter(GL_CUB_METER_GROUNDFIX);
+    if (meter && meter->pending) {
+        /* After a reset or uncertain response, account for the attempt without replaying it. */
+        if (strcmp(meter->grant.device_id, provision->device_uuid)) return;
+        int rc = report_cloud_attempt(provision, meter->grant.grant_id, meter->pending_attempt_id, "reserved");
+        if (!rc) rc = report_cloud_attempt(provision, meter->grant.grant_id, meter->pending_attempt_id, "uncertain");
+        if (!rc || rc == -EALREADY) (void)gl_cloud_store_ack(GL_CUB_METER_GROUNDFIX, meter->pending_attempt_id);
+        return;
+    }
+    if (!atomic_get(&gnss_needs_fallback) || !k_msgq_num_free_get(&groundfix_results)) return;
+    if (meter && meter->last_groundfix_utc_s && utc_s >= meter->last_groundfix_utc_s &&
+        utc_s - meter->last_groundfix_utc_s < GL_CUB_FALLBACK_COOLDOWN_S) return;
+    if (!meter || !meter->grant_valid || utc_s >= meter->grant.expires_at_utc_s ||
+        meter->total_reserved >= meter->grant.max_allocation) {
+        int rc = fetch_groundfix_grant(provision, utc_s);
+        if (rc) { printk("GEOLOGKIT_GROUNDFIX {\"status\":\"grant_blocked\",\"code\":%d}\n", rc); return; }
+        if (!date_time_is_valid() || date_time_now(&utc_ms) || utc_ms < EPOCH_2020_MS) return;
+        utc_s = (uint64_t)utc_ms / 1000U;
+    }
+    meter = gl_cloud_store_meter(GL_CUB_METER_GROUNDFIX);
+    if (!meter || strcmp(meter->grant.device_id, provision->device_uuid)) return;
+    char attempt_id[GL_CUB_ATTEMPT_ID_MAX + 1];
+    int rc = gl_cloud_store_reserve(GL_CUB_METER_GROUNDFIX, utc_s, attempt_id);
+    if (rc) return;
+    meter = gl_cloud_store_meter(GL_CUB_METER_GROUNDFIX);
+    /* Commit a device-scoped reservation to the organization ledger before SDK I/O. */
+    rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id, "reserved");
+    if (rc == -EALREADY) { (void)gl_cloud_store_ack(GL_CUB_METER_GROUNDFIX, attempt_id); return; }
+    if (rc) return;
+    if (!gl_provision_is_started() || !atomic_get(&power_upload_allowed)) return;
+    gl_location fix;
+    int fallback_rc = gl_location_fallback_request(&fix, attempt_id);
+    if (fallback_rc == 0 || fallback_rc == -ENODATA || fallback_rc == -ETIMEDOUT)
+        (void)k_msgq_put(&groundfix_results, &fix, K_NO_WAIT);
+    rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id,
+                              fallback_rc == 0 ? "succeeded" : "uncertain");
+    if (!rc || rc == -EALREADY) (void)gl_cloud_store_ack(GL_CUB_METER_GROUNDFIX, attempt_id);
+    printk("GEOLOGKIT_GROUNDFIX {\"status\":\"result\",\"code\":%d,\"ledger\":%d}\n", fallback_rc, rc);
+}
+#endif
+
 static int start_modem(void)
 {
     int rc = nrf_modem_lib_init();
+#if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
+    if (!rc) {
+        int fallback_rc = gl_location_fallback_init(PM_GEOLOGKIT_LOCATION_BUDGET_ID);
+        location_fallback_ready = fallback_rc == 0;
+        cloud_grant_ready = gl_cloud_store_init(PM_GEOLOGKIT_CLOUD_GRANT_ID) == 0;
+        printk("GEOLOGKIT_GROUNDFIX {\"status\":\"init\",\"code\":%d}\n", fallback_rc);
+    }
+#endif
     if (!rc) rc = lte_lc_system_mode_set(LTE_LC_SYSTEM_MODE_LTEM_GPS, LTE_LC_SYSTEM_MODE_PREFER_AUTO);
     if (!rc) rc = lte_lc_func_mode_set(LTE_LC_FUNC_MODE_ACTIVATE_GNSS);
     if (!rc) atomic_set(&modem_ready, 1);
@@ -317,12 +535,20 @@ static void uplink_worker(void *a, void *b, void *c)
     if (rc || !queue_ready || gl_provision_receiver_start() != 0) return;
     uint32_t failures = 0;
     int64_t next_attempt = 0;
+    int64_t last_dispatch_completed = 0;
+    bool retry_waiting = false;
     for (;;) {
         struct gl_provision_snapshot provision;
         if (!gl_provision_is_started()) {
             finish_trial();
             next_attempt = 0;
+            last_dispatch_completed = 0;
+            retry_waiting = false;
             failures = 0;
+            k_sleep(K_SECONDS(1));
+            continue;
+        }
+        if (!atomic_get(&power_upload_allowed)) {
             k_sleep(K_SECONDS(1));
             continue;
         }
@@ -334,6 +560,12 @@ static void uplink_worker(void *a, void *b, void *c)
             else rc = begin_trial(&provision);
         } else if (!rc) finish_trial();
         if (rc) goto stop;
+        if (last_dispatch_completed) {
+            const uint32_t interval = (uint32_t)atomic_get(&power_upload_interval);
+            const int64_t policy_deadline = last_dispatch_completed + (int64_t)interval * 1000;
+            if (!retry_waiting || (interval > UPLOAD_INTERVAL_SECONDS && policy_deadline > next_attempt))
+                next_attempt = policy_deadline;
+        }
         if (k_uptime_get() < next_attempt) goto idle;
         rc = peek_next(&provision);
         if (rc == -ENOENT) goto idle;
@@ -345,7 +577,7 @@ static void uplink_worker(void *a, void *b, void *c)
         int http_status = 0;
         uint32_t retry_after = 0;
         for (unsigned sent = 0; sent < limit; ++sent) {
-            if (!gl_provision_is_started()) break;
+            if (!gl_provision_is_started() || !atomic_get(&power_upload_allowed)) break;
             memset(&response, 0, sizeof(response));
             rc = upload_one(&provision, sent == 0);
             http_status = response.http_status;
@@ -356,6 +588,10 @@ static void uplink_worker(void *a, void *b, void *c)
             if (rc == -ENOENT) { rc = 0; break; }
             if (rc) break;
         }
+#if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
+        if (rc == 0 && location_fallback_ready && !provision.trial_only &&
+            atomic_get(&power_upload_allowed) && gl_provision_is_started()) try_groundfix(&provision);
+#endif
         if (date_time_is_valid() == false) (void)date_time_update_async(NULL);
         int mode_rc = lte_lc_func_mode_set(LTE_LC_FUNC_MODE_DEACTIVATE_LTE);
         if (mode_rc) {
@@ -365,7 +601,8 @@ static void uplink_worker(void *a, void *b, void *c)
             rc = mode_rc;
             goto stop;
         }
-        uint32_t wait_seconds = UPLOAD_INTERVAL_SECONDS;
+        uint32_t wait_seconds = (uint32_t)atomic_get(&power_upload_interval);
+        retry_waiting = rc != 0;
         if (rc) {
             printk("GEOLOGKIT_UPLINK {\"status\":\"retry_or_stop\",\"code\":%d,\"http\":%d}\n", rc, http_status);
             if (rc == -EDQUOT || rc == -ETIME || rc == -ECANCELED ||
@@ -380,7 +617,8 @@ static void uplink_worker(void *a, void *b, void *c)
             if (rc || !status.active || status.dispatch_attempts >= GL_TQ_TRIAL_MAX_DISPATCHES) goto stop;
             if (wait_seconds < 60) wait_seconds = 60;
         }
-        next_attempt = k_uptime_get() + (int64_t)wait_seconds * 1000;
+        last_dispatch_completed = k_uptime_get();
+        next_attempt = last_dispatch_completed + (int64_t)wait_seconds * 1000;
         goto idle;
 stop:
         printk("GEOLOGKIT_UPLINK {\"status\":\"stopped\",\"code\":%d}\n", rc);

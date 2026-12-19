@@ -39,8 +39,31 @@ static void test_telemetry(bool fixture_only) {
  assert(strstr(json, "\"charging\":true"));
  assert(strstr(json, "\"test_run_id\":\"trial-123\""));
  assert(strstr(json, "\"queue_pending\":4") && strstr(json, "\"queue_dropped_total\":2"));
+ assert(!strstr(json, "\"power\":") && encoder.sequence == 14);
+ health.power = (gl_power_data){
+  .enabled = true, .battery_current_ma = -12.375, .has_battery_current_ma = true,
+  .battery_temp_c = 23.25, .has_battery_temp_c = true,
+  .soc_pct = 0.0, .has_soc_pct = true, .has_current_sample_count = true,
+  .current_sample_count = 60, .current_coverage_ratio = 0.95,
+  .has_current_coverage_ratio = true, .soc_quality = "estimated",
+  .elapsed_battery_only_s = 58, .has_elapsed_battery_only_s = true,
+  .model_id = "lp803448-test", .power_source = "usb", .charging_state = "not_charging",
+  .requested_mode = "normal_moving", .effective_mode = "normal_moving",
+  .mode_reason = "automatic_policy_disabled", .policy_version = 1,
+  .has_policy_version = true, .quality_flags = { "model_accuracy_unverified" },
+  .quality_flag_count = 1,
+ };
+ assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) == 0);
+ assert(strstr(json, "\"power\":{\"battery_current_ma\":-12.375"));
+ assert(strstr(json, "\"battery_temp_c\":23.25") && strstr(json, "\"soc_pct\":0.00"));
+ assert(strstr(json, "\"current_sample_count\":60") && strstr(json, "\"current_coverage_ratio\":0.950"));
+ assert(strstr(json, "\"elapsed_battery_only_s\":58"));
+ assert(strstr(json, "\"power_source\":\"usb\"") && strstr(json, "model_accuracy_unverified"));
+ health.power.battery_current_ma = 10001.0;
+ assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) != 0);
 }
 int main(int argc, char **argv) {
+ assert(gl_power_current_a_to_ma(-0.012375) == -12.375);
  if (argc == 2 && strcmp(argv[1], "--fixture") == 0) { test_telemetry(true); return 0; }
  test_telemetry(false);
  gl_test_budget b; assert(!gl_budget_start(&b, 0, 1000000, false));

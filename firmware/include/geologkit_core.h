@@ -42,12 +42,31 @@ typedef struct {
 } gl_observation_time;
 typedef struct { double latitude, longitude, accuracy_m; bool has_accuracy; const char *method; const char *status; } gl_location;
 typedef struct { double temperature_c, humidity_pct, pressure_hpa; bool has_temperature, has_humidity, has_pressure; const char *status; } gl_environment;
+/* The nPM13xx sensor API returns current in amperes; telemetry is in mA. */
+static inline double gl_power_current_a_to_ma(double current_a)
+{
+    return current_a * 1000.0;
+}
+typedef struct {
+    double battery_current_ma, battery_temp_c, soc_pct, current_coverage_ratio;
+    bool has_battery_current_ma, has_battery_temp_c, has_soc_pct, has_current_coverage_ratio;
+    const char *soc_quality, *model_id, *power_source, *charging_state;
+    const char *requested_mode, *effective_mode, *mode_reason;
+    uint32_t policy_version, current_sample_count;
+    uint32_t elapsed_battery_only_s;
+    bool has_policy_version, has_current_sample_count;
+    bool has_elapsed_battery_only_s;
+    const char *quality_flags[8];
+    size_t quality_flag_count;
+    bool enabled;
+} gl_power_data;
 typedef struct {
     int battery_pct, battery_mv;
     bool has_battery_pct, has_battery_mv;
     bool charging, has_charging;
     uint32_t queue_pending, queue_dropped_total;
     bool has_queue_pending, has_queue_dropped_total;
+    gl_power_data power;
 } gl_health;
 /* IDs derive from a boot nonce and persistent sequence number. */
 int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,

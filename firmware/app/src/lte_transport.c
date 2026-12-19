@@ -148,6 +148,13 @@ int gl_lte_transport_post(const struct gl_lte_request *request,
 	    request->operation_budget_ms < MIN_BUDGET_MS ||
 	    request->operation_budget_ms > MAX_BUDGET_MS ||
 	    (request->profile != GL_LTE_PROFILE_LTEM && request->profile != GL_LTE_PROFILE_NBIOT)) return -EINVAL;
+	const char *api_suffix;
+	switch (request->api_path) {
+	case GL_LTE_API_TELEMETRY: api_suffix = "telemetry"; break;
+	case GL_LTE_API_CLOUD_BUDGET: api_suffix = "cloud-budget"; break;
+	case GL_LTE_API_CLOUD_ATTEMPT: api_suffix = "cloud-budget/attempts"; break;
+	default: return -EINVAL;
+	}
 	memset(response, 0, sizeof(*response));
 	int64_t deadline = k_uptime_get() + request->operation_budget_ms;
 	int err = k_mutex_lock(&transport_mutex, K_NO_WAIT);
@@ -279,11 +286,11 @@ int gl_lte_transport_post(const struct gl_lte_request *request,
 	if (k_uptime_get() >= deadline) { err = -ETIMEDOUT; goto done; }
 	char headers[1024];
 	int hlen = snprintf(headers, sizeof(headers),
-		"POST " API_PATH_PREFIX "%s/telemetry HTTP/1.1\r\n"
+		"POST " API_PATH_PREFIX "%s/%s HTTP/1.1\r\n"
 		"Host: " API_HOST "\r\nAuthorization: Bearer %s\r\n"
 		"Content-Type: application/json\r\nAccept: application/json\r\n"
 		"Content-Length: %u\r\nConnection: close\r\n\r\n",
-		request->device_uuid, request->bearer_token, (unsigned int)request->batch_len);
+		request->device_uuid, api_suffix, request->bearer_token, (unsigned int)request->batch_len);
 	if (hlen < 0 || (size_t)hlen >= sizeof(headers)) { err = -E2BIG; goto done; }
 	response->stage = GL_LTE_STAGE_HTTP_SEND;
 	err = send_all(fd, headers, (size_t)hlen, deadline);

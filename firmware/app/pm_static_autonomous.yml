@@ -125,3 +125,14 @@ nvs_storage:
   size: 0x6000
   device: DT_CHOSEN(nordic_pm_ext_flash)
   region: external_flash
+# Separate durable nRF Cloud ground-fix budget, without changing boot/DFU/queue areas.
+geologkit_location_budget:
+  address: 0x6DC000
+  size: 0x4000
+  device: DT_CHOSEN(nordic_pm_ext_flash)
+  region: external_flash
+geologkit_cloud_grant:
+  address: 0x6E0000
+  size: 0x4000
+  device: DT_CHOSEN(nordic_pm_ext_flash)
+  region: external_flash

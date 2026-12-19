@@ -2,12 +2,28 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { exportSchema, encodeExport } from './export';
 import { digest } from './digest';
+import {
+  getNrfCloudDailyUsage,
+  getNrfCloudGrant,
+  getNrfCloudSettings,
+  getNrfCloudUsageOverview,
+  issueNrfCloudGrant,
+  reserveNrfCloudAttempt,
+  updateNrfCloudAttemptOutcome,
+  updateNrfCloudSettings,
+} from './cloud-usage';
+import { notifyOwnerCloudBudget } from './cloud-budget-notifications';
+import type { EmailServiceBinding } from './cloud-budget-email';
 
 type Bindings = {
   DB: D1Database;
   EXPORTS?: R2Bucket;
   MOTION_TELEMETRY_ENABLED?: string;
   POWER_TELEMETRY_ENABLED?: string;
+  EMAIL?: EmailServiceBinding;
+  ALERT_FROM?: string;
+  ALERT_TO?: string;
+  ALERT_THRESHOLDS?: string;
 };
 type Variables = { ownerId: string; deviceId?: string };
 type Context = import('hono').Context<{ Bindings: Bindings; Variables: Variables }>;
@@ -70,6 +86,114 @@ async function config(c: Context, id: string) {
   };
 }
 const etag = (version: number) => `"${version}"`;
+
+ownerRoutes.get('/api/settings/nrf-cloud', async (c) => {
+  const result = await getNrfCloudSettings(c.env.DB, c.get('ownerId'));
+  c.header('ETag', etag(result.plan.version));
+  return c.json(result);
+});
+ownerRoutes.put('/api/settings/nrf-cloud', async (c) => {
+  const match = c.req.header('If-Match');
+  const version = match ? Number(match.replace(/^"|"$/g, '')) : NaN;
+  if (!Number.isSafeInteger(version) || version < 0)
+    return err(c, 412, 'settings_version_required');
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return err(c, 422, 'invalid_settings');
+  }
+  const result = await updateNrfCloudSettings(c.env.DB, c.get('ownerId'), body, version);
+  if (!result.ok) return err(c, result.code === 'version_conflict' ? 412 : 422, result.code);
+  c.header('ETag', etag(result.plan.version));
+  if (c.env.EMAIL)
+    c.executionCtx.waitUntil(notifyOwnerCloudBudget(c.env, c.get('ownerId')).catch(() => []));
+  return c.json(result);
+});
+ownerRoutes.get('/api/usage/nrf-cloud', async (c) =>
+  c.json(await getNrfCloudUsageOverview(c.env.DB, c.get('ownerId'))),
+);
+ownerRoutes.get('/api/usage/nrf-cloud/daily', async (c) => {
+  const from = Number(c.req.query('from'));
+  const to = Number(c.req.query('to'));
+  const limit = Number(c.req.query('limit') ?? 500);
+  const result = await getNrfCloudDailyUsage(
+    c.env.DB,
+    c.get('ownerId'),
+    from,
+    to,
+    c.req.query('meter'),
+    c.req.query('cursor'),
+    limit,
+  );
+  if (!result.ok) return err(c, 422, result.code);
+  return c.json(result);
+});
+
+function jsonBody(c: Context) {
+  return c.req.json().catch(() => null);
+}
+function usageError(c: Context, code: string) {
+  const status =
+    code === 'device_not_found' || code === 'grant_not_found' || code === 'attempt_not_found'
+      ? 404
+      : code === 'idempotency_conflict' ||
+          code === 'grant_denied' ||
+          code === 'attempt_denied' ||
+          code === 'reservation_required'
+        ? 409
+        : 422;
+  return c.json(
+    { code, message: code, request_id: crypto.randomUUID() },
+    status as 404 | 409 | 422,
+  );
+}
+
+deviceConfigRoutes.get('/v1/devices/:id/cloud-budget', async (c) => {
+  const owner = await c.env.DB.prepare(
+    'SELECT owner_id FROM devices WHERE id=? AND revoked_at_ms IS NULL',
+  )
+    .bind(c.get('deviceId'))
+    .first<{ owner_id: string }>();
+  if (!owner) return usageError(c, 'device_not_found');
+  const meter = c.req.query('meter') ?? 'groundfix';
+  const result = await getNrfCloudGrant(c.env.DB, owner.owner_id, c.get('deviceId')!, meter);
+  if (!result.ok) return usageError(c, result.code);
+  return c.json(result.grant);
+});
+deviceConfigRoutes.post('/v1/devices/:id/cloud-budget', async (c) => {
+  const owner = await c.env.DB.prepare(
+    'SELECT owner_id FROM devices WHERE id=? AND revoked_at_ms IS NULL',
+  )
+    .bind(c.get('deviceId'))
+    .first<{ owner_id: string }>();
+  if (!owner) return usageError(c, 'device_not_found');
+  const body = await jsonBody(c);
+  const meter = body && typeof body === 'object' ? (body as { meter?: unknown }).meter : undefined;
+  const result = await issueNrfCloudGrant(c.env.DB, owner.owner_id, c.get('deviceId')!, meter);
+  if (!result.ok) return usageError(c, result.code);
+  if (c.env.EMAIL)
+    c.executionCtx.waitUntil(notifyOwnerCloudBudget(c.env, owner.owner_id).catch(() => []));
+  return c.json(result.grant);
+});
+deviceConfigRoutes.post('/v1/devices/:id/cloud-budget/attempts', async (c) => {
+  const owner = await c.env.DB.prepare(
+    'SELECT owner_id FROM devices WHERE id=? AND revoked_at_ms IS NULL',
+  )
+    .bind(c.get('deviceId'))
+    .first<{ owner_id: string }>();
+  if (!owner) return usageError(c, 'device_not_found');
+  const result = await reserveNrfCloudAttempt(
+    c.env.DB,
+    owner.owner_id,
+    c.get('deviceId')!,
+    await jsonBody(c),
+  );
+  if (!result.ok) return usageError(c, result.code);
+  if (c.env.EMAIL)
+    c.executionCtx.waitUntil(notifyOwnerCloudBudget(c.env, owner.owner_id).catch(() => []));
+  return c.json(result.attempt);
+});
 ownerRoutes.get('/api/devices', async (c) => {
   const rows = await c.env.DB.prepare(
     'SELECT id,name,last_seen_ms,firmware_version,created_at_ms FROM devices WHERE owner_id=? AND revoked_at_ms IS NULL ORDER BY id',

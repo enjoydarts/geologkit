@@ -1,0 +1,155 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { describe, expect, it } from 'vitest';
+import {
+  getNrfCloudUsageOverview,
+  issueNrfCloudGrant,
+  reserveNrfCloudAttempt,
+  updateNrfCloudSettings,
+} from '../src/cloud-usage';
+
+function dbFixture() {
+  const sqlite = new DatabaseSync(':memory:');
+  const migrations = resolve(import.meta.dirname, '../migrations');
+  for (const file of readdirSync(migrations).sort())
+    sqlite.exec(readFileSync(resolve(migrations, file), 'utf8'));
+  sqlite.exec("INSERT INTO owners VALUES ('owner',0)");
+  sqlite.exec(
+    "INSERT INTO devices(id,owner_id,name,token_hash,created_at_ms) VALUES ('device','owner','test','hash',0)",
+  );
+  const db = {
+    prepare(sql: string) {
+      return {
+        bind(...values: any[]) {
+          const statement = sqlite.prepare(sql);
+          const execute = () => ({ meta: { changes: statement.run(...values).changes } });
+          return {
+            first: async <T>() => (statement.get(...values) as T | undefined) ?? null,
+            all: async <T>() => ({ results: statement.all(...values) as T[] }),
+            run: async () => execute(),
+            execute,
+          };
+        },
+      };
+    },
+    async batch(statements: any[]) {
+      sqlite.exec('BEGIN');
+      try {
+        const out = statements.map((x) => x.execute());
+        sqlite.exec('COMMIT');
+        return out;
+      } catch (e) {
+        sqlite.exec('ROLLBACK');
+        throw e;
+      }
+    },
+  };
+  return { sqlite, db: db as unknown as D1Database };
+}
+
+describe('nRF Cloud usage controls', () => {
+  it('requires explicit owner settings and issues idempotent finite grants with durable attempt reservations', async () => {
+    const { sqlite, db } = dbFixture();
+    try {
+      const now = Date.UTC(2026, 11, 19, 12);
+      const start = Date.UTC(2026, 11, 1);
+      const end = Date.UTC(2027, 0, 1);
+      const blocked = await issueNrfCloudGrant(db, 'owner', 'device', 'groundfix', now);
+      expect(blocked).toMatchObject({ ok: false, code: 'plan_unknown' });
+      const settings = await updateNrfCloudSettings(
+        db,
+        'owner',
+        {
+          plan: 'pro',
+          period_start_ms: start,
+          period_end_ms: end,
+          org_scope: 'org',
+          project_ref: 'project',
+          policy_version: 1,
+          rate_card_version: 1,
+          rates_confirmed: true,
+          budget_usd: 5,
+          enforcement: 'warn_only',
+          overage_consent: true,
+          c2c_enabled: false,
+          c2c_consent: false,
+        },
+        0,
+        now,
+      );
+      expect(settings.ok).toBe(true);
+      const a = await issueNrfCloudGrant(db, 'owner', 'device', 'groundfix', now);
+      const b = await issueNrfCloudGrant(db, 'owner', 'device', 'groundfix', now);
+      expect(a.ok && b.ok && a.grant.grant_id === b.grant.grant_id).toBe(true);
+      if (!a.ok || !b.ok) throw new Error('grant missing');
+      expect(a.grant).toMatchObject({
+        meter: 'groundfix',
+        version: 1,
+        max_per_day: 96,
+        warn_only: true,
+      });
+      const body = {
+        grant_id: a.grant.grant_id,
+        request_id: 'req-1',
+        meter: 'groundfix',
+        result: 'reserved',
+      };
+      const first = await reserveNrfCloudAttempt(db, 'owner', 'device', body, now + 1000);
+      const duplicate = await reserveNrfCloudAttempt(db, 'owner', 'device', body, now + 2000);
+      expect(first).toMatchObject({ ok: true, duplicate: false });
+      expect(duplicate).toMatchObject({ ok: true, duplicate: true });
+      const overview = await getNrfCloudUsageOverview(db, 'owner', now + 3000);
+      expect(overview.status).toMatchObject({ usage_known: false, estimate_known: true });
+      expect(overview.estimate.actual_usd).toBeNull();
+      expect(overview.meters.find((m) => m.key === 'wifi_cell_request')).toMatchObject({
+        attempted: 1,
+        cap: 1200,
+        day_cap: 40,
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('rejects non-calendar billing periods and expired confirmations', async () => {
+    const { sqlite, db } = dbFixture();
+    try {
+      const now = Date.UTC(2026, 11, 19);
+      const input = {
+        plan: 'pro',
+        period_start_ms: Date.UTC(2026, 11, 2),
+        period_end_ms: Date.UTC(2027, 0, 2),
+        org_scope: 'org',
+        project_ref: 'project',
+        policy_version: 1,
+        rate_card_version: 1,
+        rates_confirmed: true,
+        budget_usd: 5,
+        enforcement: 'warn_only',
+        overage_consent: true,
+        c2c_enabled: false,
+        c2c_consent: false,
+      };
+      expect(await updateNrfCloudSettings(db, 'owner', input, 0, now)).toMatchObject({
+        ok: false,
+        code: 'period_not_utc_calendar_month',
+      });
+      const ok = await updateNrfCloudSettings(
+        db,
+        'owner',
+        { ...input, period_start_ms: Date.UTC(2026, 11, 1), period_end_ms: Date.UTC(2027, 0, 1) },
+        0,
+        now,
+      );
+      expect(ok.ok).toBe(true);
+      sqlite
+        .prepare('UPDATE nrf_cloud_owner_settings SET confirmed_at_ms=? WHERE owner_id=?')
+        .run(now - 31 * 86400000, 'owner');
+      const expired = await issueNrfCloudGrant(db, 'owner', 'device', 'groundfix', now + 1000);
+      expect(expired).toMatchObject({ ok: false, code: 'confirmation_expired' });
+    } finally {
+      sqlite.close();
+    }
+  });
+});

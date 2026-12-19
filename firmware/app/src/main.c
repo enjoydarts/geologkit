@@ -15,11 +15,18 @@
 #include "autonomous_uplink.h"
 #include "gnss.h"
 #endif
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+#include "power_policy.h"
+#endif
 
 #define SAMPLE_PERIOD_SECONDS 60
 #define FUEL_GAUGE_PERIOD_SECONDS 1
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+#define FIRMWARE_VERSION "0.1.4"
+#else
 #define FIRMWARE_VERSION "0.1.3"
+#endif
 #else
 #define FIRMWARE_VERSION "0.1.1"
 #endif
@@ -35,6 +42,149 @@ static const struct device *const pmic = DEVICE_DT_GET(DT_NODELABEL(pmic_main));
 static char batch[TELEMETRY_BUFFER_SIZE];
 static bool fuel_gauge_ready;
 static int64_t fuel_gauge_reference_ms;
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+static gl_power_policy_state power_policy_state;
+static gl_power_policy_result power_policy = {
+    .requested_mode = "normal_moving",
+    .effective_mode = "normal_moving",
+    .mode_reason = "automatic_policy_disabled",
+    .gnss_interval_s = 30,
+    .environment_interval_s = 60,
+    .upload_interval_s = 300,
+    .gnss_allowed = true,
+    .upload_allowed = true,
+};
+static double power_current_sum_ma;
+static uint32_t power_current_sample_count;
+static int64_t power_window_start_ms;
+static int64_t power_last_state_sample_ms;
+static uint64_t power_window_classified_ms;
+static uint64_t power_window_battery_only_ms;
+static bool power_window_started;
+static bool power_last_source_known;
+static bool power_last_battery_only;
+#if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+static bool location_tracking_started;
+static bool location_intermittent;
+static int64_t location_acquisition_deadline_ms;
+static int64_t location_next_attempt_ms;
+static uint32_t previous_gnss_interval_s;
+#endif
+
+static void power_add_flag(gl_power_data *power, const char *flag)
+{
+    for (size_t i = 0; i < power->quality_flag_count; ++i)
+        if (strcmp(power->quality_flags[i], flag) == 0) return;
+    if (power->quality_flag_count < sizeof power->quality_flags / sizeof power->quality_flags[0])
+        power->quality_flags[power->quality_flag_count++] = flag;
+}
+
+static void power_initialize(gl_power_data *power)
+{
+    power->enabled = true;
+    power->soc_quality = fuel_gauge_ready ? "initializing" : "unavailable";
+    power->model_id = "lp803448-nordic-asset-tracker-v1.2.9";
+    power->power_source = "unknown";
+    power->charging_state = "unknown";
+    power->requested_mode = "normal_moving";
+    power->effective_mode = "normal_moving";
+    power->mode_reason = "automatic_policy_disabled";
+    power->policy_version = 2;
+    power->has_policy_version = true;
+    power->has_current_sample_count = true;
+    power->current_sample_count = 0;
+    power_add_flag(power, "model_accuracy_unverified");
+}
+
+static void power_record_source_sample(const gl_power_data *power, int64_t sampled_ms)
+{
+    if (!power_window_started) {
+        power_window_start_ms = sampled_ms;
+        power_window_started = true;
+    }
+    const bool source_known = strcmp(power->power_source, "unknown") != 0;
+    const bool battery_only = strcmp(power->power_source, "battery") == 0;
+    if (power_last_state_sample_ms > 0 && source_known && power_last_source_known) {
+        const int64_t elapsed = sampled_ms - power_last_state_sample_ms;
+        /* Do not interpolate across long sample gaps or an observed source
+         * transition: the exact transition time is unavailable. */
+        if (elapsed > 0 && elapsed <= 2 * FUEL_GAUGE_PERIOD_SECONDS * 1000 &&
+            battery_only == power_last_battery_only) {
+            power_window_classified_ms += (uint64_t)elapsed;
+            if (battery_only) power_window_battery_only_ms += (uint64_t)elapsed;
+        }
+    }
+    power_last_state_sample_ms = sampled_ms;
+    power_last_source_known = source_known;
+    power_last_battery_only = battery_only;
+}
+
+static void power_apply_policy(gl_health *health)
+{
+    gl_power_policy_input input = {
+#if defined(CONFIG_GEOLOGKIT_ADAPTIVE_POWER)
+        .automatic_enabled = true,
+#else
+        .automatic_enabled = false,
+#endif
+        .requested_mode = "normal_moving",
+        .soc_known = health->power.has_soc_pct,
+        .soc_pct = health->power.soc_pct,
+    };
+    gl_power_policy_result next;
+    if (gl_power_policy_update(&power_policy_state, &input, &next) != 0) return;
+    power_policy = next;
+#if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+    gl_autonomous_set_power_policy(power_policy.upload_interval_s, power_policy.upload_allowed);
+#endif
+    health->power.requested_mode = power_policy.requested_mode;
+    health->power.effective_mode = power_policy.effective_mode;
+    health->power.mode_reason = power_policy.mode_reason;
+    if (power_policy.warning_active) power_add_flag(&health->power, "battery_warning_20_percent");
+#if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+    if (!power_policy.gnss_allowed && location_tracking_started) {
+        if (gl_gnss_tracking_pause() == 0) location_tracking_started = false;
+    }
+#endif
+}
+
+static void power_finish_window(gl_health *health)
+{
+    if (!health->power.enabled) return;
+    const int64_t now = k_uptime_get();
+    const uint64_t elapsed_ms = power_window_started && now > power_window_start_ms
+        ? (uint64_t)(now - power_window_start_ms) : 0;
+    health->power.current_sample_count = power_current_sample_count;
+    if (power_current_sample_count) {
+        health->power.battery_current_ma = power_current_sum_ma / power_current_sample_count;
+        health->power.has_battery_current_ma = isfinite(health->power.battery_current_ma);
+        const uint64_t expected_samples = elapsed_ms ? (elapsed_ms + 999U) / 1000U : 0;
+        health->power.current_coverage_ratio = expected_samples
+            ? fmin(1.0, (double)power_current_sample_count / (double)expected_samples) : 0.0;
+        health->power.has_current_coverage_ratio = true;
+        if (health->power.current_coverage_ratio < 1.0)
+            power_add_flag(&health->power, "current_partial_coverage");
+    } else {
+        power_add_flag(&health->power, "current_unavailable");
+    }
+    if (elapsed_ms && power_window_classified_ms >= (elapsed_ms * 9U) / 10U) {
+        const uint64_t battery_only_s = power_window_battery_only_ms / 1000U;
+        health->power.elapsed_battery_only_s = battery_only_s > UINT32_MAX
+            ? UINT32_MAX : (uint32_t)battery_only_s;
+        health->power.has_elapsed_battery_only_s = true;
+    } else if (power_window_classified_ms) {
+        power_add_flag(&health->power, "battery_only_time_partial");
+    }
+    power_current_sum_ma = 0.0;
+    power_current_sample_count = 0;
+    power_window_classified_ms = 0;
+    power_window_battery_only_ms = 0;
+    power_window_start_ms = now;
+    power_window_started = true;
+    power_last_state_sample_ms = 0;
+    power_last_source_known = false;
+}
+#endif
 
 static void inform_charging_state(int status)
 {
@@ -116,8 +266,16 @@ static gl_health sample_health(void)
 {
     gl_health health = {0};
     struct sensor_value value;
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+    power_initialize(&health.power);
+#endif
 
     if (!device_is_ready(charger) || sensor_sample_fetch(charger) != 0) {
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+        power_add_flag(&health.power, "charger_unavailable");
+        power_record_source_sample(&health.power, k_uptime_get());
+        power_apply_policy(&health);
+#endif
         return health;
     }
 
@@ -133,6 +291,12 @@ static gl_health sample_health(void)
                                      NPM13XX_CHARGE_CC_MASK |
                                      NPM13XX_CHARGE_CV_MASK));
         health.has_charging = true;
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+        if (status & NPM13XX_CHARGE_COMPLETE_MASK) health.power.charging_state = "charged";
+        else if (status & (NPM13XX_CHARGE_TRICKLE_MASK | NPM13XX_CHARGE_CC_MASK |
+                           NPM13XX_CHARGE_CV_MASK)) health.power.charging_state = "charging";
+        else health.power.charging_state = "not_charging";
+#endif
         if (fuel_gauge_ready) {
             inform_charging_state(status);
             struct sensor_value vbus;
@@ -144,6 +308,43 @@ static gl_health sample_health(void)
             }
         }
     }
+
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+    struct sensor_value vbus_presence;
+    if (sensor_attr_get(charger, SENSOR_CHAN_NPM13XX_CHARGER_VBUS_STATUS,
+                        SENSOR_ATTR_NPM13XX_CHARGER_VBUS_PRESENT, &vbus_presence) == 0) {
+        health.power.power_source = vbus_presence.val1 ? "usb" : "battery";
+    } else {
+        power_add_flag(&health.power, "vbus_status_unavailable");
+    }
+    struct sensor_value power_current, battery_temperature;
+    if (sensor_channel_get(charger, SENSOR_CHAN_GAUGE_AVG_CURRENT, &power_current) == 0) {
+        /* NPM13xx reports charging current as positive and discharge as
+         * negative. Normalize the telemetry contract to discharge positive. */
+        const double current_ma = -gl_power_current_a_to_ma(
+            sensor_value_to_double(&power_current));
+        if (isfinite(current_ma) && current_ma >= -10000.0 && current_ma <= 10000.0) {
+            power_current_sum_ma += current_ma;
+            if (power_current_sample_count < UINT32_MAX) ++power_current_sample_count;
+        } else {
+            power_add_flag(&health.power, "current_out_of_range");
+        }
+    } else {
+        power_add_flag(&health.power, "current_unavailable");
+    }
+    if (sensor_channel_get(charger, SENSOR_CHAN_GAUGE_TEMP, &battery_temperature) == 0) {
+        const double temp_c = sensor_value_to_double(&battery_temperature);
+        if (isfinite(temp_c) && temp_c >= -50.0 && temp_c <= 100.0) {
+            health.power.battery_temp_c = temp_c;
+            health.power.has_battery_temp_c = true;
+        } else {
+            power_add_flag(&health.power, "battery_temp_out_of_range");
+        }
+    } else {
+        power_add_flag(&health.power, "battery_temp_unavailable");
+    }
+    power_record_source_sample(&health.power, k_uptime_get());
+#endif
 
     if (fuel_gauge_ready) {
         struct sensor_value voltage_value, current_value, temperature_value;
@@ -159,9 +360,22 @@ static gl_health sample_health(void)
             if (isfinite(percentage) && percentage >= 0.0f && percentage <= 100.0f) {
                 health.battery_pct = (int)(percentage + 0.5f);
                 health.has_battery_pct = true;
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+                health.power.soc_pct = percentage;
+                health.power.has_soc_pct = true;
+                health.power.soc_quality = "estimated";
+#endif
             }
         }
     }
+
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+    if (!health.power.has_soc_pct) {
+        health.power.soc_quality = fuel_gauge_ready ? "initializing" : "unavailable";
+        power_add_flag(&health.power, "soc_not_ready");
+    }
+    power_apply_policy(&health);
+#endif
 
     return health;
 }
@@ -204,37 +418,105 @@ static void report(gl_batch_encoder *encoder, const gl_location *location,
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
 static void poll_location(gl_batch_encoder *encoder)
 {
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+    static bool had_fix;
+    static int64_t next_report;
+    bool tracking = location_tracking_started;
+    const uint32_t gnss_interval = power_policy.gnss_interval_s;
+    bool intermittent = gnss_interval > 30U;
+    int64_t now = k_uptime_get();
+    if (gnss_interval != previous_gnss_interval_s) {
+        if (!location_tracking_started) location_next_attempt_ms = now;
+        if (location_tracking_started && intermittent && !location_intermittent) {
+            location_intermittent = true;
+            location_acquisition_deadline_ms = now + 120000;
+        } else if (location_tracking_started && !intermittent && location_intermittent) {
+            location_intermittent = false;
+            location_acquisition_deadline_ms = 0;
+        }
+        previous_gnss_interval_s = gnss_interval;
+    }
+#else
     static bool tracking, had_fix;
     static int64_t next_attempt, next_report;
-    if (!gl_autonomous_modem_ready()) return;
+    const bool intermittent = false;
     int64_t now = k_uptime_get();
+#endif
+    if (!gl_autonomous_modem_ready()) return;
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+    if (!power_policy.gnss_allowed) return;
+#endif
     struct gl_gnss_fix fix = {0};
     int rc;
     if (!tracking) {
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+        if (now < location_next_attempt_ms) return;
+        location_next_attempt_ms = now + 5000;
+#else
         if (now < next_attempt) return;
         next_attempt = now + 5000;
+#endif
         rc = gl_gnss_tracking_start();
         if (rc == -EBUSY) rc = gl_gnss_tracking_resume();
         if (rc) return;
         tracking = true;
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+        location_tracking_started = true;
+        location_intermittent = intermittent;
+        if (intermittent) location_acquisition_deadline_ms = now + 120000;
+#endif
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+        if (!intermittent) next_report = now + (int64_t)gnss_interval * 1000;
+#else
         next_report = now + 30000;
+#endif
     }
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+    intermittent = location_intermittent;
+#endif
     rc = gl_gnss_tracking_poll(&fix);
     if (rc < 0) {
         /* Local provisioning can briefly deactivate the GNSS engine. */
         tracking = false;
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+        location_tracking_started = false;
+        location_intermittent = false;
+        location_next_attempt_ms = now + 5000;
+#endif
+#if !defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
         next_attempt = now + 5000;
+#endif
         return;
+    }
+    bool acquisition_timeout = false;
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+    if (intermittent) {
+        acquisition_timeout = now >= location_acquisition_deadline_ms;
+        if (rc == 0 && !acquisition_timeout) return;
+        if (rc > 0 && !fix.valid && !acquisition_timeout) return;
+    } else
+#endif
+    {
+        /* A missing PVT event is not a GNSS timeout and must not fabricate a
+         * failure observation. The modem reports invalid fixes as fresh PVTs. */
+        if (rc == 0) return;
     }
     const bool fresh_fix = rc > 0 && fix.valid;
     /* Publish the first fix promptly, then observe at the normal 30 s cadence. */
     const bool first_fix = fresh_fix && !had_fix;
     if (rc > 0) had_fix = fresh_fix;
-    if (!first_fix && now < next_report) return;
+    if (!intermittent && !first_fix && now < next_report) return;
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+    if (!gnss_interval) return;
+    if (!intermittent) next_report = now + (int64_t)gnss_interval * 1000;
+#else
     next_report = now + 30000;
+#endif
     gl_location location = { .method = "gnss", .status = "error" };
     uint64_t gnss_time_ms = 0;
-    if (fresh_fix) {
+    if (acquisition_timeout) {
+        location.status = "timeout";
+    } else if (fresh_fix) {
         location.status = "ok";
         location.latitude = fix.latitude;
         location.longitude = fix.longitude;
@@ -248,11 +530,24 @@ static void poll_location(gl_batch_encoder *encoder)
             };
             gnss_time_ms = (uint64_t)timeutil_timegm64(&utc) * 1000 + fix.millisecond;
         }
-    } else if (rc == 0) location.status = "timeout";
-    else if (fix.result == GL_GNSS_NO_FIX) location.status = "no_fix";
-    printk("GEOLOGKIT_GNSS {\"status\":\"%s\",\"satellites_visible\":%u,\"satellites_used\":%u,\"blocked\":%s,\"window_time_limited\":%s}\n",
-           location.status, fix.satellites_visible, fix.satellites_used,
-           fix.blocked ? "true" : "false", fix.window_time_limited ? "true" : "false");
+    } else if (fix.result == GL_GNSS_NO_FIX) location.status = "no_fix";
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+    if (intermittent) {
+        (void)gl_gnss_tracking_stop();
+        location_tracking_started = false;
+        location_intermittent = false;
+        location_next_attempt_ms = now + (int64_t)gnss_interval * 1000;
+    }
+#endif
+    if (rc > 0) {
+        printk("GEOLOGKIT_GNSS {\"status\":\"%s\",\"satellites_visible\":%u,\"satellites_used\":%u,\"blocked\":%s,\"window_time_limited\":%s}\n",
+               location.status, fix.satellites_visible, fix.satellites_used,
+               fix.blocked ? "true" : "false", fix.window_time_limited ? "true" : "false");
+    } else {
+        printk("GEOLOGKIT_GNSS {\"status\":\"%s\",\"satellites_visible\":null,\"satellites_used\":null,\"blocked\":%s,\"window_time_limited\":null}\n",
+               location.status, fix.blocked ? "true" : "false");
+    }
+    gl_autonomous_note_gnss_result(strcmp(location.status, "ok") == 0);
     report(encoder, &location, NULL, NULL, gnss_time_ms);
 }
 #endif
@@ -284,13 +579,27 @@ int main(void)
         health = sample_health();
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
         poll_location(&encoder);
+#if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
+        gl_location groundfix;
+        if (gl_autonomous_take_groundfix(&groundfix))
+            report(&encoder, &groundfix, NULL, NULL, 0);
+#endif
 #endif
         seconds_until_report += FUEL_GAUGE_PERIOD_SECONDS;
-        if (seconds_until_report < SAMPLE_PERIOD_SECONDS) {
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+        uint32_t report_interval = power_policy.environment_interval_s;
+        if (report_interval == 0) report_interval = SAMPLE_PERIOD_SECONDS;
+#else
+        const uint32_t report_interval = SAMPLE_PERIOD_SECONDS;
+#endif
+        if (seconds_until_report < report_interval) {
             k_sleep(K_SECONDS(FUEL_GAUGE_PERIOD_SECONDS));
             continue;
         }
         gl_environment next_environment = sample_environment();
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+        power_finish_window(&health);
+#endif
         report(&encoder, NULL, &next_environment, &health, 0);
         seconds_until_report = 0;
         k_sleep(K_SECONDS(FUEL_GAUGE_PERIOD_SECONDS));

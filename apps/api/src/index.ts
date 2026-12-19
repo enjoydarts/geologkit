@@ -3,6 +3,7 @@ import { telemetrySchema } from '@geologkit/contracts';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { ownerRoutes, deviceConfigRoutes } from './routes';
 import { digest } from './digest';
+import type { EmailServiceBinding } from './cloud-budget-email';
 
 export type Env = {
   DB: D1Database;
@@ -15,6 +16,10 @@ export type Env = {
   LOCAL_MODE?: string;
   MOTION_TELEMETRY_ENABLED?: string;
   POWER_TELEMETRY_ENABLED?: string;
+  EMAIL?: EmailServiceBinding;
+  ALERT_FROM?: string;
+  ALERT_TO?: string;
+  ALERT_THRESHOLDS?: string;
 };
 export type Vars = { ownerId: string; deviceId?: string };
 const app = new Hono<{ Bindings: Env; Variables: Vars }>();
