@@ -19,20 +19,28 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
       to: String(now),
       limit: '100',
     });
-    const [latestResponse, summaryResponse, eventsResponse] = await Promise.all([
+    const [latestResponse, summaryResponse, eventsResponse, unknownResponse] = await Promise.all([
       fetch(`${devicePath}/summary`),
       fetch(`${devicePath}/motion?${query}`),
       fetch(`${devicePath}/motion/events?${query}`),
+      fetch(`${devicePath}/unknown-time?kind=motion_summary`),
     ]);
     const latest = latestResponse.ok ? ((await latestResponse.json()).motion ?? null) : null;
     const summaries = summaryResponse.ok ? ((await summaryResponse.json()).records ?? []) : [];
     const events = eventsResponse.ok ? ((await eventsResponse.json()).records ?? []) : [];
+    const unsynced = unknownResponse.ok
+      ? ((await unknownResponse.json()).records ?? []).sort(
+          (a: { received_at_ms: number }, b: { received_at_ms: number }) =>
+            a.received_at_ms - b.received_at_ms,
+        )
+      : [];
     return {
       device,
       enabled,
       latest,
       summaries,
       events,
+      unsynced,
     };
   } catch {
     return { device: null, enabled: false, latest: null, summaries: [], events: [] };

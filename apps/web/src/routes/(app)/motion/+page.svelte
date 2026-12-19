@@ -116,6 +116,19 @@
         metric="dynamic_rms"
         unit="m/s²"
       />{:else}<p class="empty">モーション集計はまだありません。</p>{/if}
+    {#if data.unsynced?.length}
+      <h4>受信済み・観測時刻未同期</h4>
+      <p>受信時刻順に表示します。観測時刻は不明のまま保持します。</p>
+      <ol class="motion-events">
+        {#each data.unsynced as record (record.id)}<li>
+            <strong>{record.data?.motion_state ?? '集計記録'}</strong>
+            <span>受信 {formatTime(record.received_at_ms)} · 観測時刻未同期</span>
+            <small>
+              frame {record.data?.frame_id ?? '—'} · {record.data?.sample_counts?.accel ?? '—'} samples
+            </small>
+          </li>{/each}
+      </ol>
+    {/if}
   </section>
   <section class="panel motion-history">
     <div class="panel-head">

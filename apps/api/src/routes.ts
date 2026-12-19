@@ -1167,15 +1167,26 @@ ownerRoutes.get('/api/devices/:id/unknown-time', async (c) => {
       'mode_change',
       'drop',
       'diagnostic',
+      'motion_summary',
+      'motion_event',
+      'location_gap_event',
     ].includes(kind)
   )
     return err(c, 422, 'invalid_kind');
+  if (
+    ['motion_summary', 'motion_event', 'location_gap_event'].includes(kind) &&
+    c.env.MOTION_TELEMETRY_ENABLED !== 'true'
+  )
+    return err(c, 404, 'motion_telemetry_disabled');
   const rows = await c.env.DB.prepare(
-    'SELECT payload_json FROM telemetry_records WHERE device_id=? AND kind=? AND observed_at_ms IS NULL AND record_id>? ORDER BY record_id LIMIT 501',
+    'SELECT record_id,received_at_ms,payload_json FROM telemetry_records WHERE device_id=? AND kind=? AND observed_at_ms IS NULL AND record_id>? ORDER BY record_id LIMIT 501',
   )
     .bind(id, kind, c.req.query('after') ?? '')
-    .all<{ payload_json: string }>();
-  const records = rows.results.slice(0, 500).map((r) => JSON.parse(r.payload_json));
+    .all<{ record_id: string; received_at_ms: number; payload_json: string }>();
+  const records = rows.results.slice(0, 500).map((r) => ({
+    ...JSON.parse(r.payload_json),
+    received_at_ms: r.received_at_ms,
+  }));
   return c.json({ records, next_cursor: rows.results.length > 500 ? records.at(-1).id : null });
 });
 ownerRoutes.get('/api/devices/:id/config', async (c) => {

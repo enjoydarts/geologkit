@@ -317,6 +317,14 @@ describe('telemetry ingestion against SQLite', () => {
         await disabled.request(`/api/devices/${device}/capabilities`, 'owner-token')
       ).json();
       expect(caps).toMatchObject({ telemetry_schema_version: 1, motion_telemetry_enabled: false });
+      expect(
+        (
+          await disabled.request(
+            `/api/devices/${device}/unknown-time?kind=motion_summary`,
+            'owner-token',
+          )
+        ).status,
+      ).toBe(404);
     } finally {
       disabled.sqlite.close();
     }
@@ -368,6 +376,26 @@ describe('telemetry ingestion against SQLite', () => {
       const page = await (await enabled.request(path, 'owner-token')).json();
       expect(page.records.map((r: { id: string }) => r.id)).toEqual(['motion-1']);
       expect(page.next_cursor).toBeNull();
+      const unsynced = await (
+        await enabled.request(
+          `/api/devices/${device}/unknown-time?kind=motion_summary`,
+          'owner-token',
+        )
+      ).json();
+      expect(unsynced.records).toHaveLength(1);
+      expect(unsynced.records[0]).toMatchObject({
+        id: 'motion-unknown',
+        observed_at_ms: null,
+        received_at_ms: expect.any(Number),
+      });
+      expect(
+        (
+          await enabled.request(
+            `/api/devices/${otherDevice}/unknown-time?kind=motion_summary`,
+            'owner-token',
+          )
+        ).status,
+      ).toBe(404);
       expect(
         (
           await enabled.request(

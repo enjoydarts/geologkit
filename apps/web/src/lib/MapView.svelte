@@ -18,6 +18,7 @@
   let mapInstance: import('maplibre-gl').Map | undefined;
   let mapLoaded = $state(false);
   let initialFixHandled = false;
+  let initialTrackHandled = false;
   let userInteracted = false;
   let expandButton: HTMLButtonElement;
   let mapLib: typeof import('maplibre-gl') | undefined;
@@ -37,21 +38,28 @@
     }, {}),
   );
   const hasTrajectory = $derived(points.filter(isValidLocation).length > 1);
+  const recordedPaths = $derived(segmentsByMethod(points));
+  const connectedIntervals = $derived(
+    Object.values(recordedPaths)
+      .flat()
+      .reduce((total, path) => total + path.length - 1, 0),
+  );
 
   async function resizeMap() {
     await tick();
     requestAnimationFrame(() => mapInstance?.resize());
   }
 
-  function fitTrajectory() {
+  function fitTrajectory(userInitiated = true) {
     const map = mapInstance;
     if (!map || !mapLib) return;
     const coordinates = points
       .filter(isValidLocation)
       .map((point) => [point.data.lon!, point.data.lat!] as [number, number]);
     if (!coordinates.length) return;
-    userInteracted = true;
+    if (userInitiated) userInteracted = true;
     initialFixHandled = true;
+    initialTrackHandled = true;
     if (coordinates.length === 1) {
       map.easeTo({ center: coordinates[0], zoom: 14 });
       return;
@@ -111,7 +119,7 @@
   }
 
   function updateTrackSources(map: import('maplibre-gl').Map, records: LocationRecord[]) {
-    const byMethod = segmentsByMethod(records);
+    const byMethod = recordedPaths;
     for (const method of methods) {
       const id = `track-${method.id}`;
       const coordinates = byMethod[method.id];
@@ -128,17 +136,34 @@
         source.setData(data);
       } else if (coordinates.length) {
         map.addSource(id, { type: 'geojson', data });
-        map.addLayer({
-          id,
-          type: 'line',
-          source: id,
-          layout: { 'line-cap': 'round', 'line-join': 'round' },
-          paint: {
-            'line-color': themeColor(method.color),
-            'line-width': 4,
-            ...(method.dash.length ? { 'line-dasharray': [...method.dash] } : {}),
+        map.addLayer(
+          {
+            id: `${id}-outline`,
+            type: 'line',
+            source: id,
+            layout: { 'line-cap': 'round', 'line-join': 'round' },
+            paint: {
+              'line-color': '#ffffff',
+              'line-width': 9,
+              ...(method.dash.length ? { 'line-dasharray': [...method.dash] } : {}),
+            },
           },
-        });
+          map.getLayer('recorded-fix-points') ? 'recorded-fix-points' : undefined,
+        );
+        map.addLayer(
+          {
+            id,
+            type: 'line',
+            source: id,
+            layout: { 'line-cap': 'round', 'line-join': 'round' },
+            paint: {
+              'line-color': themeColor(method.color),
+              'line-width': 5.5,
+              ...(method.dash.length ? { 'line-dasharray': [...method.dash] } : {}),
+            },
+          },
+          map.getLayer('recorded-fix-points') ? 'recorded-fix-points' : undefined,
+        );
       }
     }
 
@@ -163,10 +188,10 @@
         type: 'circle',
         source: 'recorded-fixes',
         paint: {
-          'circle-radius': 3,
+          'circle-radius': 2,
           'circle-color': themeColor('--glk-track'),
           'circle-stroke-color': '#fff',
-          'circle-stroke-width': 1,
+          'circle-stroke-width': 0.5,
         },
       });
     }
@@ -297,21 +322,17 @@
         });
         map.getCanvasContainer().addEventListener('keydown', rememberMapInteraction);
         map.on('error', () => (mapError = true));
-        map.on('load', () => {
-          if (!map) return;
+        const renderInitialTrack = () => {
+          if (!map || mapLoaded) return;
           mapLoaded = true;
           mapError = false;
           updateTrackSources(map, points);
           updateFixOverlay(map, latestValidPoint);
-          if ((large || !userInteracted) && coordinates.length > 1) {
-            const bounds = coordinates.reduce(
-              (b, p) => b.extend(p),
-              new lib.LngLatBounds(coordinates[0], coordinates[0]),
-            );
-            map.fitBounds(bounds, { padding: 56, maxZoom: 14, duration: 0 });
-            initialFixHandled = true;
-          }
-        });
+          if (!userInteracted && hasTrajectory) fitTrajectory(false);
+        };
+        // Render recorded paths as soon as the style accepts sources, independently of tile loading.
+        map.once('style.load', renderInitialTrack);
+        map.once('load', renderInitialTrack);
         themeObserver = new MutationObserver(() => {
           if (!map?.isStyleLoaded()) return;
           for (const method of methods) {
@@ -336,14 +357,17 @@
     };
   });
 
-  // If records load after the map, center exactly once when the first usable fix arrives.
-  // The overview stays focused on the newest fix; the history map continues to fit its track.
+  // Fit the first full route even if an isolated latest fix was available before the history.
   $effect(() => {
     const fix = latestValidPoint;
     const map = mapInstance;
     if (!mapLoaded || !map) return;
     updateTrackSources(map, points);
     updateFixOverlay(map, fix);
+    if (hasTrajectory && !initialTrackHandled && !userInteracted) {
+      fitTrajectory(false);
+      return;
+    }
     if (shouldApplyInitialFocus({ hasFix: !!fix, handled: initialFixHandled, userInteracted })) {
       initialFixHandled = true;
       if (
@@ -388,7 +412,7 @@
 <div bind:this={shell} class="map-view" class:expanded class:native-fullscreen={nativeFullscreen}>
   <div class="map-tools">
     {#if hasTrajectory}
-      <button type="button" class="map-fit" onclick={fitTrajectory}>軌跡全体</button>
+      <button type="button" class="map-fit" onclick={() => fitTrajectory()}>軌跡全体</button>
     {/if}
     {#if latestValidPoint}
       <button type="button" class="map-fit" onclick={focusLatest}>最新地点</button>
@@ -437,6 +461,11 @@
         {/if}
       {/each}
     </ul>
+    {#if connectedIntervals > 0}
+      <p class="map-track-count">{connectedIntervals} 区間の軌跡</p>
+    {:else if hasTrajectory}
+      <p class="map-track-count">連続する測位点がないため、記録点のみ表示</p>
+    {/if}
     <p class="muted map-privacy">
       地図タイル提供元に表示範囲が伝わる場合があります。© OpenStreetMap contributors
     </p>
@@ -543,6 +572,11 @@
     flex: 1 1 250px;
     margin: 0;
     font: 400 12px/18px var(--glk-font, sans-serif);
+  }
+  .map-track-count {
+    margin: 0;
+    color: var(--glk-text, #142e2b);
+    font: 500 12px/18px var(--glk-font, sans-serif);
   }
   .map-fallback {
     position: absolute;
