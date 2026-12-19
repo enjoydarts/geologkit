@@ -36,7 +36,7 @@ Regenerate the Telemetry v1 JSON Schema with `pnpm --filter @geologkit/contracts
 
 The owner-only `POST /api/devices/:id/tokens/rotate` endpoint returns a new device token once. Provision it through the local device setup path. The previous token expires 24 hours after rotation. Token values must be stored securely, and only their hashes are kept in the API database.
 
-The firmware application is an experimental SDK integration. Its host test suite runs independently of the Nordic SDK and the C telemetry fixture is compatible with the shared Telemetry v1 contract. See `firmware/west.yml` for the pinned SDK revision. Network transport and OTA are disabled pending hardware validation.
+The firmware application is an experimental SDK integration. Its host test suite runs independently of the Nordic SDK and the C telemetry fixture is compatible with the shared Telemetry v1 contract. See `firmware/west.yml` for the pinned SDK revision. The autonomous configuration is opt-in and OTA remains disabled.
 
 For Thingy:91 X, install the nRF Connect SDK v3.2.0 and its matching toolchain. If you cloned the pinned SDK checkout into `west-workspace/ncs-v3.2.0`, build from the workspace root with:
 
@@ -45,7 +45,7 @@ nrfutil sdk-manager toolchain launch --ncs-version v3.2.0 --chdir "$PWD/west-wor
   west build -b thingy91x/nrf9151/ns -s "$PWD/firmware/app" -d "$PWD/firmware/build/thingy91x"
 ```
 
-If SDK Manager installed the SDK under `/opt/nordic/ncs/v3.2.0`, use that directory for `--chdir` instead. The default build emits environmental and battery telemetry over the serial diagnostic channel every 60 seconds. The nPM1300 fuel gauge uses the LP803448 battery model, sampled once per second, to estimate remaining charge. Battery voltage and charging status are measured by the PMIC. GNSS tracking and autonomous network upload are pending integration into the default build.
+If SDK Manager installed the SDK under `/opt/nordic/ncs/v3.2.0`, use that directory for `--chdir` instead. The default build emits environmental and battery telemetry over the serial diagnostic channel every 60 seconds. The nPM1300 fuel gauge uses the LP803448 battery model, sampled once per second, to estimate remaining charge. Battery voltage and charging status are measured by the PMIC.
 
 The sysbuild output contains `firmware/build/thingy91x/app/zephyr/zephyr.signed.hex` and `firmware/build/thingy91x/dfu_application.zip`. Before writing firmware, identify the Thingy:91 X serial number and follow Nordic's instructions for MCUboot serial recovery on the nRF91 SiP. See [Programming application firmware using MCUboot serial recovery](https://docs.nordicsemi.com/r/bundle/nrfutil/page/nrfutil-device/nrfutil-device-program.html/programming-application-firmware-using-mcuboot-serial-recovery). Factory application and modem firmware downloads are available from [Nordic Thingy:91 X Downloads](https://www.nordicsemi.com/Products/Development-hardware/Nordic-Thingy-91-X/Download). Check Nordic's package contents and recovery guidance before using factory images.
 
@@ -59,7 +59,20 @@ pnpm --filter @geologkit/api exec wrangler dev --var MOTION_TELEMETRY_ENABLED:tr
 
 The optional firmware configurations `app_motion_probe.conf`, `app_gnss_probe.conf` and `app_lte_transport.conf` have separate build directories. The GNSS probe uses GNSS-only modem mode and the LTE transport preflight compiles without initiating a connection. They are disabled in `prj.conf`. See [sensor capabilities](docs/sensor-capabilities.md), [calibration](docs/calibration.md), [field test results](docs/field-test-results.md), and [GNSS gap recovery](docs/tunnel-recovery.md).
 
-The LTE transport targets the existing HTTPS telemetry API using a provisioned device identity, token and modem CA certificate. Persistent device-side queue, USB credential provisioning, trusted time, ACK retirement and an actual SIM network test are required before autonomous upload is enabled. Keep production device credentials in the ignored local provision file and out of published artifacts.
+## Autonomous LTE firmware
+
+Build the opt-in application with the dedicated partition layout:
+
+```sh
+nrfutil sdk-manager toolchain launch --ncs-version v3.2.0 --chdir "$PWD/west-workspace/ncs-v3.2.0" -- \
+  west build -b thingy91x/nrf9151/ns -s "$PWD/firmware/app" -d "$PWD/firmware/build/thingy91x-autonomous" -- \
+  -DEXTRA_CONF_FILE="$PWD/firmware/app/app_autonomous.conf" \
+  -DPM_STATIC_YML_FILE="$PWD/firmware/app/pm_static_autonomous.yml"
+```
+
+The application samples GNSS, environmental and battery telemetry, persists batches on external flash, and sends them over LTE-M HTTPS after local SIM binding and explicit START. A batch is retired only after the server ACK contains every original record ID. Network errors retain the batch for retry. The normal and Onomondo trial queues each reserve 1 MiB and support 256 batches; full queues preserve outstanding batches and report blocked writes. Onomondo trials stop at 30 minutes or six reserved dispatches (768 KiB estimated, actual network usage may differ). Prior-run and normal batches are kept out of a new trial's dispatches.
+
+Use [USB device provisioning](docs/usb-provisioning.md) for the SIM profile, trusted CA and device credentials. Keep production device credentials in the ignored local provision file and out of published artifacts. The trial configuration requires fresh provisioning after reboot.
 
 ## Deployment
 

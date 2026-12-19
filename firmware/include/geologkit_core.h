@@ -38,6 +38,7 @@ typedef struct {
     uint64_t monotonic_ms;
     bool timestamp_known;
     const char *time_quality;
+    const char *test_run_id;
 } gl_observation_time;
 typedef struct { double latitude, longitude, accuracy_m; bool has_accuracy; const char *method; const char *status; } gl_location;
 typedef struct { double temperature_c, humidity_pct, pressure_hpa; bool has_temperature, has_humidity, has_pressure; const char *status; } gl_environment;
@@ -45,6 +46,8 @@ typedef struct {
     int battery_pct, battery_mv;
     bool has_battery_pct, has_battery_mv;
     bool charging, has_charging;
+    uint32_t queue_pending, queue_dropped_total;
+    bool has_queue_pending, has_queue_dropped_total;
 } gl_health;
 /* IDs derive from a boot nonce and persistent sequence number. */
 int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,

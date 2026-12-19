@@ -35,3 +35,21 @@ config GEOLOGKIT_LTE_TRANSPORT
 	  Compile the bounded LTE HTTPS upload transport. The module requires
 	  caller-provisioned credentials and an explicit network attach decision.
 	  Enabling this build option alone does not attach or upload.
+
+config GEOLOGKIT_AUTONOMOUS_UPLINK
+	bool "Experimental explicitly provisioned autonomous uplink"
+	depends on GEOLOGKIT_LTE_TRANSPORT && FLASH_MAP && NVS
+	depends on !GEOLOGKIT_GNSS_PROBE && !GEOLOGKIT_MOTION_PROBE
+	default n
+	help
+	  Run the persistent telemetry queue and LTE uplink worker. The radio
+	  remains inactive until local USB provisioning and SIM binding have
+	  completed and the operator explicitly enables sending.
+
+config GEOLOGKIT_CREDENTIAL_VAULT
+	bool "Optional hardware-key-encrypted credential persistence"
+	depends on GEOLOGKIT_AUTONOMOUS_UPLINK
+	default n
+	help
+	  Encrypt credentials with a pre-provisioned hardware unique key.
+	  Never install or modify a hardware key from application firmware.

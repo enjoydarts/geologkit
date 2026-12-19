@@ -72,8 +72,13 @@ static void record_begin(json_writer *writer, const gl_batch_encoder *encoder,
            encoder->boot_nonce, sequence, kind);
     if (time->timestamp_known) append(writer, "%" PRIu64, time->observed_at_ms);
     else append(writer, "null");
-    append(writer, ",\"boot_id\":\"%016" PRIx64 "\",\"monotonic_ms\":%" PRIu64 ",\"time_quality\":\"%s\",\"data\":{",
+    append(writer, ",\"boot_id\":\"%016" PRIx64 "\",\"monotonic_ms\":%" PRIu64 ",\"time_quality\":\"%s\"",
            encoder->boot_nonce, time->monotonic_ms, time->time_quality);
+    if (time->test_run_id) {
+        append(writer, ",\"test_run_id\":");
+        json_string(writer, time->test_run_id);
+    }
+    append(writer, ",\"data\":{");
 }
 
 static bool valid_location(const gl_location *location)
@@ -111,6 +116,7 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
         !one_of(time->time_quality, qualities, sizeof qualities / sizeof qualities[0]) ||
         (time->timestamp_known == (strcmp(time->time_quality, "unknown") == 0)) ||
         time->monotonic_ms > safe_integer || (time->timestamp_known && time->observed_at_ms > safe_integer) ||
+        (time->test_run_id && (strlen(time->test_run_id) == 0 || strlen(time->test_run_id) > 128)) ||
         count > UINT32_MAX - encoder->sequence || !valid_location(location) || !valid_environment(environment) ||
         (health && ((health->has_battery_pct && (health->battery_pct < 0 || health->battery_pct > 100)) ||
                     (health->has_battery_mv && (health->battery_mv < 0 || health->battery_mv > 10000))))) return -1;
@@ -157,6 +163,8 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
         if (health->has_charging) {
             append(&writer, ",\"charging\":%s", health->charging ? "true" : "false");
         }
+        if (health->has_queue_pending) append(&writer, ",\"queue_pending\":%" PRIu32, health->queue_pending);
+        if (health->has_queue_dropped_total) append(&writer, ",\"queue_dropped_total\":%" PRIu32, health->queue_dropped_total);
         append(&writer, "}}");
     }
     append(&writer, "]}");

@@ -30,8 +30,15 @@ static void test_telemetry(bool fixture_only) {
  assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) == 0);
  assert(strstr(json, "\"charging\":false"));
  health.charging = true;
+ health.has_queue_pending = true;
+ health.queue_pending = 4;
+ health.has_queue_dropped_total = true;
+ health.queue_dropped_total = 2;
+ time.test_run_id = "trial-123";
  assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) == 0);
  assert(strstr(json, "\"charging\":true"));
+ assert(strstr(json, "\"test_run_id\":\"trial-123\""));
+ assert(strstr(json, "\"queue_pending\":4") && strstr(json, "\"queue_dropped_total\":2"));
 }
 int main(int argc, char **argv) {
  if (argc == 2 && strcmp(argv[1], "--fixture") == 0) { test_telemetry(true); return 0; }

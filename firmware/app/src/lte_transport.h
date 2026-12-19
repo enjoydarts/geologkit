@@ -15,6 +15,32 @@ enum gl_lte_profile {
 	GL_LTE_PROFILE_NBIOT,
 };
 
+enum gl_lte_stage {
+	GL_LTE_STAGE_NONE,
+	GL_LTE_STAGE_SYSTEM_MODE,
+	GL_LTE_STAGE_ATTACH,
+	GL_LTE_STAGE_DNS,
+	GL_LTE_STAGE_SOCKET,
+	GL_LTE_STAGE_TLS_SETUP,
+	GL_LTE_STAGE_TLS_CONNECT,
+	GL_LTE_STAGE_HTTP_SEND,
+	GL_LTE_STAGE_HTTP_RESPONSE,
+	GL_LTE_STAGE_COMPLETE,
+};
+
+enum gl_lte_registration {
+	GL_LTE_REGISTRATION_UNKNOWN,
+	GL_LTE_REGISTRATION_HOME,
+	GL_LTE_REGISTRATION_ROAMING,
+	GL_LTE_REGISTRATION_DENIED,
+};
+
+enum gl_lte_rat {
+	GL_LTE_RAT_UNKNOWN,
+	GL_LTE_RAT_LTEM,
+	GL_LTE_RAT_NBIOT,
+};
+
 struct gl_lte_request {
 	const char *device_uuid;       /* explicitly provisioned UUID */
 	const char *bearer_token;      /* explicitly provisioned; never logged */
@@ -22,12 +48,22 @@ struct gl_lte_request {
 	const char *batch_json;
 	size_t batch_len;
 	enum gl_lte_profile profile;
+	bool keep_gnss_active;         /* require combined LTE + GNSS system mode */
 	uint32_t operation_budget_ms;  /* attach + DNS + TLS + HTTP total */
 	bool allow_network_attach;     /* caller must explicitly opt in */
 };
 
 struct gl_lte_response {
+	enum gl_lte_stage stage;     /* final operation stage, including on failure */
+	int stage_error;             /* negative errno; no identifiers or credentials */
 	int http_status;
+	uint32_t retry_after_s;       /* integer Retry-After, capped at 1800 seconds */
+	enum gl_lte_registration registration;
+	enum gl_lte_rat serving_rat;
+	uint32_t attach_duration_ms;
+	bool serving_plmn_valid;
+	int serving_mcc;              /* populated only when CONEVAL API is enabled */
+	int serving_mnc;              /* numeric nRF Modem API field, MNC width is not retained */
 	size_t body_len;
 	char body[GL_LTE_MAX_RESPONSE_BYTES + 1U];
 };

@@ -17,8 +17,14 @@ Updated 2026-12-19 JST. Device Thingy:91 X, board PCA20065. SDK nRF Connect SDK 
 | BMI270 | Single-sensor diagnostic returned 20 valid accelerometer and 20 valid gyroscope observations in 5038 ms. No read errors; both 25 Hz ODR requests were accepted. Observed polling rates 3.994 and 3.993 Hz. |
 | BMM350 | Simultaneous and magnetometer-only images produced no UART output. With deferred initialization, the application and diagnostic thread started, but the driver did not return from initialization within the diagnostic timeout. Magnetic measurements remain unavailable. |
 | Recovery | After magnetometer diagnostics, rewrote the validated 0.1.1 image; USB telemetry again contained `environment` and `health` records. |
-| GNSS probe | Optional SDK v3.2.0 GNSS-only firmware compiled; no hardware fix test was performed. |
-| LTE/TLS transport | Optional transport compilation passed using modem socket offload. No SIM registration, HTTPS request from the modem or queue retirement was performed. |
+| GNSS acquisition | Autonomous 0.1.2 image ran GNSS acquisition alongside environmental and power sampling. Indoor attempts returned `timeout`; no location fix was fabricated. |
+| Autonomous flash queue | Dedicated normal and trial areas mounted successfully. A normal queue of 21 pending batches survived application-only USB MCUboot updates; USB sampling continued after stopping the trial. |
+| Onomondo LTE-M | Explicit local SIM binding and trial START succeeded. The device registered roaming on LTE-M in 8.009 s, then 2.536 s on a second attach. Both HTTPS requests returned HTTP 200 from the production API. |
+| Onomondo cloud ingestion and deduplication | Production D1 showed two Onomondo receipts, two accepted records (one environment, one health), and two duplicates from retrying the first batch. No Mac relay posted those records. |
+| Network time | Following LTE registration, subsequent environment, health and GNSS timeout records reported `time_quality: network`. Earlier unsynchronized observations retained `unknown`. |
+| Trial limits | Two dispatch reservations of 128 KiB each were persisted before radio work, and explicit USB STOP ended the trial. The estimate is a conservative dispatch budget; carrier-billed usage was unavailable. |
+| ACK retirement | The first real LTE run exposed an HTTP response parser defect after HTTP 200. The batch remained queued and retry resulted in server-side duplicates. The corrected image registered in 7.831 s, parsed HTTP 200, validated the exact ACK and retired two records from the hardware queue; D1 showed two additional accepted records. |
+| Autonomous repeat | Five minutes after the first successful ACK, the corrected device reattached on LTE-M in 2.694 s and independently sent its next queued location-timeout record. HTTP 200 and exact ACK validation retired that record. USB was used for diagnostic reading, with the device itself sending HTTPS. |
 | Map regression | An empty-location local browser fixture rendered OpenStreetMap tiles, attribution and the non-blocking no-location notice. |
 
 These are device readings, not calibrated measurements. No reference instrument was used.
@@ -27,8 +33,8 @@ These are device readings, not calibrated measurements. No reference instrument 
 
 - Battery charging transitions, estimate convergence and discharge duration using Nordic fuel gauge and Asset Tracker Template v1.2.9 LP803448 battery model.
 - ADXL367 and BMI270 orientation, IRQ, FIFO/streaming, actual sensor ODR, long-run sample loss and power draw. Resolve the BMM350 initialization hang before enabling magnetic recordings.
-- GNSS-only diagnostic acquisition, fix quality, location records and route display from the device.
-- LTE registration, firmware-originated cloud ingestion, time synchronization and retries.
+- Outdoor GNSS fix quality and route display from the device.
+- Validate credential persistence on supported hardware and SORACOM operation with a SORACOM SIM. The alternate HUK vault layout is compile-tested; automatic approval review blocked its device flash because it changes the internal secure partition layout.
 - Motion classification, tunnel capture, dead reckoning, map matching, flash persistence and raw sample capacity.
 - Return-trip field test. No route/tunnel data collected.
 
@@ -36,4 +42,4 @@ These are device readings, not calibrated measurements. No reference instrument 
 
 Use the pinned build command and Nordic MCUboot instructions in `README.md`. Capture the nRF91 VCOM at 115200 baud. Parse `GEOLOGKIT_TELEMETRY ` lines as JSON and validate with the Telemetry v1 schema before ingestion. Keep credentials out of logs.
 
-Tested firmware reads BME680 and nPM1300 and emits telemetry over USB. Cellular transport is disabled and GNSS initialization is pending. The Nordic factory archive is local under ignored `firmware/build/thingy91x-factory.zip`.
+Use the opt-in autonomous build and explicit USB provisioning procedure for LTE-M. The Nordic factory archive is local under ignored `firmware/build/thingy91x-factory.zip`.

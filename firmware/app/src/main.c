@@ -6,13 +6,23 @@
 #include <zephyr/random/random.h>
 #include <zephyr/sys/printk.h>
 #include <math.h>
+#include <string.h>
 #include <nrf_fuel_gauge.h>
 #include "geologkit_core.h"
 #include "lp803448_model.h"
+#if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+#include <zephyr/sys/timeutil.h>
+#include "autonomous_uplink.h"
+#include "gnss.h"
+#endif
 
 #define SAMPLE_PERIOD_SECONDS 60
 #define FUEL_GAUGE_PERIOD_SECONDS 1
+#if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+#define FIRMWARE_VERSION "0.1.2"
+#else
 #define FIRMWARE_VERSION "0.1.1"
+#endif
 #define TELEMETRY_BUFFER_SIZE 2048
 #define NPM13XX_CHARGE_COMPLETE_MASK BIT(1)
 #define NPM13XX_CHARGE_TRICKLE_MASK BIT(2)
@@ -156,6 +166,85 @@ static gl_health sample_health(void)
     return health;
 }
 
+static void report(gl_batch_encoder *encoder, const gl_location *location,
+                   const gl_environment *environment, gl_health *health,
+                   uint64_t gnss_time_ms)
+{
+    gl_observation_time timestamp = {
+        .monotonic_ms = k_uptime_get(),
+        .time_quality = "unknown",
+    };
+#if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+    char run_id[GL_AUTONOMOUS_RUN_ID_SIZE];
+    gl_autonomous_observation(&timestamp, run_id);
+    if (health) gl_autonomous_queue_health(health);
+    if (gnss_time_ms) {
+        timestamp.observed_at_ms = gnss_time_ms;
+        timestamp.timestamp_known = true;
+        timestamp.time_quality = "gnss";
+    }
+    uint32_t first_sequence = encoder->sequence;
+#else
+    ARG_UNUSED(gnss_time_ms);
+#endif
+    if (gl_encode_batch(encoder, &timestamp, location, environment, health,
+                        batch, sizeof(batch), NULL) != 0) {
+        printk("Telemetry encoding failed\n");
+        return;
+    }
+#if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+    int rc = gl_autonomous_enqueue(encoder->boot_nonce, first_sequence,
+                                   encoder->sequence - first_sequence, batch, strlen(batch),
+                                   timestamp.test_run_id);
+    if (rc) printk("GEOLOGKIT_UPLINK {\"status\":\"queue_error\",\"code\":%d}\n", rc);
+#endif
+    printk("GEOLOGKIT_TELEMETRY %s\n", batch);
+}
+
+#if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+static void poll_location(gl_batch_encoder *encoder)
+{
+    static bool measuring, first = true;
+    static int64_t next_start;
+    if (!gl_autonomous_modem_ready()) return;
+    struct gl_gnss_fix fix = {0};
+    int rc;
+    if (!measuring) {
+        if (k_uptime_get() < next_start) return;
+        next_start = k_uptime_get() + 30000;
+        rc = gl_gnss_start(first ? 90000 : 30000);
+        first = false;
+        if (!rc) {
+            measuring = true;
+            return;
+        }
+    } else {
+        rc = gl_gnss_poll(&fix);
+        if (rc == 0) return;
+        measuring = false;
+    }
+    gl_location location = { .method = "gnss", .status = "error" };
+    uint64_t gnss_time_ms = 0;
+    if (rc > 0 && fix.valid) {
+        location.status = "ok";
+        location.latitude = fix.latitude;
+        location.longitude = fix.longitude;
+        location.accuracy_m = fix.accuracy_m;
+        location.has_accuracy = isfinite(fix.accuracy_m) && fix.accuracy_m >= 0;
+        if (fix.year >= 2020 && fix.month >= 1 && fix.month <= 12 && fix.day >= 1 && fix.day <= 31 &&
+            fix.hour < 24 && fix.minute < 60 && fix.second < 60 && fix.millisecond < 1000) {
+            const struct tm utc = {
+                .tm_year = fix.year - 1900, .tm_mon = fix.month - 1, .tm_mday = fix.day,
+                .tm_hour = fix.hour, .tm_min = fix.minute, .tm_sec = fix.second,
+            };
+            gnss_time_ms = (uint64_t)timeutil_timegm64(&utc) * 1000 + fix.millisecond;
+        }
+    } else if (rc > 0 && fix.result == GL_GNSS_TIMEOUT) location.status = "timeout";
+    else if (rc > 0 && fix.result == GL_GNSS_NO_FIX) location.status = "no_fix";
+    report(encoder, &location, NULL, NULL, gnss_time_ms);
+}
+#endif
+
 int main(void)
 {
 #if defined(CONFIG_GEOLOGKIT_MOTION_PROBE)
@@ -173,31 +262,25 @@ int main(void)
     }
     fuel_gauge_ready = initialize_fuel_gauge();
     if (!fuel_gauge_ready) printk("Fuel gauge unavailable; battery percentage will be omitted\n");
+#if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+    (void)gl_autonomous_init();
+#endif
 
     uint32_t seconds_until_report = 0;
     gl_health health = {0};
     for (;;) {
         health = sample_health();
+#if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+        poll_location(&encoder);
+#endif
         seconds_until_report += FUEL_GAUGE_PERIOD_SECONDS;
         if (seconds_until_report < SAMPLE_PERIOD_SECONDS) {
             k_sleep(K_SECONDS(FUEL_GAUGE_PERIOD_SECONDS));
             continue;
         }
         gl_environment next_environment = sample_environment();
-        uint64_t monotonic_ms = k_uptime_get();
-        gl_observation_time timestamp = {
-            .observed_at_ms = 0,
-            .monotonic_ms = monotonic_ms,
-            .timestamp_known = false,
-            .time_quality = "unknown",
-        };
-        if (gl_encode_batch(&encoder, &timestamp, NULL, &next_environment, &health,
-                            batch, sizeof(batch), NULL) != 0) {
-            printk("Telemetry encoding failed\n");
-        } else {
-            printk("GEOLOGKIT_TELEMETRY %s\n", batch);
-            seconds_until_report = 0;
-        }
+        report(&encoder, NULL, &next_environment, &health, 0);
+        seconds_until_report = 0;
         k_sleep(K_SECONDS(FUEL_GAUGE_PERIOD_SECONDS));
     }
     return 0;
