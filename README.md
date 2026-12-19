@@ -38,14 +38,16 @@ The owner-only `POST /api/devices/:id/tokens/rotate` endpoint returns a new devi
 
 The firmware application is an experimental SDK integration. Its host test suite runs independently of the Nordic SDK and the C telemetry fixture is compatible with the shared Telemetry v1 contract. See `firmware/west.yml` for the pinned SDK revision. Network transport and OTA are disabled pending hardware validation.
 
-For Thingy:91 X, install the nRF Connect SDK v3.2.0 and its matching toolchain. From the workspace root, the intended board build is:
+For Thingy:91 X, install the nRF Connect SDK v3.2.0 and its matching toolchain. If you cloned the pinned SDK checkout into `west-workspace/ncs-v3.2.0`, build from the workspace root with:
 
 ```sh
-nrfutil sdk-manager toolchain launch --ncs-version v3.2.0 --chdir /opt/nordic/ncs/v3.2.0 -- \
+nrfutil sdk-manager toolchain launch --ncs-version v3.2.0 --chdir "$PWD/west-workspace/ncs-v3.2.0" -- \
   west build -b thingy91x/nrf9151/ns -s "$PWD/firmware/app" -d "$PWD/firmware/build/thingy91x"
 ```
 
-The initial firmware samples the environmental sensor and emits Telemetry v1 batches over the serial diagnostic channel. The optional GNSS module requires the modem library and explicit modem initialization during hardware integration. Verify the stock firmware recovery path before replacing the application firmware.
+If SDK Manager installed the SDK under `/opt/nordic/ncs/v3.2.0`, use that directory for `--chdir` instead. The build currently emits environmental telemetry over the serial diagnostic channel. GNSS initialization and network transport are not implemented yet.
+
+The sysbuild output contains `firmware/build/thingy91x/app/zephyr/zephyr.signed.hex` and `firmware/build/thingy91x/dfu_application.zip`. Before writing firmware, identify the Thingy:91 X serial number and follow Nordic's instructions for MCUboot serial recovery on the nRF91 SiP. See [Programming application firmware using MCUboot serial recovery](https://docs.nordicsemi.com/r/bundle/nrfutil/page/nrfutil-device/nrfutil-device-program.html/programming-application-firmware-using-mcuboot-serial-recovery). Factory application and modem firmware downloads are available from [Nordic Thingy:91 X Downloads](https://www.nordicsemi.com/Products/Development-hardware/Nordic-Thingy-91-X/Download). Check Nordic's package contents and recovery guidance before using factory images. The optional GNSS module still requires modem initialization during hardware integration.
 
 ## Deployment
 
