@@ -2,6 +2,7 @@
 #define GEOLOGKIT_GNSS_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 enum gl_gnss_result {
     GL_GNSS_FIX,
@@ -16,6 +17,10 @@ struct gl_gnss_fix {
     double longitude;
     double accuracy_m;
     bool valid;
+    uint8_t satellites_visible;
+    uint8_t satellites_used;
+    bool blocked;
+    bool window_time_limited;
     unsigned year, month, day, hour, minute, second, millisecond;
 };
 
@@ -30,5 +35,17 @@ int gl_gnss_stop(void);
 
 /* Synchronous compatibility wrapper over start/poll. */
 int gl_gnss_acquire(unsigned timeout_ms, struct gl_gnss_fix *fix);
+
+/* Continuous tracking keeps the modem GNSS engine running (one-second PVT
+ * interval). Poll returns 0 when no new PVT frame is available and 1 when a
+ * new frame is available. A frame without a valid GNSS fix is reported as
+ * GL_GNSS_NO_FIX; callers must not enqueue the previous fix again. LTE can
+ * remain active concurrently. After a modem functional-mode reset, call
+ * resume once LTE/GNSS functional mode is restored. */
+int gl_gnss_tracking_start(void);
+int gl_gnss_tracking_poll(struct gl_gnss_fix *fix);
+int gl_gnss_tracking_pause(void);
+int gl_gnss_tracking_resume(void);
+int gl_gnss_tracking_stop(void);
 
 #endif

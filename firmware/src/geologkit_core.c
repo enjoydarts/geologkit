@@ -1,15 +1,16 @@
 #include "geologkit_core.h"
 #include <limits.h>
 
-const gl_cellular_profile gl_profiles[2] = {
+const gl_cellular_profile gl_profiles[3] = {
     { GL_PROFILE_SORACOM, "soracom_air_jp", "soracom.io", "sora", "sora", false },
     { GL_PROFILE_ONOMONDO, "onomondo_trial", "onomondo", "", "", true },
+    { GL_PROFILE_ONOMONDO_PRODUCTION, "onomondo_production", "onomondo", "", "", false },
 };
 
 bool gl_profile_may_attach(gl_profile_id selected, gl_profile_id bound_sim, bool sim_known, bool test_started) {
     if (!sim_known || selected == GL_PROFILE_UNKNOWN || selected != bound_sim) return false;
     if (selected == GL_PROFILE_ONOMONDO) return test_started;
-    return selected == GL_PROFILE_SORACOM;
+    return selected == GL_PROFILE_SORACOM || selected == GL_PROFILE_ONOMONDO_PRODUCTION;
 }
 
 bool gl_budget_start(gl_test_budget *budget, uint64_t persisted_used, uint64_t limit, bool remaining_confirmed) {

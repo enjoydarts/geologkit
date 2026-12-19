@@ -124,6 +124,7 @@ static int slot_read(struct gl_telemetry_queue *q, unsigned slot, uint8_t *raw,
 }
 
 static int scan(struct gl_telemetry_queue *q, const char *find_id, const char *filter_run,
+                uint32_t after_sequence,
                 struct queue_state *state)
 {
     uint8_t *raw = q->scratch;
@@ -141,7 +142,7 @@ static int scan(struct gl_telemetry_queue *q, const char *find_id, const char *f
         if (rc) return rc;
         if (find_id && !strcmp(info.id, find_id)) state->duplicate_slot = i;
         if (info.sequence > state->max_sequence) state->max_sequence = info.sequence;
-        if ((!filter_run || !strcmp(info.run_id, filter_run)) &&
+        if (info.sequence > after_sequence && (!filter_run || !strcmp(info.run_id, filter_run)) &&
             (state->oldest_slot == GL_TQ_CAPACITY || info.sequence < state->oldest_sequence)) {
             state->oldest_slot = i;
             state->oldest_sequence = info.sequence;
@@ -271,7 +272,7 @@ int gl_telemetry_queue_init(struct gl_telemetry_queue *q, uint8_t partition_id)
     k_mutex_lock(&q->lock, K_FOREVER);
     struct queue_state state;
     uint32_t max_sequence, stored_sequence;
-    rc = scan(q, NULL, NULL, &state);
+    rc = scan(q, NULL, NULL, 0, &state);
     max_sequence = state.max_sequence;
     if (!rc) rc = counter_read(q, TQ_SEQUENCE_ID, &stored_sequence);
     if (!rc && stored_sequence < max_sequence) rc = counter_write(q, TQ_SEQUENCE_ID, max_sequence);
@@ -348,7 +349,7 @@ static int append_internal(struct gl_telemetry_queue *q, const char *run_id, con
             return trc ? trc : -ETIME;
         }
     }
-    int rc = scan(q, batch_id, NULL, &state);
+    int rc = scan(q, batch_id, NULL, 0, &state);
     if (rc) goto done;
     if (state.duplicate_slot != GL_TQ_CAPACITY) {
             struct slot_info info = {0};
@@ -416,12 +417,12 @@ int gl_telemetry_queue_append_run(struct gl_telemetry_queue *q, const char *run_
     return append_internal(q, run_id, batch_id, record_ids, record_count, payload, payload_len);
 }
 
-static int peek_locked(struct gl_telemetry_queue *q, const char *run_id,
+static int peek_locked(struct gl_telemetry_queue *q, const char *run_id, uint32_t after_sequence,
                        struct gl_telemetry_batch *batch)
 {
     struct queue_state state;
     uint8_t *raw = q->scratch;
-    int rc = scan(q, NULL, run_id, &state);
+    int rc = scan(q, NULL, run_id, after_sequence, &state);
     if (rc) return rc;
     if (state.oldest_slot == GL_TQ_CAPACITY) return -ENOENT;
     unsigned oldest = state.oldest_slot;
@@ -441,9 +442,15 @@ static int peek_locked(struct gl_telemetry_queue *q, const char *run_id,
 
 int gl_telemetry_queue_peek(struct gl_telemetry_queue *q, struct gl_telemetry_batch *batch)
 {
+    return gl_telemetry_queue_peek_after(q, 0, batch);
+}
+
+int gl_telemetry_queue_peek_after(struct gl_telemetry_queue *q, uint32_t sequence,
+                                 struct gl_telemetry_batch *batch)
+{
     if (usable(q) || !batch) return -EINVAL;
     k_mutex_lock(&q->lock, K_FOREVER);
-    int rc = peek_locked(q, NULL, batch);
+    int rc = peek_locked(q, NULL, sequence, batch);
     k_mutex_unlock(&q->lock);
     return rc;
 }
@@ -453,7 +460,7 @@ int gl_telemetry_queue_peek_run(struct gl_telemetry_queue *q, const char *run_id
 {
     if (usable(q) || !run_id || !run_id[0] || strlen(run_id) > GL_TQ_ID_MAX || !batch) return -EINVAL;
     k_mutex_lock(&q->lock, K_FOREVER);
-    int rc = peek_locked(q, run_id, batch);
+    int rc = peek_locked(q, run_id, 0, batch);
     k_mutex_unlock(&q->lock);
     return rc;
 }
@@ -464,7 +471,7 @@ static int ack_internal(struct gl_telemetry_queue *q, const char *run_id,
     if (usable(q) || !batch_id) return -EINVAL;
     k_mutex_lock(&q->lock, K_FOREVER);
     struct queue_state state;
-    int rc = scan(q, NULL, run_id, &state);
+    int rc = scan(q, NULL, run_id, 0, &state);
     if (!rc && state.oldest_slot == GL_TQ_CAPACITY) rc = -ENOENT;
     struct slot_info info = {0};
     if (!rc) rc = slot_read(q, state.oldest_slot, q->scratch, &info);
@@ -491,7 +498,7 @@ int gl_telemetry_queue_count(struct gl_telemetry_queue *q, size_t *count)
     if (usable(q) || !count) return -EINVAL;
     k_mutex_lock(&q->lock, K_FOREVER);
     struct queue_state state;
-    int rc = scan(q, NULL, NULL, &state);
+    int rc = scan(q, NULL, NULL, 0, &state);
     *count = state.count;
     k_mutex_unlock(&q->lock);
     return rc;

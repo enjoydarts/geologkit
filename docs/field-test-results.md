@@ -25,6 +25,8 @@ Updated 2026-12-19 JST. Device Thingy:91 X, board PCA20065. SDK nRF Connect SDK 
 | Trial limits | Two dispatch reservations of 128 KiB each were persisted before radio work, and explicit USB STOP ended the trial. The estimate is a conservative dispatch budget; carrier-billed usage was unavailable. |
 | ACK retirement | The first real LTE run exposed an HTTP response parser defect after HTTP 200. The batch remained queued and retry resulted in server-side duplicates. The corrected image registered in 7.831 s, parsed HTTP 200, validated the exact ACK and retired two records from the hardware queue; D1 showed two additional accepted records. |
 | Autonomous repeat | Five minutes after the first successful ACK, the corrected device reattached on LTE-M in 2.694 s and independently sent its next queued location-timeout record. HTTP 200 and exact ACK validation retired that record. USB was used for diagnostic reading, with the device itself sending HTTPS. |
+| Onomondo production profile | Version 0.1.3 was programmed with the standard layout and explicitly STARTed with `onomondo_production`. The first LTE-M roaming attach took 7.428 s. Two aggregated HTTPS requests received exact ACKs for 44 and 22 records, retiring 32 and 16 queued batches. Production D1 recorded 66 newly accepted records and zero duplicates (18 environment, 18 health, 30 location attempts). The production profile remains active without the trial limit while powered. |
+| Production deployment | The existing production API and Web Workers were redeployed after dry-run validation to accept and display `onomondo_production`. The motion feature flag remains off. |
 | Map regression | An empty-location local browser fixture rendered OpenStreetMap tiles, attribution and the non-blocking no-location notice. |
 
 These are device readings, not calibrated measurements. No reference instrument was used.
@@ -34,7 +36,7 @@ These are device readings, not calibrated measurements. No reference instrument 
 - Battery charging transitions, estimate convergence and discharge duration using Nordic fuel gauge and Asset Tracker Template v1.2.9 LP803448 battery model.
 - ADXL367 and BMI270 orientation, IRQ, FIFO/streaming, actual sensor ODR, long-run sample loss and power draw. Resolve the BMM350 initialization hang before enabling magnetic recordings.
 - Outdoor GNSS fix quality and route display from the device.
-- Validate credential persistence on supported hardware and SORACOM operation with a SORACOM SIM. The alternate HUK vault layout is compile-tested; automatic approval review blocked its device flash because it changes the internal secure partition layout.
+- Validate credential persistence on supported hardware and SORACOM operation with a SORACOM SIM. The alternate HUK vault layout was compiled and flashed after explicit approval of the secure-partition change, but produced no application telemetry or USB provisioning response. The standard-layout image restored the USB command path. HUK availability remains unconfirmed, and no hardware key was written.
 - Motion classification, tunnel capture, dead reckoning, map matching, flash persistence and raw sample capacity.
 - Return-trip field test. No route/tunnel data collected.
 

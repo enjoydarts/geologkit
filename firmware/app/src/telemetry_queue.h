@@ -49,6 +49,9 @@ int gl_telemetry_queue_append(struct gl_telemetry_queue *queue, const char *batc
 /* Returns a copy of the oldest immutable item; no state is changed. */
 int gl_telemetry_queue_peek(struct gl_telemetry_queue *queue,
                             struct gl_telemetry_batch *batch);
+/* Returns the oldest item with a sequence strictly greater than sequence. */
+int gl_telemetry_queue_peek_after(struct gl_telemetry_queue *queue, uint32_t sequence,
+                                 struct gl_telemetry_batch *batch);
 /* Retires only oldest item when both persisted queue sequence and batch ID match. */
 int gl_telemetry_queue_ack(struct gl_telemetry_queue *queue, uint32_t queue_sequence,
                            const char *batch_id);

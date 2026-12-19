@@ -7,6 +7,14 @@
   let selectedRuns = $state('');
   let comparison = $state<any[]>([]);
   let compareStatus = $state('');
+  const profileLabel = (value: string | null | undefined) =>
+    value === 'soracom_air_jp'
+      ? 'SORACOM'
+      : value === 'onomondo_trial'
+        ? 'Onomondo trial'
+        : value === 'onomondo_production'
+          ? 'Onomondo production'
+          : (value ?? 'unknown');
   let rows = $derived(
     data.rows.filter(
       (r: any) =>
@@ -54,12 +62,12 @@
 <div class="metrics">
   <article>
     <span class="metric-label">観測時プロファイル</span><strong class="small-value">
-      {s?.health?.cellular_profile_id ?? health?.cellular_profile_id ?? 'unknown'}
+      {profileLabel(s?.health?.cellular_profile_id ?? health?.cellular_profile_id)}
     </strong><small>最終記録時点</small>
   </article>
   <article>
     <span class="metric-label">最終アップロード</span><strong class="small-value">
-      {s?.uplink?.profile_id ?? 'unknown'}
+      {profileLabel(s?.uplink?.profile_id)}
     </strong><small>{s?.uplink?.serving_plmn ?? '—'} · {s?.uplink?.rat ?? '—'}</small>
   </article>
   <article>
@@ -87,8 +95,8 @@
       <option value="all">すべて</option><option value="soracom_air_jp">SORACOM</option><option
         value="onomondo_trial"
       >
-        Onomondo
-      </option>
+        Onomondo trial
+      </option><option value="onomondo_production">Onomondo production</option>
     </select>
   </label>
   <p class="muted">
@@ -114,7 +122,7 @@
           </tr>
         </thead><tbody>
           {#each comparison as item}<tr>
-              <td>{item.test_run_id}</td><td>{item.profile_id ?? 'unknown'}</td><td>
+              <td>{item.test_run_id}</td><td>{profileLabel(item.profile_id)}</td><td>
                 {item.upload_attempts}
               </td><td>{item.accepted_count}</td><td>{item.health_records}</td><td>
                 {item.attach_ms_median ?? '—'} / {item.attach_ms_p95 ?? '—'}
@@ -148,7 +156,7 @@
                 ? new Date(row.observed_at_ms).toLocaleString('ja-JP')
                 : '時刻不明'}
             </td><td>
-              {row.cellular_profile_id ?? row.data?.cellular_profile_id ?? 'unknown'}
+              {profileLabel(row.cellular_profile_id ?? row.data?.cellular_profile_id)}
             </td><td>
               {row.serving_plmn ?? row.data?.serving_plmn ?? '—'}
             </td><td>{row.data?.rsrp_dbm ?? '—'}</td><td>{row.rat ?? row.data?.rat ?? '—'}</td><td>

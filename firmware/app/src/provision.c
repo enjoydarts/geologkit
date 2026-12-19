@@ -1,4 +1,5 @@
 #include "provision.h"
+#include "gnss.h"
 
 #include <errno.h>
 #include <stdbool.h>
@@ -166,7 +167,7 @@ static int vault_restore(void)
 							   (uint8_t *)&plain, sizeof(plain), &out_len);
 	if (key != PSA_KEY_ID_NULL) (void)psa_destroy_key(key);
 	if (st != PSA_SUCCESS || out_len != sizeof(plain) || plain.magic != VAULT_MAGIC ||
-	    plain.profile > GL_PROVISION_PROFILE_ONOMONDO_TRIAL ||
+	    plain.profile > GL_PROVISION_PROFILE_ONOMONDO_PRODUCTION ||
 	    !uuid_valid(plain.uuid) ||
 	    strnlen(plain.token, sizeof(plain.token)) < 43U ||
 	    strnlen(plain.token, sizeof(plain.token)) > GL_PROVISION_TOKEN_MAX ||
@@ -174,7 +175,8 @@ static int vault_restore(void)
 	    strnlen(plain.rat, sizeof(plain.rat)) >= sizeof(plain.rat) ||
 	    strcmp(plain.rat, "lte-m") != 0 ||
 	    (plain.profile == GL_PROVISION_PROFILE_SORACOM && strcmp(plain.apn, "soracom.io") != 0) ||
-	    (plain.profile == GL_PROVISION_PROFILE_ONOMONDO_TRIAL && strcmp(plain.apn, "onomondo") != 0)) {
+	    ((plain.profile == GL_PROVISION_PROFILE_ONOMONDO_TRIAL ||
+	      plain.profile == GL_PROVISION_PROFILE_ONOMONDO_PRODUCTION) && strcmp(plain.apn, "onomondo") != 0)) {
 		rc = -EACCES;
 		goto clear_plain;
 	}
@@ -401,8 +403,9 @@ int gl_provision_validate(const struct gl_provision_config *c)
 		      (ch >= '0' && ch <= '9') || strchr("._~+/=-", ch) != NULL)) return -EINVAL;
 	}
 	bool soracom = strcmp(c->profile, "soracom_air_jp") == 0 && strcmp(c->apn, "soracom.io") == 0;
-	bool onomondo = strcmp(c->profile, "onomondo_trial") == 0 && strcmp(c->apn, "onomondo") == 0;
-	if ((!soracom && !onomondo) || strcmp(c->rat, "lte-m") != 0) return -EPERM;
+	bool onomondo_trial = strcmp(c->profile, "onomondo_trial") == 0 && strcmp(c->apn, "onomondo") == 0;
+	bool onomondo_production = strcmp(c->profile, "onomondo_production") == 0 && strcmp(c->apn, "onomondo") == 0;
+	if ((!soracom && !onomondo_trial && !onomondo_production) || strcmp(c->rat, "lte-m") != 0) return -EPERM;
 	if (c->ca_len < 64U || c->ca_len > GL_PROVISION_CA_MAX || c->ca_pem[c->ca_len] != '\0' ||
 	    memchr(c->ca_pem, '\0', c->ca_len) != NULL ||
 	    strstr(c->ca_pem, "-----BEGIN CERTIFICATE-----") == NULL ||
@@ -485,6 +488,7 @@ int gl_provision_apply(const struct gl_provision_config *c)
 	if (busy || provisioned_valid) { k_mutex_unlock(&provision_lock); return -EBUSY; }
 	/* The modem disallows credential writes when RF functionality is active.
 	 * Enter flight mode for this local provisioning operation; do not attach. */
+	int pause_rc = gl_gnss_tracking_pause();
 	err = lte_lc_func_mode_set(LTE_LC_FUNC_MODE_OFFLINE);
 	if (err) printk("GEOLOGKIT_PROVISION {\"status\":\"offline_error\",\"code\":%d}\n", err);
 	if (!err) {
@@ -502,6 +506,10 @@ int gl_provision_apply(const struct gl_provision_config *c)
 		printk("GEOLOGKIT_PROVISION {\"status\":\"gnss_restore_error\",\"code\":%d}\n", gnss_rc);
 		if (!err) err = gnss_rc;
 	}
+	if (!gnss_rc && pause_rc != -EINVAL) {
+		int resume_rc = gl_gnss_tracking_resume();
+		if (resume_rc) printk("GEOLOGKIT_PROVISION {\"status\":\"gnss_resume_error\",\"code\":%d}\n", resume_rc);
+	}
 	if (err == 0) {
 		memset(&provisioned, 0, sizeof(provisioned));
 		strcpy(provisioned.device_uuid, c->device_uuid);
@@ -509,7 +517,9 @@ int gl_provision_apply(const struct gl_provision_config *c)
 		strcpy(provisioned.apn, c->apn);
 	strcpy(provisioned.rat, c->rat);
 		provisioned.profile = strcmp(c->profile, "onomondo_trial") == 0 ?
-			GL_PROVISION_PROFILE_ONOMONDO_TRIAL : GL_PROVISION_PROFILE_SORACOM;
+			GL_PROVISION_PROFILE_ONOMONDO_TRIAL :
+			(strcmp(c->profile, "onomondo_production") == 0 ?
+			 GL_PROVISION_PROFILE_ONOMONDO_PRODUCTION : GL_PROVISION_PROFILE_SORACOM);
 		provisioned.trial_only = provisioned.profile == GL_PROVISION_PROFILE_ONOMONDO_TRIAL;
 		provisioned.trial_budget_ms = provisioned.trial_only ? GL_ONOMONDO_TRIAL_BUDGET_MS : 0U;
 		provisioned.ca_sec_tag = GL_PROVISION_CA_SEC_TAG;

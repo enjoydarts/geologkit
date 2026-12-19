@@ -20,14 +20,24 @@
 #include "telemetry_queue.h"
 
 #define UPLOAD_INTERVAL_SECONDS 300u
-#define UPLOAD_BURST_MAX 16u
+#define UPLOAD_BURST_MAX 2u
+#define UPLOAD_BATCH_MAX 32u
+#define UPLOAD_RECORD_MAX (UPLOAD_BATCH_MAX * GL_TQ_RECORD_IDS_MAX)
+#define UPLOAD_PAYLOAD_MAX 32768u
+#define UPLOAD_METADATA_RESERVE 256u
 #define UPLOAD_OPERATION_BUDGET_MS 120000u
 #define EPOCH_2020_MS INT64_C(1577836800000)
 
 static struct gl_telemetry_queue queue, trial_queue;
 static struct gl_telemetry_batch pending_batch;
 static struct gl_lte_response response;
-static char upload_payload[GL_TQ_PAYLOAD_MAX + 256];
+static char upload_payload[UPLOAD_PAYLOAD_MAX];
+static struct {
+    uint32_t sequence;
+    char batch_id[GL_TQ_ID_MAX + 1];
+} upload_batches[UPLOAD_BATCH_MAX];
+static char upload_record_ids[UPLOAD_RECORD_MAX][GL_TQ_ID_MAX + 1];
+static size_t upload_batch_count, upload_record_count;
 static bool queue_ready, trial_queue_ready;
 static atomic_t modem_ready;
 static char active_trial[GL_TQ_ID_MAX + 1];
@@ -122,20 +132,51 @@ void gl_autonomous_queue_health(gl_health *health)
 }
 
 /* Upload metadata is independent of the immutable, persisted observations. */
-static int make_upload_payload(const struct gl_telemetry_batch *batch,
-                               const struct gl_provision_snapshot *provision, size_t *length)
+static int make_upload_payload(const struct gl_provision_snapshot *provision, size_t *length)
 {
-    if (batch->payload_len < 2 || batch->payload[batch->payload_len - 1] != '}') return -EBADMSG;
-    size_t offset = batch->payload_len - 1;
-    memcpy(upload_payload, batch->payload, offset);
+    upload_batch_count = 0;
+    upload_record_count = 0;
+    size_t offset = 0;
+    unsigned limit = provision->trial_only ? 1 : UPLOAD_BATCH_MAX;
+    for (unsigned i = 0; i < limit; ++i) {
+        /* Every queue payload is the CRC-checked output of the local encoder.
+         * Preserve the complete JSON bytes of each individual record. */
+        const char *records = strstr(pending_batch.payload, "\"records\":[");
+        if (!records || pending_batch.payload_len < 2 ||
+            strcmp(pending_batch.payload + pending_batch.payload_len - 2, "]}") != 0) return -EBADMSG;
+        records += sizeof("\"records\":[") - 1;
+        const char *end = pending_batch.payload + pending_batch.payload_len - 2;
+        const char *begin = i == 0 ? pending_batch.payload : records;
+        if (records >= end || begin >= end) return -EBADMSG;
+        size_t fragment_len = (size_t)(end - begin);
+        if (fragment_len + (i != 0) + UPLOAD_METADATA_RESERVE > sizeof(upload_payload) - offset ||
+            pending_batch.record_count > UPLOAD_RECORD_MAX - upload_record_count) {
+            if (i == 0) return -EMSGSIZE;
+            break;
+        }
+        if (i) upload_payload[offset++] = ',';
+        memcpy(upload_payload + offset, begin, fragment_len);
+        offset += fragment_len;
+        upload_batches[upload_batch_count].sequence = pending_batch.queue_sequence;
+        strcpy(upload_batches[upload_batch_count].batch_id, pending_batch.id);
+        ++upload_batch_count;
+        for (size_t j = 0; j < pending_batch.record_count; ++j)
+            strcpy(upload_record_ids[upload_record_count++], pending_batch.record_ids[j]);
+        if (i + 1 == limit) break;
+        int rc = gl_telemetry_queue_peek_after(&queue, pending_batch.queue_sequence, &pending_batch);
+        if (rc == -ENOENT) break;
+        if (rc) return rc;
+    }
     int written;
     if (provision->trial_only) {
         written = snprintf(upload_payload + offset, sizeof(upload_payload) - offset,
-                           ",\"uplink\":{\"profile_id\":\"onomondo_trial\",\"rat\":\"lte-m\",\"test_run_id\":\"%s\"}}",
+                           "],\"uplink\":{\"profile_id\":\"onomondo_trial\",\"rat\":\"lte-m\",\"test_run_id\":\"%s\"}}",
                            provision->test_run_id);
     } else {
+        const char *profile = provision->profile == GL_PROVISION_PROFILE_ONOMONDO_PRODUCTION ?
+            "onomondo_production" : "soracom_air_jp";
         written = snprintf(upload_payload + offset, sizeof(upload_payload) - offset,
-                           ",\"uplink\":{\"profile_id\":\"soracom_air_jp\",\"rat\":\"lte-m\"}}");
+                           "],\"uplink\":{\"profile_id\":\"%s\",\"rat\":\"lte-m\"}}", profile);
     }
     if (written < 0 || (size_t)written >= sizeof(upload_payload) - offset) return -EMSGSIZE;
     *length = offset + (size_t)written;
@@ -146,7 +187,8 @@ static int configure_pdn(const struct gl_provision_snapshot *provision)
 {
     int rc = lte_lc_pdn_ctx_configure(0, provision->apn, LTE_LC_PDN_FAM_IPV4, NULL);
     if (rc) return rc;
-    if (provision->profile == GL_PROVISION_PROFILE_ONOMONDO_TRIAL) {
+    if (provision->profile == GL_PROVISION_PROFILE_ONOMONDO_TRIAL ||
+        provision->profile == GL_PROVISION_PROFILE_ONOMONDO_PRODUCTION) {
         /* The SDK's AUTH_NONE helper is a no-op. Clear prior CHAP/PAP settings. */
         rc = nrf_modem_at_printf("AT+CGAUTH=0,0");
         return rc > 0 ? -EIO : rc;
@@ -202,7 +244,7 @@ static int peek_next(const struct gl_provision_snapshot *provision)
 static int upload_one(const struct gl_provision_snapshot *provision, bool attach)
 {
     size_t upload_len;
-    int rc = make_upload_payload(&pending_batch, provision, &upload_len);
+    int rc = make_upload_payload(provision, &upload_len);
     if (rc) return rc;
     uint32_t operation_budget = UPLOAD_OPERATION_BUDGET_MS;
     if (provision->trial_only) {
@@ -234,11 +276,11 @@ static int upload_one(const struct gl_provision_snapshot *provision, bool attach
            response.attach_duration_ms, response.http_status);
     if (rc) return rc;
     if (response.http_status != 200) return -EPROTO;
-    const char *record_ids[GL_TQ_RECORD_IDS_MAX];
-    for (size_t i = 0; i < pending_batch.record_count; ++i) record_ids[i] = pending_batch.record_ids[i];
+    const char *record_ids[UPLOAD_RECORD_MAX];
+    for (size_t i = 0; i < upload_record_count; ++i) record_ids[i] = upload_record_ids[i];
     uint64_t acknowledged_time = 0;
-    rc = gl_telemetry_ack_validate(response.body, response.body_len, pending_batch.id,
-                                   record_ids, pending_batch.record_count, &acknowledged_time);
+    rc = gl_telemetry_ack_validate(response.body, response.body_len, upload_batches[0].batch_id,
+                                   record_ids, upload_record_count, &acknowledged_time);
     if (rc) return rc;
     if (acknowledged_time >= EPOCH_2020_MS && acknowledged_time < UINT64_C(4102444800000)) {
         k_mutex_lock(&clock_lock, K_FOREVER);
@@ -246,11 +288,15 @@ static int upload_one(const struct gl_provision_snapshot *provision, bool attach
         server_time_uptime_ms = k_uptime_get();
         k_mutex_unlock(&clock_lock);
     }
-    if (provision->trial_only)
-        rc = gl_telemetry_queue_ack_run(&trial_queue, provision->test_run_id, pending_batch.queue_sequence, pending_batch.id);
-    else rc = gl_telemetry_queue_ack(&queue, pending_batch.queue_sequence, pending_batch.id);
-    if (!rc) printk("GEOLOGKIT_UPLINK {\"status\":\"acknowledged\",\"records\":%u}\n", (unsigned)pending_batch.record_count);
-    return rc;
+    for (size_t i = 0; i < upload_batch_count; ++i) {
+        if (provision->trial_only)
+            rc = gl_telemetry_queue_ack_run(&trial_queue, provision->test_run_id, upload_batches[i].sequence, upload_batches[i].batch_id);
+        else rc = gl_telemetry_queue_ack(&queue, upload_batches[i].sequence, upload_batches[i].batch_id);
+        if (rc) return rc;
+    }
+    printk("GEOLOGKIT_UPLINK {\"status\":\"acknowledged\",\"records\":%u,\"batches\":%u}\n",
+           (unsigned)upload_record_count, (unsigned)upload_batch_count);
+    return 0;
 }
 
 static int start_modem(void)

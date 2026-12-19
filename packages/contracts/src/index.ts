@@ -21,7 +21,9 @@ const base = z.strictObject({
   boot_id: z.string().min(1).max(64),
   monotonic_ms: z.number().int().nonnegative(),
   time_quality: z.enum(['gnss', 'network', 'estimated', 'unknown']),
-  cellular_profile_id: z.enum(['soracom_air_jp', 'onomondo_trial', 'custom', 'unknown']).optional(),
+  cellular_profile_id: z
+    .enum(['soracom_air_jp', 'onomondo_trial', 'onomondo_production', 'custom', 'unknown'])
+    .optional(),
   serving_plmn: z
     .string()
     .regex(/^\d{5,6}$/)
@@ -125,7 +127,9 @@ const healthData = z.strictObject({
   uplink_tx_bytes_total: counter.optional(),
   uplink_rx_bytes_total: counter.optional(),
   cloud_fallback_requests_month: counter.optional(),
-  cellular_profile_id: z.enum(['soracom_air_jp', 'onomondo_trial', 'custom', 'unknown']).optional(),
+  cellular_profile_id: z
+    .enum(['soracom_air_jp', 'onomondo_trial', 'onomondo_production', 'custom', 'unknown'])
+    .optional(),
   serving_plmn: z
     .string()
     .regex(/^\d{5,6}$/)
@@ -334,7 +338,13 @@ export const recordSchema = recordUnion.superRefine((record, ctx) => {
   }
 });
 const uplinkSchema = z.strictObject({
-  profile_id: z.enum(['soracom_air_jp', 'onomondo_trial', 'custom', 'unknown']),
+  profile_id: z.enum([
+    'soracom_air_jp',
+    'onomondo_trial',
+    'onomondo_production',
+    'custom',
+    'unknown',
+  ]),
   serving_plmn: z
     .string()
     .regex(/^\d{5,6}$/)

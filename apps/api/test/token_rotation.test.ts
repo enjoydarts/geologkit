@@ -338,6 +338,36 @@ describe('telemetry ingestion against SQLite', () => {
 });
 
 describe('network comparison', () => {
+  it('ingests and reports the separate Onomondo production profile', async () => {
+    const { sqlite, request } = await fixture();
+    try {
+      const batch = makeBatch({ count: 1 });
+      batch.uplink = { profile_id: 'onomondo_production', test_run_id: 'production-run' };
+      for (const record of batch.records) {
+        record.cellular_profile_id = 'onomondo_production';
+        record.test_run_id = 'production-run';
+        if (record.kind === 'health')
+          record.data = { ...record.data, cellular_profile_id: 'onomondo_production' };
+      }
+      const ingest = await request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', batch);
+      expect(ingest.status).toBe(200);
+      const receipt = sqlite.prepare('SELECT profile_id,test_run_id FROM upload_receipts').get();
+      expect(receipt).toEqual({ profile_id: 'onomondo_production', test_run_id: 'production-run' });
+      const comparison = await request(
+        `/api/devices/${device}/network/compare?test_run_ids=production-run,missing-run`,
+        'owner-token',
+      );
+      expect(comparison.status).toBe(200);
+      expect((await comparison.json()).comparisons[0]).toMatchObject({
+        test_run_id: 'production-run',
+        profile_id: 'onomondo_production',
+        upload_attempts: 1,
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('compares independent runs and handles counter gaps, resets and GNSS-only samples', async () => {
     const { sqlite, request } = await fixture();
     try {

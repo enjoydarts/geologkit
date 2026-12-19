@@ -25,7 +25,11 @@ struct gl_provision_config {
 	size_t ca_len;
 };
 
-enum gl_provision_profile { GL_PROVISION_PROFILE_SORACOM, GL_PROVISION_PROFILE_ONOMONDO_TRIAL };
+enum gl_provision_profile {
+	GL_PROVISION_PROFILE_SORACOM,
+	GL_PROVISION_PROFILE_ONOMONDO_TRIAL,
+	GL_PROVISION_PROFILE_ONOMONDO_PRODUCTION,
+};
 struct gl_provision_snapshot {
 	char device_uuid[GL_PROVISION_UUID_LEN + 1U];
 	char bearer_token[GL_PROVISION_TOKEN_MAX + 1U];

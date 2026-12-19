@@ -33,4 +33,15 @@ describe('generated Telemetry v1 JSON Schema', () => {
     batch.records.push({ ...batch.records[0] });
     expect(telemetrySchema.safeParse(batch).success).toBe(false);
   });
+  it('accepts the separate Onomondo production label in uplink and observation metadata', () => {
+    const batch = makeBatch({ count: 1 });
+    batch.uplink.profile_id = 'onomondo_production';
+    for (const record of batch.records) {
+      record.cellular_profile_id = 'onomondo_production';
+      record.test_run_id = null;
+      if (record.kind === 'health') record.data.cellular_profile_id = 'onomondo_production';
+    }
+    for (const validator of [telemetrySchema, jsonSchemaValidator])
+      expect(validator.safeParse(batch).success).toBe(true);
+  });
 });

@@ -13,6 +13,7 @@ UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 PROFILES = {
     "soracom_air_jp": "soracom.io",
     "onomondo_trial": "onomondo",
+    "onomondo_production": "onomondo",
 }
 
 

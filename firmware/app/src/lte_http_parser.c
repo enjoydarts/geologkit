@@ -120,9 +120,9 @@ static int parse_chunk_size(const char *buf, size_t start, size_t end,
 	bool digit = false;
 	for (; i < *line_end && buf[i] != ';'; ++i) {
 		unsigned char c = (unsigned char)buf[i];
-		unsigned d = c >= '0' && c <= '9' ? c - '0' :
-			c >= 'a' && c <= 'f' ? c - 'a' + 10U :
-			c >= 'A' && c <= 'F' ? c - 'A' + 10U : 16U;
+		unsigned d = c >= '0' && c <= '9' ? (unsigned)(c - (unsigned char)'0') :
+			c >= 'a' && c <= 'f' ? (unsigned)(c - (unsigned char)'a') + 10U :
+			c >= 'A' && c <= 'F' ? (unsigned)(c - (unsigned char)'A') + 10U : 16U;
 		if (d > 15U || size > (HTTP_BODY_MAX - d) / 16U) return -EMSGSIZE;
 		size = size * 16U + d;
 		digit = true;

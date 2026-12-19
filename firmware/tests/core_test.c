@@ -49,6 +49,8 @@ int main(int argc, char **argv) {
  assert(gl_profile_may_attach(GL_PROFILE_SORACOM, GL_PROFILE_SORACOM, true, false));
  assert(!gl_profile_may_attach(GL_PROFILE_ONOMONDO, GL_PROFILE_ONOMONDO, true, false));
  assert(gl_profile_may_attach(GL_PROFILE_ONOMONDO, GL_PROFILE_ONOMONDO, true, true));
+ assert(gl_profile_may_attach(GL_PROFILE_ONOMONDO_PRODUCTION, GL_PROFILE_ONOMONDO_PRODUCTION, true, false));
+ assert(!gl_profile_may_attach(GL_PROFILE_ONOMONDO_PRODUCTION, GL_PROFILE_ONOMONDO, true, true));
  assert(!gl_profile_may_attach(GL_PROFILE_SORACOM, GL_PROFILE_ONOMONDO, true, true));
  const char *ids[] = { "a", "b" }; assert(gl_record_acknowledged("b", ids, 2)); assert(!gl_record_acknowledged("c", ids, 2));
  const char *queue = "/tmp/geologkit-queue-test.log";

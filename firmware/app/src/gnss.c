@@ -4,20 +4,48 @@
 #include <stdint.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
+#include <zephyr/spinlock.h>
 #include <modem/nrf_modem_lib.h>
 #include <nrf_modem_gnss.h>
+#include <nrf_errno.h>
 
-enum { CAPTURE_IDLE, CAPTURE_RUNNING, CAPTURE_COMPLETING, CAPTURE_COMPLETE };
+enum { CAPTURE_IDLE, CAPTURE_RUNNING, CAPTURE_COMPLETING, CAPTURE_COMPLETE,
+	TRACKING_RUNNING, TRACKING_PAUSED };
 static atomic_t capture_state;
 static struct nrf_modem_gnss_pvt_data_frame completed_pvt;
 static int completed_error;
 static int64_t capture_deadline_ms;
+static struct nrf_modem_gnss_pvt_data_frame tracking_pvt;
+static atomic_t tracking_sequence;
+static atomic_t tracking_consumed;
+static atomic_t tracking_blocked;
+static struct k_spinlock tracking_lock;
 
 static void gnss_event_handler(int event)
 {
-	if (event != NRF_MODEM_GNSS_EVT_PVT || atomic_get(&capture_state) != CAPTURE_RUNNING) return;
+	if (event == NRF_MODEM_GNSS_EVT_BLOCKED) {
+		atomic_set(&tracking_blocked, 1);
+		return;
+	}
+	if (event == NRF_MODEM_GNSS_EVT_UNBLOCKED) {
+		atomic_set(&tracking_blocked, 0);
+		return;
+	}
+	if (event != NRF_MODEM_GNSS_EVT_PVT) return;
+	atomic_val_t state = atomic_get(&capture_state);
+	if (state != CAPTURE_RUNNING && state != TRACKING_RUNNING) return;
 	struct nrf_modem_gnss_pvt_data_frame pvt;
 	int err = nrf_modem_gnss_read(&pvt, sizeof(pvt), NRF_MODEM_GNSS_DATA_PVT);
+	if (state == TRACKING_RUNNING) {
+		if (err != 0) return;
+		k_spinlock_key_t key = k_spin_lock(&tracking_lock);
+		if (atomic_get(&capture_state) == TRACKING_RUNNING) {
+			tracking_pvt = pvt;
+			atomic_inc(&tracking_sequence);
+		}
+		k_spin_unlock(&tracking_lock, key);
+		return;
+	}
 	if (err == 0 && !(pvt.flags & NRF_MODEM_GNSS_PVT_FLAG_FIX_VALID)) return;
 	if (!atomic_cas(&capture_state, CAPTURE_RUNNING, CAPTURE_COMPLETING)) return;
 	completed_error = err;
@@ -38,6 +66,15 @@ static void copy_fix(const struct nrf_modem_gnss_pvt_data_frame *pvt, struct gl_
 	fix->second = pvt->datetime.seconds;
 	fix->millisecond = pvt->datetime.ms;
 	fix->valid = true;
+	fix->blocked = atomic_get(&tracking_blocked) != 0;
+	fix->window_time_limited =
+		(pvt->flags & NRF_MODEM_GNSS_PVT_FLAG_NOT_ENOUGH_WINDOW_TIME) != 0;
+	for (size_t i = 0; i < NRF_MODEM_GNSS_MAX_SATELLITES; ++i) {
+		if (pvt->sv[i].sv == 0) continue;
+		++fix->satellites_visible;
+		if (pvt->sv[i].flags & NRF_MODEM_GNSS_SV_FLAG_USED_IN_FIX)
+			++fix->satellites_used;
+	}
 	fix->result = GL_GNSS_FIX;
 }
 
@@ -115,4 +152,96 @@ int gl_gnss_acquire(unsigned timeout_ms, struct gl_gnss_fix *fix)
 		if (err != 0) return err < 0 ? err : (fix->result == GL_GNSS_ERROR ? -EIO : 0);
 		k_sleep(K_MSEC(50));
 	}
+}
+
+static int tracking_engine_start(void)
+{
+	int err = nrf_modem_gnss_event_handler_set(gnss_event_handler);
+	if (err < 0) return err;
+	/* NCS 3.2 / nRF Modem GNSS: interval 1 is continuous 1 Hz navigation;
+	 * retry has no effect in this mode. */
+	err = nrf_modem_gnss_fix_interval_set(1);
+	if (err < 0) return err;
+	err = nrf_modem_gnss_fix_retry_set(0);
+	if (err < 0) return err;
+	return nrf_modem_gnss_start();
+}
+
+int gl_gnss_tracking_start(void)
+{
+	if (atomic_get(&capture_state) == TRACKING_RUNNING) return 0;
+	if (!atomic_cas(&capture_state, CAPTURE_IDLE, TRACKING_PAUSED)) return -EBUSY;
+	atomic_set(&tracking_sequence, 0);
+	atomic_set(&tracking_consumed, 0);
+	atomic_set(&tracking_blocked, 0);
+	int err = tracking_engine_start();
+	if (err < 0) {
+		atomic_set(&capture_state, CAPTURE_IDLE);
+		return err;
+	}
+	atomic_set(&capture_state, TRACKING_RUNNING);
+	return 0;
+}
+
+int gl_gnss_tracking_poll(struct gl_gnss_fix *fix)
+{
+	if (!fix) return -EINVAL;
+	*fix = (struct gl_gnss_fix){ .result = GL_GNSS_NO_FIX, .valid = false };
+	if (atomic_get(&capture_state) != TRACKING_RUNNING) return -EINVAL;
+	fix->blocked = atomic_get(&tracking_blocked) != 0;
+	k_spinlock_key_t key = k_spin_lock(&tracking_lock);
+	atomic_val_t seq = atomic_get(&tracking_sequence);
+	if (seq == atomic_get(&tracking_consumed)) {
+		k_spin_unlock(&tracking_lock, key);
+		return 0;
+	}
+	struct nrf_modem_gnss_pvt_data_frame pvt = tracking_pvt;
+	atomic_set(&tracking_consumed, seq);
+	k_spin_unlock(&tracking_lock, key);
+	if (pvt.flags & NRF_MODEM_GNSS_PVT_FLAG_FIX_VALID) copy_fix(&pvt, fix);
+	else {
+		fix->blocked = atomic_get(&tracking_blocked) != 0;
+		fix->window_time_limited =
+			(pvt.flags & NRF_MODEM_GNSS_PVT_FLAG_NOT_ENOUGH_WINDOW_TIME) != 0;
+		for (size_t i = 0; i < NRF_MODEM_GNSS_MAX_SATELLITES; ++i) {
+			if (pvt.sv[i].sv == 0) continue;
+			++fix->satellites_visible;
+			if (pvt.sv[i].flags & NRF_MODEM_GNSS_SV_FLAG_USED_IN_FIX)
+				++fix->satellites_used;
+		}
+	}
+	return 1;
+}
+
+int gl_gnss_tracking_resume(void)
+{
+	if (!atomic_cas(&capture_state, TRACKING_PAUSED, TRACKING_RUNNING)) return -EINVAL;
+	int err = tracking_engine_start();
+	if (err < 0) {
+		atomic_set(&capture_state, TRACKING_PAUSED);
+		return err;
+	}
+	return 0;
+}
+
+int gl_gnss_tracking_pause(void)
+{
+	if (!atomic_cas(&capture_state, TRACKING_RUNNING, TRACKING_PAUSED)) return -EINVAL;
+	k_spinlock_key_t key = k_spin_lock(&tracking_lock);
+	atomic_set(&tracking_consumed, atomic_get(&tracking_sequence));
+	k_spin_unlock(&tracking_lock, key);
+	int err = nrf_modem_gnss_stop();
+	/* The caller may be pausing because the modem functional mode was already
+	 * reset. Keep the paused state so resume can configure and start it again. */
+	if (err == -NRF_EALREADY) return 0;
+	return err;
+}
+
+int gl_gnss_tracking_stop(void)
+{
+	atomic_val_t state = atomic_get(&capture_state);
+	if (state != TRACKING_RUNNING && state != TRACKING_PAUSED) return -EINVAL;
+	atomic_set(&capture_state, CAPTURE_IDLE);
+	if (state == TRACKING_PAUSED) return 0;
+	return nrf_modem_gnss_stop();
 }

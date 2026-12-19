@@ -4,13 +4,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef enum { GL_PROFILE_SORACOM, GL_PROFILE_ONOMONDO, GL_PROFILE_CUSTOM, GL_PROFILE_UNKNOWN } gl_profile_id;
+typedef enum { GL_PROFILE_SORACOM, GL_PROFILE_ONOMONDO, GL_PROFILE_CUSTOM, GL_PROFILE_UNKNOWN, GL_PROFILE_ONOMONDO_PRODUCTION } gl_profile_id;
 typedef struct { gl_profile_id id; const char *name; const char *apn; const char *username; const char *password; bool test_only; } gl_cellular_profile;
 typedef struct { uint64_t used_bytes; uint64_t limit_bytes; bool active; } gl_test_budget;
 typedef struct { uint32_t gps_s, environment_s, upload_s; } gl_schedule;
 typedef struct { uint32_t attempts; uint32_t retry_after_s; } gl_retry;
 
-extern const gl_cellular_profile gl_profiles[2];
+extern const gl_cellular_profile gl_profiles[3];
 /* Only the selected profile and an explicit local SIM binding may enable IP. */
 bool gl_profile_may_attach(gl_profile_id selected, gl_profile_id bound_sim, bool sim_known, bool test_started);
 bool gl_budget_charge(gl_test_budget *budget, uint64_t tx_bytes, uint64_t rx_bytes);

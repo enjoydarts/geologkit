@@ -19,7 +19,7 @@
 #define SAMPLE_PERIOD_SECONDS 60
 #define FUEL_GAUGE_PERIOD_SECONDS 1
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
-#define FIRMWARE_VERSION "0.1.2"
+#define FIRMWARE_VERSION "0.1.3"
 #else
 #define FIRMWARE_VERSION "0.1.1"
 #endif
@@ -204,28 +204,37 @@ static void report(gl_batch_encoder *encoder, const gl_location *location,
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
 static void poll_location(gl_batch_encoder *encoder)
 {
-    static bool measuring, first = true;
-    static int64_t next_start;
+    static bool tracking, had_fix;
+    static int64_t next_attempt, next_report;
     if (!gl_autonomous_modem_ready()) return;
+    int64_t now = k_uptime_get();
     struct gl_gnss_fix fix = {0};
     int rc;
-    if (!measuring) {
-        if (k_uptime_get() < next_start) return;
-        next_start = k_uptime_get() + 30000;
-        rc = gl_gnss_start(first ? 90000 : 30000);
-        first = false;
-        if (!rc) {
-            measuring = true;
-            return;
-        }
-    } else {
-        rc = gl_gnss_poll(&fix);
-        if (rc == 0) return;
-        measuring = false;
+    if (!tracking) {
+        if (now < next_attempt) return;
+        next_attempt = now + 5000;
+        rc = gl_gnss_tracking_start();
+        if (rc == -EBUSY) rc = gl_gnss_tracking_resume();
+        if (rc) return;
+        tracking = true;
+        next_report = now + 30000;
     }
+    rc = gl_gnss_tracking_poll(&fix);
+    if (rc < 0) {
+        /* Local provisioning can briefly deactivate the GNSS engine. */
+        tracking = false;
+        next_attempt = now + 5000;
+        return;
+    }
+    const bool fresh_fix = rc > 0 && fix.valid;
+    /* Publish the first fix promptly, then observe at the normal 30 s cadence. */
+    const bool first_fix = fresh_fix && !had_fix;
+    if (rc > 0) had_fix = fresh_fix;
+    if (!first_fix && now < next_report) return;
+    next_report = now + 30000;
     gl_location location = { .method = "gnss", .status = "error" };
     uint64_t gnss_time_ms = 0;
-    if (rc > 0 && fix.valid) {
+    if (fresh_fix) {
         location.status = "ok";
         location.latitude = fix.latitude;
         location.longitude = fix.longitude;
@@ -239,8 +248,11 @@ static void poll_location(gl_batch_encoder *encoder)
             };
             gnss_time_ms = (uint64_t)timeutil_timegm64(&utc) * 1000 + fix.millisecond;
         }
-    } else if (rc > 0 && fix.result == GL_GNSS_TIMEOUT) location.status = "timeout";
-    else if (rc > 0 && fix.result == GL_GNSS_NO_FIX) location.status = "no_fix";
+    } else if (rc == 0) location.status = "timeout";
+    else if (fix.result == GL_GNSS_NO_FIX) location.status = "no_fix";
+    printk("GEOLOGKIT_GNSS {\"status\":\"%s\",\"satellites_visible\":%u,\"satellites_used\":%u,\"blocked\":%s,\"window_time_limited\":%s}\n",
+           location.status, fix.satellites_visible, fix.satellites_used,
+           fix.blocked ? "true" : "false", fix.window_time_limited ? "true" : "false");
     report(encoder, &location, NULL, NULL, gnss_time_ms);
 }
 #endif
