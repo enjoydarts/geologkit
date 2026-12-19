@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import { invalidateAll } from '$app/navigation';
   import MapView from '$lib/MapView.svelte';
   import MetricChart from '$lib/MetricChart.svelte';
   let { data } = $props();
@@ -26,6 +28,30 @@
           timeZoneName: 'short',
         }).format(value)
       : '時刻不明';
+
+  onMount(() => {
+    let refreshing = false;
+    const refresh = async () => {
+      if (refreshing || document.visibilityState !== 'visible') return;
+      refreshing = true;
+      try {
+        await invalidateAll();
+      } catch {
+        // Keep the last rendered data when the API is temporarily unavailable.
+      } finally {
+        refreshing = false;
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refresh();
+    };
+    const timer = window.setInterval(() => void refresh(), 60_000);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  });
 </script>
 
 <section class="intro overview-intro">
@@ -45,7 +71,10 @@
       </div>
       <a href="/tracks">履歴を見る ↗</a>
     </div>
-    {#key data.device?.id}<MapView points={locations} />{/key}
+    {#key data.device?.id}<MapView
+      points={locations}
+      focusPoint={lastGoodRecord as import('$lib/track').LocationRecord | null}
+    />{/key}
     <div class="fix-summary">
       <div>
         <span class="metric-label">最終測位</span>

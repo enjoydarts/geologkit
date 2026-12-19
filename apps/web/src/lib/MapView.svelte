@@ -2,15 +2,27 @@
   import { onMount, tick } from 'svelte';
   import 'maplibre-gl/dist/maplibre-gl.css';
   import { segmentsByMethod, type LocationRecord } from '$lib/track';
+  import { isValidLocation, latestValidLocation, shouldApplyInitialFocus } from '$lib/map-focus';
 
-  let { points = [], large = false }: { points: LocationRecord[]; large?: boolean } = $props();
+  let {
+    points = [],
+    large = false,
+    focusPoint = null,
+  }: { points: LocationRecord[]; large?: boolean; focusPoint?: LocationRecord | null } = $props();
   let host: HTMLDivElement;
   let shell: HTMLDivElement;
   let failed = $state(false);
   let mapError = $state(false);
   let expanded = $state(false);
   let mapInstance: import('maplibre-gl').Map | undefined;
+  let mapLoaded = $state(false);
+  let initialFixHandled = false;
+  let userInteracted = false;
   let expandButton: HTMLButtonElement;
+  let mapLib: typeof import('maplibre-gl') | undefined;
+  let fixMarker: import('maplibre-gl').Marker | undefined;
+  let fixMarkerElement: HTMLDivElement | undefined;
+  const latestValidPoint = $derived(latestValidLocation(points, focusPoint));
   let countByMethod = $derived(
     points.reduce<Record<string, number>>((counts, point) => {
       if (
@@ -64,6 +76,102 @@
     return getComputedStyle(document.documentElement).getPropertyValue(token).trim();
   }
 
+  function updateTrackSources(map: import('maplibre-gl').Map, records: LocationRecord[]) {
+    const byMethod = segmentsByMethod(records);
+    for (const method of methods) {
+      const id = `track-${method.id}`;
+      const data = {
+        type: 'Feature' as const,
+        geometry: { type: 'MultiLineString' as const, coordinates: byMethod[method.id] },
+        properties: {},
+      };
+      const source = map.getSource(id) as import('maplibre-gl').GeoJSONSource | undefined;
+      if (source) {
+        source.setData(data);
+      } else if (byMethod[method.id].length) {
+        map.addSource(id, { type: 'geojson', data });
+        map.addLayer({
+          id,
+          type: 'line',
+          source: id,
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': themeColor(method.color),
+            'line-width': 4,
+            'line-dasharray': [...method.dash],
+          },
+        });
+      }
+    }
+  }
+
+  function accuracyCircle(point: LocationRecord) {
+    const radius = point.data.accuracy_m;
+    if (!radius || !Number.isFinite(radius) || radius <= 0) return null;
+    const lat = point.data.lat!;
+    const lon = point.data.lon!;
+    const circle = Array.from({ length: 65 }, (_, i) => {
+      const bearing = (i / 64) * Math.PI * 2;
+      const angular = radius / 6371008.8;
+      const lat1 = (lat * Math.PI) / 180;
+      const lon1 = (lon * Math.PI) / 180;
+      const lat2 = Math.asin(
+        Math.sin(lat1) * Math.cos(angular) +
+          Math.cos(lat1) * Math.sin(angular) * Math.cos(bearing),
+      );
+      const lon2 =
+        lon1 +
+        Math.atan2(
+          Math.sin(bearing) * Math.sin(angular) * Math.cos(lat1),
+          Math.cos(angular) - Math.sin(lat1) * Math.sin(lat2),
+        );
+      return [(lon2 * 180) / Math.PI, (lat2 * 180) / Math.PI] as [number, number];
+    });
+    return { type: 'Feature' as const, geometry: { type: 'Polygon' as const, coordinates: [circle] }, properties: {} };
+  }
+
+  function updateFixOverlay(map: import('maplibre-gl').Map, point: LocationRecord | undefined) {
+    if (!point || !mapLib) return;
+    const style = methods.find((method) => method.id === point.data.method);
+    if (!fixMarker) {
+      fixMarkerElement = document.createElement('div');
+      fixMarkerElement.className = 'map-fix-marker';
+      fixMarker = new mapLib.Marker({ element: fixMarkerElement, anchor: 'center' })
+        .setLngLat([point.data.lon!, point.data.lat!])
+        .addTo(map);
+    }
+    fixMarkerElement!.style.setProperty('--fix-color', `var(${style?.color ?? '--glk-track'})`);
+    fixMarkerElement!.setAttribute('aria-label', `最終測位 ${point.data.method}`);
+    fixMarker!.setLngLat([point.data.lon!, point.data.lat!]);
+
+    const data = accuracyCircle(point);
+    const source = map.getSource('fix-accuracy') as import('maplibre-gl').GeoJSONSource | undefined;
+    if (!data) {
+      source?.setData({ type: 'FeatureCollection', features: [] });
+      return;
+    }
+    if (source) source.setData(data);
+    else {
+      const color = themeColor(style?.color ?? '--glk-track');
+      map.addSource('fix-accuracy', { type: 'geojson', data });
+      map.addLayer({
+        id: 'fix-accuracy-fill',
+        type: 'fill',
+        source: 'fix-accuracy',
+        paint: { 'fill-color': color, 'fill-opacity': 0.16 },
+      });
+      map.addLayer({
+        id: 'fix-accuracy-outline',
+        type: 'line',
+        source: 'fix-accuracy',
+        paint: { 'line-color': color, 'line-width': 1.5, 'line-opacity': 0.75 },
+      });
+    }
+    const color = themeColor(style?.color ?? '--glk-track');
+    if (map.getLayer('fix-accuracy-fill')) map.setPaintProperty('fix-accuracy-fill', 'fill-color', color);
+    if (map.getLayer('fix-accuracy-outline')) map.setPaintProperty('fix-accuracy-outline', 'line-color', color);
+  }
+
   onMount(() => {
     let map: import('maplibre-gl').Map | undefined;
     let cancelled = false;
@@ -72,12 +180,12 @@
       try {
         const lib = await import('maplibre-gl');
         if (cancelled) return;
+        mapLib = lib;
         const valid = points.filter(
           (p) =>
             p.data.status === 'ok' && Number.isFinite(p.data.lat) && Number.isFinite(p.data.lon),
         );
-        const last = valid.at(-1);
-        const lastMethodStyle = methods.find((m) => m.id === last?.data.method);
+        const last = latestValidPoint;
         const coordinates = valid.map((r) => [r.data.lon!, r.data.lat!] as [number, number]);
         const style = import.meta.env.VITE_MAP_STYLE || {
           version: 8 as const,
@@ -95,100 +203,26 @@
           container: host,
           style,
           center: last ? [last.data.lon!, last.data.lat!] : [0, 0],
-          zoom: last ? 12 : 2,
+          zoom: last ? 14 : 2,
         });
         mapInstance = map;
+        const rememberMapInteraction = () => {
+          userInteracted = true;
+          initialFixHandled = true;
+        };
+        map.getCanvasContainer().addEventListener('pointerdown', rememberMapInteraction);
+        map.getCanvasContainer().addEventListener('wheel', rememberMapInteraction, {
+          passive: true,
+        });
+        map.getCanvasContainer().addEventListener('keydown', rememberMapInteraction);
         map.on('error', () => (mapError = true));
         map.on('load', () => {
           if (!map) return;
+          mapLoaded = true;
           mapError = false;
-          const byMethod = segmentsByMethod(points);
-          for (const method of methods) {
-            const paths = byMethod[method.id];
-            if (!paths.length) continue;
-            map.addSource(`track-${method.id}`, {
-              type: 'geojson',
-              data: {
-                type: 'Feature',
-                geometry: { type: 'MultiLineString', coordinates: paths },
-                properties: {},
-              },
-            });
-            map.addLayer({
-              id: `track-${method.id}`,
-              type: 'line',
-              source: `track-${method.id}`,
-              layout: { 'line-cap': 'round', 'line-join': 'round' },
-              paint: {
-                'line-color': themeColor(method.color),
-                'line-width': 4,
-                'line-dasharray': [...method.dash],
-              },
-            });
-          }
-
-          // The most recent reported accuracy is rendered as a geodesic radius in meters.
-          if (
-            last?.data.accuracy_m &&
-            Number.isFinite(last.data.accuracy_m) &&
-            last.data.accuracy_m > 0
-          ) {
-            const radius = last.data.accuracy_m;
-            const lat = last.data.lat!;
-            const lon = last.data.lon!;
-            const circle = Array.from({ length: 65 }, (_, i) => {
-              const bearing = (i / 64) * Math.PI * 2;
-              const angular = radius / 6371008.8;
-              const lat1 = (lat * Math.PI) / 180;
-              const lon1 = (lon * Math.PI) / 180;
-              const lat2 = Math.asin(
-                Math.sin(lat1) * Math.cos(angular) +
-                  Math.cos(lat1) * Math.sin(angular) * Math.cos(bearing),
-              );
-              const lon2 =
-                lon1 +
-                Math.atan2(
-                  Math.sin(bearing) * Math.sin(angular) * Math.cos(lat1),
-                  Math.cos(angular) - Math.sin(lat1) * Math.sin(lat2),
-                );
-              return [(lon2 * 180) / Math.PI, (lat2 * 180) / Math.PI];
-            });
-            const color = themeColor(lastMethodStyle?.color ?? '--glk-track');
-            map.addSource('fix-accuracy', {
-              type: 'geojson',
-              data: {
-                type: 'Feature',
-                geometry: { type: 'Polygon', coordinates: [circle] },
-                properties: {},
-              },
-            });
-            map.addLayer({
-              id: 'fix-accuracy-fill',
-              type: 'fill',
-              source: 'fix-accuracy',
-              paint: { 'fill-color': color, 'fill-opacity': 0.16 },
-            });
-            map.addLayer({
-              id: 'fix-accuracy-outline',
-              type: 'line',
-              source: 'fix-accuracy',
-              paint: { 'line-color': color, 'line-width': 1.5, 'line-opacity': 0.75 },
-            });
-          }
-
-          if (last) {
-            const marker = document.createElement('div');
-            marker.className = 'map-fix-marker';
-            marker.style.setProperty(
-              '--fix-color',
-              `var(${lastMethodStyle?.color ?? '--glk-track'})`,
-            );
-            marker.setAttribute('aria-label', `最終測位 ${last.data.method}`);
-            new lib.Marker({ element: marker, anchor: 'center' })
-              .setLngLat([last.data.lon!, last.data.lat!])
-              .addTo(map);
-          }
-          if (coordinates.length > 1) {
+          updateTrackSources(map, points);
+          updateFixOverlay(map, latestValidPoint);
+          if (large && coordinates.length > 1) {
             const bounds = coordinates.reduce(
               (b, p) => b.extend(p),
               new lib.LngLatBounds(coordinates[0], coordinates[0]),
@@ -202,11 +236,7 @@
             if (map.getLayer(`track-${method.id}`))
               map.setPaintProperty(`track-${method.id}`, 'line-color', themeColor(method.color));
           }
-          if (map.getLayer('fix-accuracy-fill')) {
-            const color = themeColor(lastMethodStyle?.color ?? '--glk-track');
-            map.setPaintProperty('fix-accuracy-fill', 'fill-color', color);
-            map.setPaintProperty('fix-accuracy-outline', 'line-color', color);
-          }
+          if (latestValidPoint) updateFixOverlay(map, latestValidPoint);
         });
         themeObserver.observe(document.documentElement, {
           attributes: true,
@@ -222,6 +252,22 @@
       map?.remove();
       mapInstance = undefined;
     };
+  });
+
+  // If records load after the map, center exactly once when the first usable fix arrives.
+  // The overview stays focused on the newest fix; the history map continues to fit its track.
+  $effect(() => {
+    const fix = latestValidPoint;
+    const map = mapInstance;
+    if (!mapLoaded || !map) return;
+    updateTrackSources(map, points);
+    updateFixOverlay(map, fix);
+    if (shouldApplyInitialFocus({ hasFix: !!fix, handled: initialFixHandled, userInteracted })) {
+      initialFixHandled = true;
+      if (!large || points.filter(isValidLocation).length + (focusPoint && isValidLocation(focusPoint) ? 1 : 0) <= 1) {
+        map.jumpTo({ center: [fix!.data.lon!, fix!.data.lat!], zoom: 14 });
+      }
+    }
   });
 
   onMount(() => {
