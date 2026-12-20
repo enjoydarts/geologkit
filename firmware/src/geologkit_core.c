@@ -1,5 +1,6 @@
 #include "geologkit_core.h"
 #include <limits.h>
+#include <string.h>
 
 const gl_cellular_profile gl_profiles[3] = {
     { GL_PROFILE_SORACOM, "soracom_air_jp", "soracom.io", "sora", "sora", false },
@@ -11,6 +12,23 @@ bool gl_profile_may_attach(gl_profile_id selected, gl_profile_id bound_sim, bool
     if (!sim_known || selected == GL_PROFILE_UNKNOWN || selected != bound_sim) return false;
     if (selected == GL_PROFILE_ONOMONDO) return test_started;
     return selected == GL_PROFILE_SORACOM || selected == GL_PROFILE_ONOMONDO_PRODUCTION;
+}
+
+bool gl_parse_plmn(const char *plmn, int *mcc, int *mnc) {
+    if (!plmn || !mcc || !mnc) return false;
+    size_t length = strlen(plmn);
+    if (length != 5 && length != 6) return false;
+    int country = 0, network = 0;
+    for (size_t i = 0; i < length; ++i) {
+        if (plmn[i] < '0' || plmn[i] > '9') return false;
+        int digit = plmn[i] - '0';
+        if (i < 3) country = country * 10 + digit;
+        else network = network * 10 + digit;
+    }
+    if (country < 100) return false;
+    *mcc = country;
+    *mnc = network;
+    return true;
 }
 
 bool gl_budget_start(gl_test_budget *budget, uint64_t persisted_used, uint64_t limit, bool remaining_confirmed) {

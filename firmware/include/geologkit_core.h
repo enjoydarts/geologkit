@@ -13,6 +13,8 @@ typedef struct { uint32_t attempts; uint32_t retry_after_s; } gl_retry;
 extern const gl_cellular_profile gl_profiles[3];
 /* Only the selected profile and an explicit local SIM binding may enable IP. */
 bool gl_profile_may_attach(gl_profile_id selected, gl_profile_id bound_sim, bool sim_known, bool test_started);
+/* A serving PLMN contains a three-digit MCC and a two- or three-digit MNC. */
+bool gl_parse_plmn(const char *plmn, int *mcc, int *mnc);
 bool gl_budget_charge(gl_test_budget *budget, uint64_t tx_bytes, uint64_t rx_bytes);
 bool gl_budget_start(gl_test_budget *budget, uint64_t persisted_used, uint64_t limit, bool remaining_confirmed);
 uint32_t gl_retry_delay(const gl_retry *retry, uint32_t jitter_s);

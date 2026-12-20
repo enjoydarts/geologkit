@@ -193,6 +193,15 @@ int main(int argc, char **argv) {
  assert(gl_profile_may_attach(GL_PROFILE_ONOMONDO_PRODUCTION, GL_PROFILE_ONOMONDO_PRODUCTION, true, false));
  assert(!gl_profile_may_attach(GL_PROFILE_ONOMONDO_PRODUCTION, GL_PROFILE_ONOMONDO, true, true));
  assert(!gl_profile_may_attach(GL_PROFILE_SORACOM, GL_PROFILE_ONOMONDO, true, true));
+ int mcc = 0, mnc = 0;
+ assert(gl_parse_plmn("44010", &mcc, &mnc) && mcc == 440 && mnc == 10);
+ assert(gl_parse_plmn("310260", &mcc, &mnc) && mcc == 310 && mnc == 260);
+ assert(gl_parse_plmn("234015", &mcc, &mnc) && mcc == 234 && mnc == 15);
+ assert(!gl_parse_plmn("4401", &mcc, &mnc));
+ assert(!gl_parse_plmn("4401000", &mcc, &mnc));
+ assert(!gl_parse_plmn("4401x", &mcc, &mnc));
+ assert(!gl_parse_plmn("00101", &mcc, &mnc));
+ assert(!gl_parse_plmn(NULL, &mcc, &mnc));
  const char *ids[] = { "a", "b" }; assert(gl_record_acknowledged("b", ids, 2)); assert(!gl_record_acknowledged("c", ids, 2));
  const char *queue = "/tmp/geologkit-queue-test.log";
  remove(queue);

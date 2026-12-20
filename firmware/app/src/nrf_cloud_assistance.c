@@ -1,4 +1,5 @@
 #include "nrf_cloud_assistance.h"
+#include "geologkit_core.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -11,6 +12,7 @@
 #include <modem/lte_lc.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
+#include <zephyr/sys/printk.h>
 #include <zephyr/sys/util.h>
 
 #define AGNSS_REST_TIMEOUT_MS 20000
@@ -163,14 +165,7 @@ static int serving_cell_info_get(struct lte_lc_cell *cell)
 	cell->tac = (uint32_t)tac;
 	rc = modem_info_string_get(MODEM_INFO_OPERATOR, response, sizeof(response));
 	if (rc < 0) return rc;
-	size_t operator_len = strlen(response);
-	if (operator_len != 5U && operator_len != 6U) return -EBADMSG;
-	for (size_t i = 0; i < operator_len; ++i)
-		if (response[i] < '0' || response[i] > '9') return -EBADMSG;
-	cell->mcc = (int)strtoul(response, &end, 10);
-	if (end != response + 3 || cell->mcc < 100 || cell->mcc > 999) return -EBADMSG;
-	cell->mnc = (int)strtoul(response + 3, &end, 10);
-	if (*end != '\0' || cell->mnc < 0 || cell->mnc > 999) return -EBADMSG;
+	if (!gl_parse_plmn(response, &cell->mcc, &cell->mnc)) return -EBADMSG;
 	return 0;
 }
 
@@ -187,12 +182,14 @@ int gl_nrf_cloud_agnss_prepare(const struct nrf_modem_gnss_agnss_data_frame *req
 	memset(scratch->jwt, 0, scratch->jwt_size);
 	int rc = nrf_cloud_jwt_generate(0, scratch->jwt, scratch->jwt_size);
 	if (rc) {
+		printk("GEOLOGKIT_AGNSS {\"status\":\"preflight_jwt_error\",\"code\":%d}\n", rc);
 		gl_nrf_cloud_agnss_cancel();
 		return rc;
 	}
 	prepared_cell_info = (struct lte_lc_cells_info){0};
 	rc = serving_cell_info_get(&prepared_cell_info.current_cell);
 	if (rc) {
+		printk("GEOLOGKIT_AGNSS {\"status\":\"preflight_cell_error\",\"code\":%d}\n", rc);
 		gl_nrf_cloud_agnss_cancel();
 		return rc;
 	}
