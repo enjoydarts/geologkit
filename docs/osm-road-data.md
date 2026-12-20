@@ -48,9 +48,9 @@ Upload each immutable graph to the existing private R2 bucket. Use `cf cli searc
 
 The current implementation deliberately loads bounded graphs. A nationwide PBF source is not automatically nationwide route coverage; each published coverage region must fit the graph and search limits. List the actual active datasets in the route-recovery UI and preserve explicit unresolved/ambiguous outcomes.
 
-The first production catalog was published on 2026-12-20 with the BBBike snapshot dated 2026-12-12. Tokyo Bay East coverage includes 1,374 nodes and 2,607 directed edges; the 358,954-byte graph and catalog were read back from R2 and matched exactly. A local API test using this real public graph and a synthetic gap passed. Full Japanese coverage is not yet published.
+The first production catalog was published on 2026-12-20 with the BBBike snapshot dated 2026-12-12. Tokyo Bay East coverage includes 1,374 nodes and 2,607 directed edges; the 358,954-byte graph and catalog were read back from R2 and matched exactly. A local API test using this real public graph and a synthetic gap passed. That initial publication covered a limited region.
 
-Two more Tokyo regional graphs, one road-vehicle graph (1,588 nodes, 3,392 directed edges) and one walking graph (1,238 nodes, 2,684 directed edges), were published on 2026-12-20. Each immutable graph and the revised three-entry catalog were downloaded again and matched byte-for-byte. The national Geofabrik download is separate from the active catalog; only verified, bounded regions are selectable.
+Two more Tokyo regional graphs, one road-vehicle graph (1,588 nodes, 3,392 directed edges) and one walking graph (1,238 nodes, 2,684 directed edges), were published on 2026-12-20. Each immutable graph and the revised three-entry catalog were downloaded again and matched byte-for-byte.
 
 ## Spatial catalogues for wider coverage
 
@@ -78,7 +78,9 @@ Confirm the publisher checksum and matching extract boundary before staging. The
 
 To update the nationwide index, download a new dated Geofabrik extract and its matching boundary, verify the source checksum, and use distinct output directories for the new snapshot. Publish only after the build and validation steps complete. Previously published immutable objects remain available. The monthly batch below automates this process.
 
-On 2026-12-20, the spatial pipeline indexed the public Tokyo extract (279,069 eligible ways and 1,645 restrictions). It emitted two bounded Tokyo Bay East graphs spanning two spatial cells; all four objects were added to the private production R2 and read back byte-for-byte. The national Geofabrik PBF download completed and matched its official MD5. Nationwide graph generation and publication are separate from source acquisition.
+On 2026-12-20, the spatial pipeline indexed the public Tokyo extract (279,069 eligible ways and 1,645 restrictions). It emitted two bounded Tokyo Bay East graphs spanning two spatial cells; all four objects were added to the private production R2 and read back byte-for-byte.
+
+The first national publication completed on 2026-12-20 using the checksum-verified Geofabrik Japan PBF dated 2026-12-18. It generated 336,688 bounded vehicle and walking graphs over 79,748 indexed cells in 354 regions. Six minimum-size oversized subregions were excluded. All 291 graph packs, 354 catalogue packs and 354 regional pointers were verified by R2 readback; the published objects total approximately 10.04 GB. The local refresh baseline records the source checksums and publication timestamp.
 
 ## Monthly national refresh
 

@@ -76,7 +76,7 @@ Use [USB device provisioning](docs/usb-provisioning.md) for the SIM profile, tru
 
 ## Deployment
 
-The production and staging environments use separate Cloudflare Workers, D1 databases, and private R2 export buckets. Production owner authentication supports passkey-only mode. Staging can use Cloudflare Access for initial enrollment. Device ingestion uses its own bearer authentication.
+The production and staging environments use separate Cloudflare Workers, D1 databases, and private R2 export buckets. Production uses passkey-only owner authentication with Cloudflare Access enforcement disabled. Staging retains Cloudflare Access for initial enrollment. Device ingestion uses its own bearer authentication.
 
 Pushes to `main` deploy to production after the `typescript` verification job succeeds. The GitHub Actions `production` environment serializes deployments and prevents an older queued revision from deploying after a newer `main` commit. The workflow builds the web assets, validates both Wrangler dry-runs, applies pending production D1 migrations with the pinned `cf` CLI, then deploys the API followed by the web app. Pull requests and other branches do not deploy production.
 
