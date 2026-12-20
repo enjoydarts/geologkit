@@ -183,7 +183,9 @@
       </div>
       <a href="/tracks">履歴を見る ↗</a>
     </div>
-    {#if data.locationsTruncated}<p class="muted">
+    {#if data.locationsLoadError}<p role="alert" class="muted">
+        位置記録の取得に失敗しました。取得済みの記録を表示しています。
+      </p>{:else if data.locationsTruncated}<p class="muted">
         直近24時間から3,000件を表示しています。続きは「移動履歴」で確認できます。
       </p>{/if}
     {#key data.device?.id}<MapView

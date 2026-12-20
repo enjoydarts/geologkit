@@ -1,4 +1,5 @@
 import type { PageServerLoad } from './$types';
+import { fetchLocationPages } from '$lib/location-pages';
 export const load: PageServerLoad = async ({ fetch, url, parent }) => {
   const { devices } = await parent();
   const device =
@@ -11,32 +12,33 @@ export const load: PageServerLoad = async ({ fetch, url, parent }) => {
   const to = raw ? from + 86400000 : Date.now();
   if (!device || !Number.isFinite(from)) return { locations: [], date: raw ?? '', device: null };
   try {
-    const [r, recoveryResponse, datasetsResponse] = await Promise.all([
-      fetch(
-        `/api/devices/${encodeURIComponent(device.id)}/locations?from=${from}&to=${to}&limit=1000`,
-      ),
+    const [result, recovery, catalog] = await Promise.all([
+      fetchLocationPages(fetch, device.id, from, to, 20),
       fetch(
         `/api/devices/${encodeURIComponent(device.id)}/route-recovery/gaps?from=${from}&to=${to}`,
-      ).catch(() => null),
-      fetch('/api/route-recovery/datasets').catch(() => null),
+      )
+        .then((response) => (response.ok ? response.json() : null))
+        .catch(() => null),
+      fetch('/api/route-recovery/datasets')
+        .then((response) => (response.ok ? response.json() : null))
+        .catch(() => null),
     ]);
-    const result = r.ok ? await r.json() : {};
-    const recovery = recoveryResponse?.ok ? await recoveryResponse.json() : null;
-    const catalog = datasetsResponse?.ok ? await datasetsResponse.json() : null;
     return {
-      locations: result.records ?? [],
+      locations: result.records,
       date: raw ?? '',
       device: device.id,
-      truncated: !!result.next_cursor,
+      truncated: result.truncated,
+      locationsLoadError: result.loadError,
       from,
       to,
       gaps: recovery?.gaps ?? [],
-      recoveryAvailable: recoveryResponse?.ok === true,
+      recoveryAvailable: recovery !== null,
       datasets: catalog?.datasets ?? [],
     };
   } catch {
     return {
       locations: [],
+      locationsLoadError: true,
       date: raw ?? '',
       device: device.id,
       from,

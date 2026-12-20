@@ -139,7 +139,11 @@
       <p>
         {data.locations.length} 件 · 推定距離 {distanceKm(rows).toFixed(2)} km（精度30m以内の連続GNSS）
       </p>
-      {#if data.truncated}<p>表示上限1,000件</p>{/if}
+      {#if data.locationsLoadError}
+        <p role="alert">位置記録の取得に失敗しました。取得済みの記録を表示しています。</p>
+      {:else if data.truncated}
+        <p>表示上限20,000件に達しました。</p>
+      {/if}
     </div>
   </div>
   {#if gaps.some((gap: any) => gap.reconstruction_state === 'accepted')}
