@@ -29,9 +29,11 @@ export type ReverseGeocodeResult =
         | 'provider_http_error'
         | 'provider_response_invalid'
         | 'provider_response_too_large'
+        | 'provider_redirect'
         | 'timeout'
         | 'transport_error';
       http_status?: number;
+      transport_kind?: 'invalid_header' | 'runtime' | 'tls' | 'network' | 'response_stream';
     };
 
 const slug = /^[A-Za-z0-9_-]{1,128}$/;
@@ -52,7 +54,7 @@ export async function reverseGeocode(
     lon: number;
     accuracy_m: number | null;
   },
-  fetcher: typeof fetch = fetch,
+  fetcher?: typeof fetch,
 ): Promise<ReverseGeocodeResult> {
   if (
     !request.entitlementVerified ||
@@ -79,24 +81,54 @@ export async function reverseGeocode(
   );
   url.searchParams.set('lat', String(request.lat));
   url.searchParams.set('lon', String(request.lon));
+  const token = request.token.trim();
+  if (!token || /\s/.test(token)) return { status: 'unauthorized' };
+  const send = fetcher ?? ((input, init) => globalThis.fetch(input, init));
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10_000);
+  let reading = false;
   try {
-    const response = await fetcher(url, {
+    const options: RequestInit = {
       method: 'GET',
       headers: {
-        Authorization: `Bearer ${request.token}`,
+        Authorization: `Bearer ${token}`,
         Accept: 'application/json',
         'Content-Type': 'application/json',
       },
-      redirect: 'error',
+      redirect: 'manual',
       signal: controller.signal,
-    });
+    };
+    let response = await send(url.toString(), options);
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get('Location');
+      let target: URL | null = null;
+      try {
+        if (location) target = new URL(location, url);
+      } catch {
+        /* Reject malformed redirects. */
+      }
+      const allowed =
+        target &&
+        ['api.nrfcloud.com', 'api.location.nrfcloud.com'].includes(target.hostname) &&
+        target.protocol === 'https:' &&
+        !target.username &&
+        !target.password &&
+        !target.port &&
+        target.pathname === url.pathname &&
+        target.searchParams.get('lat') === url.searchParams.get('lat') &&
+        target.searchParams.get('lon') === url.searchParams.get('lon') &&
+        Array.from(target.searchParams).length === 2;
+      if (!allowed || !target || target.href === url.href)
+        return { status: 'uncertain', reason: 'provider_redirect', http_status: response.status };
+      await response.body?.cancel();
+      response = await send(target.toString(), options);
+    }
     if (response.status === 404) return { status: 'not_found' };
     if (response.status === 422) return { status: 'invalid_input' };
     if (response.status === 401 || response.status === 403) return { status: 'unauthorized' };
     if (!response.ok || !response.body)
       return { status: 'uncertain', reason: 'provider_http_error', http_status: response.status };
+    reading = true;
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
     let length = 0;
@@ -135,11 +167,21 @@ export async function reverseGeocode(
       reason: 'provider_response_invalid',
       http_status: response.status,
     };
-  } catch {
+  } catch (err) {
     // Never log the request URL, credentials, response, or exception details.
+    const message = err instanceof Error ? err.message : '';
     return {
       status: 'uncertain',
       reason: controller.signal.aborted ? 'timeout' : 'transport_error',
+      transport_kind: reading
+        ? 'response_stream'
+        : /illegal invocation/i.test(message)
+          ? 'runtime'
+          : /header|invalid character/i.test(message)
+            ? 'invalid_header'
+            : /tls|certificate|ssl/i.test(message)
+              ? 'tls'
+              : 'network',
     };
   } finally {
     clearTimeout(timer);

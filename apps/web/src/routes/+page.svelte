@@ -85,10 +85,21 @@
           provider_http_error: `nRF CloudのHTTP応答に問題があります（${result.http_status ?? '不明'}）。`,
           provider_response_invalid: 'nRF Cloudの応答形式を確認できませんでした。',
           provider_response_too_large: 'nRF Cloudの応答が大きすぎました。',
+          provider_redirect: 'nRF Cloudから未確認の接続先へのリダイレクトが返されました。',
           timeout: 'nRF Cloudからの応答が時間内に届きませんでした。',
           transport_error: 'nRF Cloudへの通信に失敗しました。',
         };
-        addressStatus = reasons[result.reason] ?? messages[code] ?? '住所を取得できませんでした。';
+        const transportReasons: Record<string, string> = {
+          runtime: 'WorkerのAPI接続処理に問題があります。',
+          invalid_header: 'OATの入力形式を確認してください。',
+          tls: 'nRF Cloudとの暗号化通信に失敗しました。',
+          response_stream: 'nRF Cloudの応答の読み取りに失敗しました。',
+        };
+        addressStatus =
+          transportReasons[result.transport_kind] ??
+          reasons[result.reason] ??
+          messages[code] ??
+          '住所を取得できませんでした。';
         addressRequery = [
           'requery_required',
           'request_pending',

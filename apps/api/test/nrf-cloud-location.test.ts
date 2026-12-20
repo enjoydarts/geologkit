@@ -49,7 +49,41 @@ describe('nRF Cloud reverse geocoding provider adapter', () => {
     expect(String(url)).toBe(
       'https://api.location.nrfcloud.com/v1/organizations/test-org/projects/test-project/location/geo?lat=1&lon=2',
     );
-    expect(init?.redirect).toBe('error');
+    expect(init?.redirect).toBe('manual');
+  });
+  it('follows only a provider redirect with the exact same location query', async () => {
+    const redirected = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 307,
+          headers: {
+            Location:
+              'https://api.nrfcloud.com/v1/organizations/test-org/projects/test-project/location/geo?lat=1&lon=2',
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          lat: 1,
+          lon: 2,
+          uncertainty: 20,
+          formatted: 'Fixture',
+          address: { country: 'Country', state: 'State' },
+        }),
+      );
+    expect(await reverseGeocode(request, redirected)).toMatchObject({ status: 'ok' });
+    expect(redirected).toHaveBeenCalledTimes(2);
+    const rejected = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        new Response(null, { status: 302, headers: { Location: 'https://external.test/collect' } }),
+      );
+    expect(await reverseGeocode(request, rejected)).toMatchObject({
+      status: 'uncertain',
+      reason: 'provider_redirect',
+    });
+    expect(rejected).toHaveBeenCalledTimes(1);
   });
 
   it('does not retry provider errors or malformed/oversized responses', async () => {
