@@ -64,6 +64,7 @@
 #define USB_CATCHUP_QUEUE_THRESHOLD 30u
 #define USB_CATCHUP_REQUEST_MAX 12u
 #define USB_CATCHUP_WINDOW_MS 120000u
+#define USB_CATCHUP_INTERVAL_SECONDS 60u
 #define EPOCH_2020_MS INT64_C(1577836800000)
 
 static struct gl_telemetry_queue queue, trial_queue;
@@ -344,7 +345,7 @@ static int peek_next(const struct gl_provision_snapshot *provision)
 }
 
 static int upload_one(const struct gl_provision_snapshot *provision, bool attach,
-                      uint32_t operation_budget)
+                      int64_t extra_deadline)
 {
     if (!atomic_get(&power_upload_allowed)) return -EAGAIN;
     size_t upload_len;
@@ -352,6 +353,12 @@ static int upload_one(const struct gl_provision_snapshot *provision, bool attach
     if (rc) return rc;
     printk("GEOLOGKIT_UPLINK {\"status\":\"payload_ready\",\"batches\":%u,\"bytes\":%u}\n",
            (unsigned)upload_batch_count, (unsigned)upload_len);
+    uint32_t operation_budget = UPLOAD_OPERATION_BUDGET_MS;
+    if (extra_deadline) {
+        int64_t remaining = extra_deadline - k_uptime_get();
+        if (!atomic_get(&usb_powered) || remaining < 1000) return -EINTR;
+        if (remaining < operation_budget) operation_budget = (uint32_t)remaining;
+    }
     if (provision->trial_only) {
         int64_t remaining = provision->trial_deadline_ms - k_uptime_get();
         if (remaining < 1000) return -ETIME;
@@ -695,6 +702,10 @@ static void uplink_worker(void *a, void *b, void *c)
     uint32_t failures = 0;
     int64_t next_attempt = 0;
     int64_t last_dispatch_completed = 0;
+    bool catchup_waiting = false;
+#if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
+    int64_t last_groundfix_dispatch = 0;
+#endif
     bool retry_waiting = false;
     for (;;) {
         struct gl_provision_snapshot provision;
@@ -706,6 +717,7 @@ static void uplink_worker(void *a, void *b, void *c)
             next_attempt = 0;
             last_dispatch_completed = 0;
             retry_waiting = false;
+            catchup_waiting = false;
             failures = 0;
             k_sleep(K_SECONDS(1));
             continue;
@@ -723,7 +735,9 @@ static void uplink_worker(void *a, void *b, void *c)
         } else if (!rc) finish_trial();
         if (rc) goto stop;
         if (last_dispatch_completed) {
-            const uint32_t interval = (uint32_t)atomic_get(&power_upload_interval);
+            uint32_t interval = (uint32_t)atomic_get(&power_upload_interval);
+            if (catchup_waiting && atomic_get(&usb_powered) && !provision.trial_only && interval == UPLOAD_INTERVAL_SECONDS)
+                interval = USB_CATCHUP_INTERVAL_SECONDS;
             const int64_t policy_deadline = last_dispatch_completed + (int64_t)interval * 1000;
             if (!retry_waiting || (interval > UPLOAD_INTERVAL_SECONDS && policy_deadline > next_attempt))
                 next_attempt = policy_deadline;
@@ -750,12 +764,13 @@ static void uplink_worker(void *a, void *b, void *c)
 
         const unsigned normal_limit = provision.trial_only ? 1 : UPLOAD_BURST_MAX;
         unsigned limit = normal_limit;
+        size_t queued_at_start = 0;
+        size_t drained = 0;
         if (!provision.trial_only && atomic_get(&usb_powered)) {
-            size_t queued = 0;
-            if (gl_telemetry_queue_count(&queue, &queued) == 0 && queued >= USB_CATCHUP_QUEUE_THRESHOLD) {
+            if (gl_telemetry_queue_count(&queue, &queued_at_start) == 0 && queued_at_start >= USB_CATCHUP_QUEUE_THRESHOLD) {
                 limit = USB_CATCHUP_REQUEST_MAX;
                 printk("GEOLOGKIT_UPLINK {\"status\":\"usb_catchup\",\"queued\":%u,\"max_requests\":%u}\n",
-                       (unsigned)queued, limit);
+                       (unsigned)queued_at_start, limit);
             }
         }
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED)
@@ -763,22 +778,34 @@ static void uplink_worker(void *a, void *b, void *c)
 #endif
         int http_status = 0;
         uint32_t retry_after = 0;
-        const int64_t dispatch_deadline = k_uptime_get() + USB_CATCHUP_WINDOW_MS;
+        int64_t catchup_deadline = 0;
         for (unsigned sent = 0; sent < limit; ++sent) {
             if (!gl_provision_is_started() || !atomic_get(&power_upload_allowed)) break;
-            uint32_t operation_budget = UPLOAD_OPERATION_BUDGET_MS;
             if (sent >= normal_limit) {
-                int64_t remaining = dispatch_deadline - k_uptime_get();
+                int64_t now = k_uptime_get();
+                if (!catchup_deadline) catchup_deadline = now + USB_CATCHUP_WINDOW_MS;
+                int64_t remaining = catchup_deadline - now;
                 if (!atomic_get(&usb_powered) || remaining < 1000) break;
-                if (remaining < operation_budget) operation_budget = (uint32_t)remaining;
             }
             memset(&response, 0, sizeof(response));
             printk("GEOLOGKIT_UPLINK {\"status\":\"upload_begin\"}\n");
-            rc = upload_one(&provision, sent == 0, operation_budget);
+            rc = upload_one(&provision, sent == 0, catchup_deadline);
             http_status = response.http_status;
             retry_after = response.retry_after_s;
+            /* The production visitor already selects the oldest prefix.
+             * An empty queue before transport starts is a successful drain. */
+            if (limit > normal_limit && sent > 0 && rc == -ENOENT && response.stage == GL_LTE_STAGE_NONE) {
+                rc = 0;
+                break;
+            }
+            if (catchup_deadline && rc == -EINTR && response.stage == GL_LTE_STAGE_NONE) {
+                rc = 0;
+                break;
+            }
             if (rc) break;
+            drained += upload_batch_count;
             if (sent + 1 == limit) break;
+            if (limit > normal_limit) continue;
             rc = peek_next(&provision);
             if (rc == -ENOENT) { rc = 0; break; }
             if (rc) break;
@@ -792,7 +819,11 @@ static void uplink_worker(void *a, void *b, void *c)
 #endif
 #if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
         if (rc == 0 && location_fallback_ready && !provision.trial_only &&
-            atomic_get(&power_upload_allowed) && gl_provision_is_started()) try_groundfix(&provision);
+            atomic_get(&power_upload_allowed) && gl_provision_is_started() &&
+            (!catchup_waiting || !last_groundfix_dispatch || k_uptime_get() - last_groundfix_dispatch >= (int64_t)UPLOAD_INTERVAL_SECONDS * 1000)) {
+            try_groundfix(&provision);
+            last_groundfix_dispatch = k_uptime_get();
+        }
 #endif
         if (date_time_is_valid() == false) (void)date_time_update_async(NULL);
         int mode_rc = lte_lc_func_mode_set(LTE_LC_FUNC_MODE_DEACTIVATE_LTE);
@@ -805,6 +836,7 @@ static void uplink_worker(void *a, void *b, void *c)
         }
         uint32_t wait_seconds = (uint32_t)atomic_get(&power_upload_interval);
         retry_waiting = rc != 0;
+        catchup_waiting = false;
         if (rc) {
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED)
             gl_status_led_set_condition(GL_STATUS_LED_OFFLINE, true);
@@ -817,6 +849,11 @@ static void uplink_worker(void *a, void *b, void *c)
             wait_seconds = gl_retry_delay(&retry, sys_rand32_get() % 11u);
         } else {
             failures = 0;
+            if (limit > normal_limit && atomic_get(&usb_powered) && wait_seconds == UPLOAD_INTERVAL_SECONDS &&
+                queued_at_start >= drained && queued_at_start - drained >= USB_CATCHUP_QUEUE_THRESHOLD) {
+                catchup_waiting = true;
+                wait_seconds = USB_CATCHUP_INTERVAL_SECONDS;
+            }
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED)
             gl_status_led_set_condition(GL_STATUS_LED_OFFLINE, false);
 #endif
