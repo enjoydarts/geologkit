@@ -1,4 +1,5 @@
 import type { PageServerLoad } from './$types';
+import { estimateMovementMode, type LocationRecord, type MotionRecord } from '$lib/motion';
 
 export const load: PageServerLoad = async ({ fetch, url }) => {
   try {
@@ -12,6 +13,7 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
         device: null,
         enabled: false,
         latest: null,
+        movementEstimate: null,
         summaries: [],
         events: [],
         unsyncedEvents: [],
@@ -26,6 +28,7 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
         device,
         enabled,
         latest: null,
+        movementEstimate: null,
         summaries: [],
         events: [],
         unsyncedEvents: [],
@@ -60,14 +63,68 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
     ]);
     const latest = latestResponse.ok ? ((await latestResponse.json()).motion ?? null) : null;
     const summaries = summaryResponse.ok ? ((await summaryResponse.json()).records ?? []) : [];
+    const unknownMotionPage = unknownResponse.ok ? await unknownResponse.json() : null;
+    const unknownMotionRecords = unknownMotionPage?.records ?? [];
+    const ambiguousNewerMotion =
+      !unknownResponse.ok ||
+      Boolean(unknownMotionPage?.next_cursor) ||
+      Boolean(
+        latest &&
+        unknownMotionRecords.some((record: any) => {
+          if (
+            typeof record.received_at_ms !== 'number' ||
+            record.received_at_ms <= latest.observed_at_ms
+          )
+            return false;
+          if (record.boot_id !== latest.boot_id) return true;
+          return (
+            typeof record.monotonic_ms !== 'number' ||
+            typeof latest.monotonic_ms !== 'number' ||
+            record.monotonic_ms > latest.monotonic_ms
+          );
+        }),
+      );
+    let movementEstimate = estimateMovementMode([], [], Date.now());
+    if (latest && typeof latest.observed_at_ms === 'number') {
+      const nowMs = Date.now();
+      const from = Math.max(0, latest.observed_at_ms - 3 * 60_000);
+      const to = Math.min(nowMs, latest.observed_at_ms + 1);
+      let locations: LocationRecord[] = [];
+      let locationsComplete = false;
+      if (to > from) {
+        try {
+          const locationResponse = await fetch(
+            `${devicePath}/locations?${new URLSearchParams({
+              from: String(from),
+              to: String(to),
+              limit: '100',
+              order: 'desc',
+            })}`,
+          );
+          if (locationResponse.ok) {
+            const page = await locationResponse.json();
+            locations = page.records ?? [];
+            locationsComplete = page.next_cursor == null;
+          }
+        } catch {
+          locationsComplete = false;
+        }
+      }
+      movementEstimate = estimateMovementMode(
+        [latest, ...summaries] as MotionRecord[],
+        locations,
+        nowMs,
+        locationsComplete,
+        ambiguousNewerMotion,
+        summaryResponse.ok,
+      );
+    }
     const eventPage = eventsResponse.ok ? await eventsResponse.json() : null;
     const events = eventPage?.records ?? [];
-    const unsynced = unknownResponse.ok
-      ? ((await unknownResponse.json()).records ?? []).sort(
-          (a: { received_at_ms: number }, b: { received_at_ms: number }) =>
-            b.received_at_ms - a.received_at_ms,
-        )
-      : [];
+    const unsynced = unknownMotionRecords.sort(
+      (a: { received_at_ms: number }, b: { received_at_ms: number }) =>
+        b.received_at_ms - a.received_at_ms,
+    );
     const unsyncedEvents = unknownEventsResponse.ok
       ? ((await unknownEventsResponse.json()).records ?? []).sort(
           (a: { received_at_ms: number }, b: { received_at_ms: number }) =>
@@ -78,6 +135,7 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
       device,
       enabled,
       latest,
+      movementEstimate,
       summaries,
       events,
       eventsNextCursor: eventPage?.next_cursor ?? null,
@@ -94,6 +152,7 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
       device: null,
       enabled: false,
       latest: null,
+      movementEstimate: null,
       summaries: [],
       events: [],
       unsyncedEvents: [],

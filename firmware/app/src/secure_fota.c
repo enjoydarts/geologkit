@@ -169,10 +169,15 @@ int gl_secure_fota_start(const uint8_t wire[GL_FOTA_MANIFEST_WIRE_SIZE],
 	uint8_t previous_wire[GL_FOTA_MANIFEST_WIRE_SIZE];
 	uint8_t previous_state = 0u;
 	int store_rc = gl_fota_store_load(previous_wire, &previous_state);
+	gl_fota_binding_state binding = GL_FOTA_BINDING_CORRUPT;
 	if (store_rc == 0 && previous_state == GL_FOTA_STORED_REBOOT_PENDING) {
 		return -EBUSY;
 	}
-	if (store_rc != 0 && store_rc != -ENOENT && store_rc != -EBADMSG) {
+	if (store_rc == 0) {
+		binding = GL_FOTA_BINDING_DIFFERENT;
+	} else if (store_rc == -ENOENT) {
+		binding = GL_FOTA_BINDING_MISSING;
+	} else if (store_rc != -EBADMSG) {
 		return store_rc;
 	}
 	gl_fota_manifest_policy policy = fota_config.policy;
@@ -185,6 +190,10 @@ int gl_secure_fota_start(const uint8_t wire[GL_FOTA_MANIFEST_WIRE_SIZE],
 		release_public_xy, &manifest);
 	if (result != GL_FOTA_MANIFEST_OK) {
 		return -EACCES;
+	}
+	if (binding == GL_FOTA_BINDING_DIFFERENT &&
+	    gl_fota_same_offer(previous_wire, wire)) {
+		binding = GL_FOTA_BINDING_EXACT;
 	}
 	bool rejected_offer = false;
 	store_rc = gl_fota_store_rejected_match(wire, &rejected_offer);
@@ -215,9 +224,9 @@ int gl_secure_fota_start(const uint8_t wire[GL_FOTA_MANIFEST_WIRE_SIZE],
 		(void)dfu_target_reset();
 		return rc;
 	}
-	bool exact_resume = store_rc == 0 && previous_state == GL_FOTA_STORED_DOWNLOADING &&
-		gl_fota_same_offer(previous_wire, wire);
-	if (persisted_offset > 0u && !exact_resume) {
+	gl_fota_stream_action stream_action = gl_fota_stream_decide(
+		binding, persisted_offset, manifest.image_size);
+	if (stream_action == GL_FOTA_STREAM_RESET_AND_START) {
 		rc = dfu_target_reset();
 		if (rc != 0) {
 			return rc;

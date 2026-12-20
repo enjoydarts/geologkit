@@ -136,6 +136,22 @@
       </small>
     </article>
   </section>
+  {#if data.movementEstimate}
+    <section class="panel movement-estimate" aria-live="polite">
+      <div>
+        <span class="metric-label">移動手段（参考推定）</span>
+        <strong>{movementModes[data.movementEstimate.mode] ?? '未判定'}</strong>
+        <p>{data.movementEstimate.reason}</p>
+        {#if data.movementEstimate.evidence?.length}
+          <small>{data.movementEstimate.evidence.join(' · ')}</small>
+        {/if}
+      </div>
+      <small>判定基準時刻: {formatTime(data.movementEstimate.as_of_ms)}</small>
+      <p class="muted">
+        GNSS速度と端末モーション窓からの暫定ヒューリスティックです。道路車両と鉄道は識別しません。
+      </p>
+    </section>
+  {/if}
   <section class="motion-grid motion-sensors">
     <article class="panel">
       <div class="panel-head">
@@ -507,6 +523,23 @@
   .motion-state small,
   .sample-meta,
   .motion-footnote {
+    color: var(--glk-muted);
+  }
+  .movement-estimate {
+    display: grid;
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+  .movement-estimate strong {
+    display: block;
+    font-size: 24px;
+    margin-top: 4px;
+  }
+  .movement-estimate p,
+  .movement-estimate small {
+    margin: 4px 0 0;
+  }
+  .movement-estimate small {
     color: var(--glk-muted);
   }
   .axis-values {

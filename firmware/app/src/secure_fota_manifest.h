@@ -65,6 +65,25 @@ bool gl_fota_digest_matches(const uint8_t expected[32], const uint8_t actual[32]
 bool gl_fota_decode_public_key_hex(const char *hex, uint8_t public_xy[64]);
 bool gl_fota_same_offer(const uint8_t a[GL_FOTA_MANIFEST_WIRE_SIZE],
 			const uint8_t b[GL_FOTA_MANIFEST_WIRE_SIZE]);
+
+/* Decide how to handle persisted DFU bytes before invoking NCS fota_download.
+ * A resume result only preserves an in-range partial offset; NCS still decides
+ * whether its in-RAM URI identity permits resuming that stream. */
+typedef enum {
+	GL_FOTA_STREAM_START = 0,
+	GL_FOTA_STREAM_RESUME,
+	GL_FOTA_STREAM_RESET_AND_START
+} gl_fota_stream_action;
+
+typedef enum {
+	GL_FOTA_BINDING_MISSING = 0,
+	GL_FOTA_BINDING_EXACT,
+	GL_FOTA_BINDING_DIFFERENT,
+	GL_FOTA_BINDING_CORRUPT
+} gl_fota_binding_state;
+
+gl_fota_stream_action gl_fota_stream_decide(gl_fota_binding_state binding,
+						    size_t offset, size_t image_size);
 bool gl_fota_artifact_path(const uint8_t digest[32], char *out, size_t out_size);
 
 typedef enum {

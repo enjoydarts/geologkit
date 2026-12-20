@@ -123,7 +123,13 @@ int main(void)
 	policy.max_image_size = 4095u;
 	assert(gl_fota_manifest_validate(wire, &policy, accept_signature, NULL, &parsed) ==
 	       GL_FOTA_MANIFEST_SIZE_REJECTED);
-	policy.max_image_size = 1024u * 1024u;
+	policy.max_image_size = 4096u;
+	assert(gl_fota_manifest_validate(wire, &policy, accept_signature, NULL, &parsed) ==
+	       GL_FOTA_MANIFEST_OK);
+	put32(wire + 16, 0u);
+	assert(gl_fota_manifest_validate(wire, &policy, accept_signature, NULL, &parsed) ==
+	       GL_FOTA_MANIFEST_SIZE_REJECTED);
+	put32(wire + 16, 4096u);
 	wire[77] = 2u;
 	assert(gl_fota_manifest_validate(wire, &policy, accept_signature, NULL, &parsed) ==
 	       GL_FOTA_MANIFEST_BAD_FLAGS);
@@ -140,6 +146,31 @@ int main(void)
 	assert(gl_fota_digest_matches(digest, digest));
 	digest[31] = 1u;
 	assert(!gl_fota_digest_matches((const uint8_t[32]){0}, digest));
+
+	assert(gl_fota_stream_decide(GL_FOTA_BINDING_MISSING, 0u, 4096u) ==
+	       GL_FOTA_STREAM_START);
+	assert(gl_fota_stream_decide(GL_FOTA_BINDING_EXACT, 0u, 4096u) ==
+	       GL_FOTA_STREAM_START);
+	assert(gl_fota_stream_decide(GL_FOTA_BINDING_EXACT, 1u, 4096u) ==
+	       GL_FOTA_STREAM_RESUME);
+	assert(gl_fota_stream_decide(GL_FOTA_BINDING_EXACT, 4095u, 4096u) ==
+	       GL_FOTA_STREAM_RESUME);
+	assert(gl_fota_stream_decide(GL_FOTA_BINDING_EXACT, 4096u, 4096u) ==
+	       GL_FOTA_STREAM_RESET_AND_START);
+	assert(gl_fota_stream_decide(GL_FOTA_BINDING_EXACT, 4097u, 4096u) ==
+	       GL_FOTA_STREAM_RESET_AND_START);
+	assert(gl_fota_stream_decide(GL_FOTA_BINDING_MISSING, 1u, 4096u) ==
+	       GL_FOTA_STREAM_RESET_AND_START);
+	assert(gl_fota_stream_decide(GL_FOTA_BINDING_DIFFERENT, 0u, 4096u) ==
+	       GL_FOTA_STREAM_RESET_AND_START);
+	assert(gl_fota_stream_decide(GL_FOTA_BINDING_DIFFERENT, 1u, 4096u) ==
+	       GL_FOTA_STREAM_RESET_AND_START);
+	assert(gl_fota_stream_decide(GL_FOTA_BINDING_CORRUPT, 0u, 4096u) ==
+	       GL_FOTA_STREAM_RESET_AND_START);
+	assert(gl_fota_stream_decide((gl_fota_binding_state)99, 0u, 4096u) ==
+	       GL_FOTA_STREAM_RESET_AND_START);
+	assert(gl_fota_stream_decide(GL_FOTA_BINDING_EXACT, 0u, 0u) ==
+	       GL_FOTA_STREAM_RESET_AND_START);
 
 	assert(gl_fota_transition_allowed(GL_FOTA_IDLE, GL_FOTA_OFFER_VERIFIED));
 	assert(gl_fota_transition_allowed(GL_FOTA_DOWNLOADING, GL_FOTA_DOWNLOADING));

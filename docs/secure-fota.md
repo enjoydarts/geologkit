@@ -72,6 +72,18 @@ downloader/`dfu_target` implementation or Nordic changes the library to persist
 URI identity. The persisted exact-offer record still prevents mismatched offers
 from reusing partial bytes.
 
+Before each transfer, `gl_fota_stream_decide` uses the validated stored-offer
+state, the actual `dfu_target_offset_get()` result, and the signed image size.
+Only a matching binding with an offset strictly between zero and image size is
+eligible to continue; NCS may still restart it after reboot because its URI
+identity is not persistent. A missing binding with offset zero starts normally;
+a missing binding with a nonzero offset resets first. Different, corrupt, or
+unknown bindings reset at any offset. An offset equal to or greater than image
+size also resets and starts from zero, avoiding a Range request at EOF and ensuring
+the final image is checked through the normal finished callback. The manifest
+validator independently rejects zero-sized images and signed sizes larger than
+the secondary slot before this decision runs.
+
 On first boot of a candidate image, the autonomous worker allows at most ten
 minutes for persistent queue init, local non-trial provisioning, battery and
 charger health sampling, and one authenticated production telemetry ACK. Only

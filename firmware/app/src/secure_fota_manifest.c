@@ -137,6 +137,24 @@ bool gl_fota_same_offer(const uint8_t a[GL_FOTA_MANIFEST_WIRE_SIZE],
 	return a != NULL && b != NULL && memcmp(a, b, GL_FOTA_MANIFEST_WIRE_SIZE) == 0;
 }
 
+gl_fota_stream_action gl_fota_stream_decide(gl_fota_binding_state binding,
+						    size_t offset, size_t image_size)
+{
+	/* Never treat a complete or overrun offset as resumable. Restarting also
+	 * avoids relying on NCS behavior for a Range request at EOF (offset == size). */
+	if (image_size == 0u || offset >= image_size ||
+	    (binding != GL_FOTA_BINDING_MISSING && binding != GL_FOTA_BINDING_EXACT)) {
+		return GL_FOTA_STREAM_RESET_AND_START;
+	}
+	if (binding == GL_FOTA_BINDING_EXACT && offset > 0u) {
+		return GL_FOTA_STREAM_RESUME;
+	}
+	if (offset > 0u) {
+		return GL_FOTA_STREAM_RESET_AND_START;
+	}
+	return GL_FOTA_STREAM_START;
+}
+
 bool gl_fota_artifact_path(const uint8_t digest[32], char *out, size_t out_size)
 {
 	static const char hex[] = "0123456789abcdef";
