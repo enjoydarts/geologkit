@@ -6,6 +6,9 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 
 const current = new Date().toISOString().slice(0, 7);
+const carriedDate = new Date(`${current}-01T00:00:00Z`);
+carriedDate.setUTCMonth(carriedDate.getUTCMonth() - 1);
+const carriedFrom = carriedDate.toISOString().slice(0, 7);
 const now = Date.now();
 const device = 'synthetic-logger';
 const secondDevice = 'synthetic-logger-2';
@@ -43,6 +46,7 @@ function fixture(month) {
     forecast_reference: false,
     forecast_cost_jpy: month === current ? 385 : null,
     forecast_overage_fee_jpy: month === current ? 0 : null,
+    carried_from_month: month === current ? carriedFrom : null,
     basic_fee_jpy: 385,
     bytes_per_mb: 1000000,
     today: month === current ? day(11, 1500000, 'provisional') : null,
@@ -74,6 +78,7 @@ function fixture(month) {
     reference_forecast_bytes: month === current ? 72000000 : null,
     forecast_cost_jpy: null,
     forecast_overage_fee_jpy: null,
+    carried_from_month: null,
     forecast_method: null,
     basic_fee_jpy: null,
     bytes_per_mb: null,
@@ -186,6 +191,7 @@ try {
   const body = await panel.innerText();
   const forecastPanel = panel.getByRole('region', { name: '月末予測' }).first();
   const normalForecast = await forecastPanel.innerText();
+  assert.ok(body.includes(`契約設定を ${carriedFrom.replace('-', '年')}月から引き継いでいます。`));
   for (const value of ['93 MB', '予測使用率 18.6%', '¥385', '超過料 ¥0'])
     assert.ok(normalForecast.includes(value), `normal forecast contains ${value}`);
   assert.ok(normalForecast.includes('現在のペース'), 'complete data uses the normal forecast');

@@ -65,6 +65,134 @@ describe('SORACOM usage shared D1 service', () => {
     const feb = monthBounds('2028-02');
     expect(feb.to - feb.from).toBe(29 * DAY);
   });
+  it('carries an explicitly verified plan into active UTC months without overwriting explicit plans', async () => {
+    const { db, sqlite } = soracomFixture();
+    const carry = lineConfig({
+      plans: [
+        {
+          month: '2026-01',
+          quota_mb: 500,
+          bytes_per_mb: 1000000,
+          basic_fee_jpy: 385,
+          overage_unit_mb: 500,
+          overage_unit_fee_jpy: 110,
+          verified: true,
+          carry_forward: true,
+        },
+      ],
+    });
+    const lines = parseSoracomConfig(config(carry)).lines;
+    await registerSoracomLines(db, lines, Date.parse('2026-02-01T08:59:59+09:00'));
+    expect(
+      sqlite.prepare("SELECT COUNT(*) AS n FROM soracom_line_plans WHERE month='2026-02'").get(),
+    ).toMatchObject({ n: 0 });
+    await registerSoracomLines(db, lines, Date.parse('2026-02-01T00:00:00Z'));
+    await registerSoracomLines(db, lines, Date.parse('2026-02-01T01:00:00Z'));
+    expect(
+      sqlite
+        .prepare(
+          "SELECT month,carried_from_month,carry_forward FROM soracom_line_plans WHERE month='2026-02'",
+        )
+        .get(),
+    ).toMatchObject({
+      month: '2026-02',
+      carried_from_month: '2026-01',
+      carry_forward: 1,
+    });
+    expect(
+      (
+        await getSimUsage(
+          db,
+          'owner',
+          device,
+          '2026-02',
+          false,
+          config(carry),
+          Date.parse('2026-02-01T01:00:00Z'),
+        )
+      ).lines[0],
+    ).toMatchObject({ carried_from_month: '2026-01', basic_fee_jpy: 385, cap_bytes: 500000000 });
+    await registerSoracomLines(db, lines, Date.parse('2026-03-01T00:00:00Z'));
+    expect(
+      sqlite
+        .prepare("SELECT carried_from_month FROM soracom_line_plans WHERE month='2026-03'")
+        .get(),
+    ).toMatchObject({
+      carried_from_month: '2026-01',
+    });
+    const explicit = lineConfig({
+      plans: [
+        ...carry.plans,
+        {
+          month: '2026-04',
+          quota_mb: 1000,
+          bytes_per_mb: 1000000,
+          basic_fee_jpy: 500,
+          verified: true,
+          carry_forward: true,
+        },
+      ],
+    });
+    await registerSoracomLines(
+      db,
+      parseSoracomConfig(config(explicit)).lines,
+      Date.parse('2026-04-03T00:00:00Z'),
+    );
+    expect(
+      sqlite
+        .prepare("SELECT quota_mb,carried_from_month FROM soracom_line_plans WHERE month='2026-04'")
+        .get(),
+    ).toMatchObject({ quota_mb: 1000, carried_from_month: null });
+    const stopped = lineConfig({
+      plans: [{ ...carry.plans[0]!, month: '2026-05', carry_forward: false }],
+    });
+    await registerSoracomLines(
+      db,
+      parseSoracomConfig(config(stopped)).lines,
+      Date.parse('2026-05-01T00:00:00Z'),
+    );
+    await registerSoracomLines(
+      db,
+      parseSoracomConfig(config(stopped)).lines,
+      Date.parse('2026-06-01T00:00:00Z'),
+    );
+    expect(
+      sqlite.prepare("SELECT COUNT(*) AS n FROM soracom_line_plans WHERE month='2026-06'").get(),
+    ).toMatchObject({ n: 0 });
+  });
+  it('does not inherit from a removed, unverified, or ended plan', async () => {
+    const { db, sqlite } = soracomFixture();
+    const plan = { ...lineConfig().plans[0]!, carry_forward: true };
+    const rollover = Date.parse('2026-02-01T00:00:00Z');
+    const valid = config(lineConfig({ plans: [plan] }));
+    await registerSoracomLines(db, parseSoracomConfig(valid).lines, monthStart);
+    await registerSoracomLines(
+      db,
+      parseSoracomConfig(config(lineConfig({ plans: [] }))).lines,
+      rollover,
+    );
+    expect(
+      sqlite.prepare("SELECT COUNT(*) AS n FROM soracom_line_plans WHERE month='2026-02'").get(),
+    ).toMatchObject({ n: 0 });
+    expect(
+      parseSoracomConfig(config(lineConfig({ plans: [{ ...plan, verified: false }] }))).error,
+    ).toBe('invalid_configuration');
+    await registerSoracomLines(
+      db,
+      parseSoracomConfig(
+        config(
+          lineConfig({
+            plans: [plan],
+            assignments: [{ device_id: device, from_ms: monthStart, to_ms: rollover }],
+          }),
+        ),
+      ).lines,
+      rollover,
+    );
+    expect(
+      sqlite.prepare("SELECT COUNT(*) AS n FROM soracom_line_plans WHERE month='2026-02'").get(),
+    ).toMatchObject({ n: 0 });
+  });
   it('rejects duplicate SIM keys and overlapping assignments, while disabled ignores invalid secrets', () => {
     expect(
       parseSoracomConfig({ SORACOM_USAGE_ENABLED: 'false', SORACOM_USAGE_CONFIG: 'bad' }).enabled,

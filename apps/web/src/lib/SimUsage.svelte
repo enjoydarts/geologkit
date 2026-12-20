@@ -27,6 +27,7 @@
     reference_forecast_bytes?: number | null;
     forecast_cost_jpy?: number | null;
     forecast_overage_fee_jpy?: number | null;
+    carried_from_month?: string | null;
     forecast_method: 'remaining_time' | 'calendar_average' | null;
     forecast_reference: boolean;
     basic_fee_jpy: number | null;
@@ -156,6 +157,11 @@
           <h4>{line.display_name}</h4>
           <span class:warning={line.status !== 'ok'} class="state">{stateLabel(line.status)}</span>
         </div>
+        {#if line.carried_from_month}
+          <p class="muted usage-note">
+            契約設定を {line.carried_from_month.replace('-', '年')}月から引き継いでいます。
+          </p>
+        {/if}
         <div class="usage-hero">
           <div>
             <span class="muted">

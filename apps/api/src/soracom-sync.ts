@@ -245,13 +245,13 @@ export async function syncSoracomUsage(
   const config = parseSoracomConfig(env);
   if (!config.enabled) return { status: 'disabled', synced: 0, failed: 0 };
   if (config.error) return { status: config.error, synced: 0, failed: 0 };
+  const clock = dependencies.clock ?? Date.now;
+  const now = clock();
   try {
-    await registerSoracomLines(env.DB, config.lines);
+    await registerSoracomLines(env.DB, config.lines, now);
   } catch {
     return { status: 'invalid_configuration', synced: 0, failed: 0 };
   }
-  const clock = dependencies.clock ?? Date.now,
-    now = clock();
   const month = monthBounds(undefined, now),
     prior = monthBounds(undefined, month.from - 1);
   let lines = config.lines.filter((line) =>

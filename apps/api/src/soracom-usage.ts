@@ -27,6 +27,7 @@ const planSchema = z
       .max(1_000_000_000)
       .nullable()
       .default(null),
+    carry_forward: z.boolean().default(false),
     verified: z.boolean(),
   })
   .refine((p) => p.bytes_per_mb === null || Number.isSafeInteger(p.quota_mb * p.bytes_per_mb))
@@ -35,6 +36,9 @@ const planSchema = z
     (p) =>
       p.overage_unit_mb === null ||
       (p.bytes_per_mb !== null && Number.isSafeInteger(p.overage_unit_mb * p.bytes_per_mb)),
+  )
+  .refine(
+    (p) => !p.carry_forward || (p.verified && p.bytes_per_mb !== null && p.basic_fee_jpy !== null),
   );
 const lineSchema = z.strictObject({
   line_key: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),
@@ -89,6 +93,7 @@ const lineOutputSchema = z.object({
   reference_forecast_bytes: amount,
   forecast_overage_fee_jpy: amount,
   forecast_cost_jpy: amount,
+  carried_from_month: monthValue.nullable(),
   basic_fee_jpy: amount,
   bytes_per_mb: byteCount,
   today: dailySchema.nullable(),
@@ -203,7 +208,7 @@ async function bindingFingerprint(line: SoracomLine) {
 
 /** Persist only internal lineage and plan settings. Closing an existing open
  * interval is allowed; past assignments cannot be rewritten or deleted. */
-export async function registerSoracomLines(db: D1Database, lines: SoracomLine[]) {
+export async function registerSoracomLines(db: D1Database, lines: SoracomLine[], now = Date.now()) {
   if (!lines.length) return;
   const ids = [...new Set(lines.flatMap((line) => line.assignments.map((a) => a.device_id)))];
   const devices = await db
@@ -259,7 +264,7 @@ export async function registerSoracomLines(db: D1Database, lines: SoracomLine[])
       statements.push(
         db
           .prepare(
-            'INSERT INTO soracom_line_plans(line_key,month,quota_mb,bytes_per_mb,basic_fee_jpy,verified,overage_unit_mb,overage_unit_fee_jpy) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(line_key,month) DO UPDATE SET quota_mb=excluded.quota_mb,bytes_per_mb=excluded.bytes_per_mb,basic_fee_jpy=excluded.basic_fee_jpy,verified=excluded.verified,overage_unit_mb=excluded.overage_unit_mb,overage_unit_fee_jpy=excluded.overage_unit_fee_jpy',
+            'INSERT INTO soracom_line_plans(line_key,month,quota_mb,bytes_per_mb,basic_fee_jpy,verified,overage_unit_mb,overage_unit_fee_jpy,carry_forward,carried_from_month) VALUES(?,?,?,?,?,?,?,?,?,NULL) ON CONFLICT(line_key,month) DO UPDATE SET quota_mb=excluded.quota_mb,bytes_per_mb=excluded.bytes_per_mb,basic_fee_jpy=excluded.basic_fee_jpy,verified=excluded.verified,overage_unit_mb=excluded.overage_unit_mb,overage_unit_fee_jpy=excluded.overage_unit_fee_jpy,carry_forward=excluded.carry_forward,carried_from_month=NULL',
           )
           .bind(
             line.line_key,
@@ -270,8 +275,36 @@ export async function registerSoracomLines(db: D1Database, lines: SoracomLine[])
             plan.verified ? 1 : 0,
             plan.overage_unit_mb,
             plan.overage_unit_fee_jpy,
+            plan.carry_forward ? 1 : 0,
           ),
       );
+    const currentBounds = monthBounds(undefined, now);
+    const current = currentBounds.month;
+    const active = line.assignments.some((assignment) =>
+      overlap(assignment, { from_ms: currentBounds.from, to_ms: currentBounds.to }),
+    );
+    if (!active || line.plans.some((plan) => plan.month === current)) continue;
+    const source = [...line.plans]
+      .filter((plan) => plan.month < current)
+      .sort((a, b) => b.month.localeCompare(a.month))[0];
+    if (!source?.carry_forward) continue;
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO soracom_line_plans(line_key,month,quota_mb,bytes_per_mb,basic_fee_jpy,verified,overage_unit_mb,overage_unit_fee_jpy,carry_forward,carried_from_month)
+           VALUES(?,?,?,?,?,1,?,?,1,?) ON CONFLICT(line_key,month) DO NOTHING`,
+        )
+        .bind(
+          line.line_key,
+          current,
+          source.quota_mb,
+          source.bytes_per_mb,
+          source.basic_fee_jpy,
+          source.overage_unit_mb,
+          source.overage_unit_fee_jpy,
+          source.month,
+        ),
+    );
   }
   // Close all previous open assignments before inserting new ones across lines.
   await db.batch([...statements, ...closures, ...changes]);
@@ -296,6 +329,7 @@ type StoredPlan = {
   basic_fee_jpy: number | null;
   overage_unit_mb: number | null;
   overage_unit_fee_jpy: number | null;
+  carried_from_month: string | null;
   verified: number;
 };
 const dayOf = (time: number) => Math.floor(time / DAY_MS) * DAY_MS;
@@ -488,7 +522,7 @@ export async function getSimUsage(
         .bind(lineKey),
       db
         .prepare(
-          'SELECT quota_mb,bytes_per_mb,basic_fee_jpy,verified,overage_unit_mb,overage_unit_fee_jpy FROM soracom_line_plans WHERE line_key=? AND month=?',
+          'SELECT quota_mb,bytes_per_mb,basic_fee_jpy,verified,overage_unit_mb,overage_unit_fee_jpy,carried_from_month FROM soracom_line_plans WHERE line_key=? AND month=?',
         )
         .bind(lineKey, selected.month),
     ]);
@@ -587,6 +621,7 @@ export async function getSimUsage(
       ...metrics,
       cap_bytes: cap,
       basic_fee_jpy: plan?.verified ? plan.basic_fee_jpy : null,
+      carried_from_month: plan?.carried_from_month ?? null,
       bytes_per_mb: plan?.verified ? plan.bytes_per_mb : null,
       today:
         daily.find((row) => row.day === new Date(dayOf(now)).toISOString().slice(0, 10)) ?? null,
