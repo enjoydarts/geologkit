@@ -181,14 +181,12 @@ describe('Japanese reverse geocoding', () => {
     vi.unstubAllGlobals();
     vi.stubGlobal(
       'fetch',
-      vi
-        .fn<typeof fetch>()
-        .mockResolvedValue(
-          new Response(null, {
-            status: 302,
-            headers: { Location: 'https://other.example/private' },
-          }),
-        ),
+      vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(null, {
+          status: 302,
+          headers: { Location: 'https://other.example/private' },
+        }),
+      ),
     );
     const second = await fixture();
     const redirect = await second.call({}, '00000000-0000-4000-8000-000000000103');
