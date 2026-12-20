@@ -824,6 +824,18 @@ static void uplink_worker(void *a, void *b, void *c)
             }
             if (rc) break;
             drained += upload_batch_count;
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+            /* Apply owner controls once during a successful LTE session, even
+             * when a large backlog requires additional upload batches. */
+            if (sent == 0 && !provision.trial_only && gl_provision_is_started() && atomic_get(&power_upload_allowed)) {
+                int config_rc = gl_device_config_remote_sync(&provision, &response, active_boot_nonce);
+                struct gl_device_config applied;
+                gl_device_config_get(&applied);
+                printk("GEOLOGKIT_CONFIG {\"status\":\"sync\",\"code\":%d,\"version\":%u}\n", config_rc, applied.applied_version);
+                if (atomic_get(&power_upload_allowed) && gl_provision_is_started())
+                    (void)gl_led_remote_sync(&provision, &response);
+            }
+#endif
             if (sent + 1 == limit) break;
             if (limit > normal_limit) continue;
             rc = peek_next(&provision);
@@ -832,12 +844,6 @@ static void uplink_worker(void *a, void *b, void *c)
         }
 #if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
         if (!rc && gl_provision_is_started() && atomic_get(&power_upload_allowed)) enroll_identity(&provision);
-#endif
-#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
-        if (!rc && !provision.trial_only && gl_provision_is_started() && atomic_get(&power_upload_allowed))
-            (void)gl_device_config_remote_sync(&provision, &response, active_boot_nonce);
-        if (!rc && !provision.trial_only && gl_provision_is_started() && atomic_get(&power_upload_allowed))
-            (void)gl_led_remote_sync(&provision, &response);
 #endif
 #if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
         if (rc == 0 && location_fallback_ready && !provision.trial_only &&

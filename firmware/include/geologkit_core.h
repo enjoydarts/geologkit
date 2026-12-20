@@ -51,7 +51,19 @@ typedef struct {
     double norm_peak;
     bool has_samples;
     bool partial;
+    const char *motion_state; /* optional: moving, stationary, unknown */
 } gl_motion_telemetry_summary;
+typedef struct {
+    const char *event_type;
+    uint64_t start_monotonic_ms;
+    uint64_t end_monotonic_ms;
+    double peak_accel_mps2;
+    double threshold_mps2;
+    bool has_peak_accel;
+    bool has_threshold;
+    bool partial;
+    bool uncalibrated;
+} gl_motion_telemetry_event;
 typedef struct { double temperature_c, humidity_pct, pressure_hpa; bool has_temperature, has_humidity, has_pressure; const char *status; } gl_environment;
 /* The nPM13xx sensor API returns current in amperes; telemetry is in mA. */
 static inline double gl_power_current_a_to_ma(double current_a)
@@ -67,6 +79,8 @@ typedef struct {
     uint32_t elapsed_battery_only_s;
     bool has_policy_version, has_current_sample_count;
     bool has_elapsed_battery_only_s;
+    uint32_t config_version, gps_interval_s, env_interval_s, upload_interval_s;
+    bool has_config_version, has_schedule;
     const char *quality_flags[8];
     size_t quality_flag_count;
     bool enabled;
@@ -95,5 +109,11 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
                     const gl_health *health, char *output, size_t capacity, size_t *written);
 int gl_encode_motion_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
                            const gl_motion_telemetry_summary *summary,
+                           char *output, size_t capacity, size_t *written);
+/* Encodes one summary plus up to two event records with consecutive IDs. */
+int gl_encode_motion_batch_with_events(gl_batch_encoder *encoder,
+                           const gl_observation_time *time,
+                           const gl_motion_telemetry_summary *summary,
+                           const gl_motion_telemetry_event *events, size_t event_count,
                            char *output, size_t capacity, size_t *written);
 #endif

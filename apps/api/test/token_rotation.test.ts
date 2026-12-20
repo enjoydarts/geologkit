@@ -235,7 +235,11 @@ describe('device token rotation', () => {
     try {
       const devicePath = `/api/devices/${device}/config`;
       const initial = await (await request(devicePath, 'owner-token')).json();
-      expect(initial).toMatchObject({ version: 1, automatic_enabled: false });
+      expect(initial).toMatchObject({
+        version: 1,
+        automatic_enabled: false,
+        high_accuracy_until_ms: 0,
+      });
 
       const saved = await request(
         devicePath,
@@ -265,6 +269,7 @@ describe('device token rotation', () => {
         'PUT',
         {
           mode: 'normal_moving',
+          automatic_enabled: true,
           gps_interval_s: 30,
           env_interval_s: 60,
           upload_interval_s: 3601,
@@ -275,6 +280,82 @@ describe('device token rotation', () => {
         { 'If-Match': '"2"' },
       );
       expect(invalidInterval.status).toBe(422);
+      const beforeHighAccuracy = Date.now();
+      const highAccuracy = await request(
+        devicePath,
+        'owner-token',
+        'PUT',
+        {
+          mode: 'high_accuracy',
+          gps_interval_s: 5,
+          env_interval_s: 30,
+          upload_interval_s: 60,
+          fallback_cooldown_s: 900,
+          daily_fallback_budget: 40,
+          monthly_fallback_budget: 1200,
+        },
+        { 'If-Match': '"2"' },
+      );
+      const highAccuracyConfig = await highAccuracy.json();
+      expect(highAccuracy.status).toBe(200);
+      expect(highAccuracyConfig.high_accuracy_until_ms).toBeGreaterThanOrEqual(
+        beforeHighAccuracy + 3600000,
+      );
+      expect(highAccuracyConfig.high_accuracy_until_ms).toBeLessThanOrEqual(Date.now() + 3600000);
+      const tooShort = await request(
+        devicePath,
+        'owner-token',
+        'PUT',
+        {
+          mode: 'high_accuracy',
+          high_accuracy_duration_s: 299,
+          gps_interval_s: 5,
+          env_interval_s: 30,
+          upload_interval_s: 60,
+          fallback_cooldown_s: 900,
+          daily_fallback_budget: 40,
+          monthly_fallback_budget: 1200,
+        },
+        { 'If-Match': '"3"' },
+      );
+      expect(tooShort.status).toBe(422);
+      const durationOnNormal = await request(
+        devicePath,
+        'owner-token',
+        'PUT',
+        {
+          mode: 'normal_moving',
+          high_accuracy_duration_s: 300,
+          gps_interval_s: 30,
+          env_interval_s: 60,
+          upload_interval_s: 300,
+          fallback_cooldown_s: 900,
+          daily_fallback_budget: 40,
+          monthly_fallback_budget: 1200,
+        },
+        { 'If-Match': '"3"' },
+      );
+      expect(durationOnNormal.status).toBe(422);
+      const normal = await request(
+        devicePath,
+        'owner-token',
+        'PUT',
+        {
+          mode: 'normal_moving',
+          automatic_enabled: true,
+          gps_interval_s: 30,
+          env_interval_s: 60,
+          upload_interval_s: 300,
+          fallback_cooldown_s: 900,
+          daily_fallback_budget: 40,
+          monthly_fallback_budget: 1200,
+        },
+        { 'If-Match': '"3"' },
+      );
+      expect(await normal.json()).toMatchObject({
+        mode: 'normal_moving',
+        high_accuracy_until_ms: 0,
+      });
       expect(
         (await (await request(`/v1/devices/${device}/config`, oldToken)).json()).automatic_enabled,
       ).toBe(true);
@@ -432,11 +513,27 @@ describe('telemetry ingestion against SQLite', () => {
         observed_at_ms: null,
         time_quality: 'unknown',
       };
+      const motionEvent2 = {
+        ...motionEvent,
+        id: 'motion-event-2',
+        observed_at_ms: now - 200,
+        monotonic_ms: 900,
+        data: {
+          event_type: 'motion_started',
+          start_monotonic_ms: 700,
+          end_monotonic_ms: 900,
+          peak_accel_mps2: null,
+          threshold_mps2: null,
+          capture_id: null,
+          quality_flags: [],
+          algorithm_version: 'bounded-window-v1',
+        },
+      };
       const batch = {
         schema_version: 1,
         batch_id: 'motion-enabled',
         firmware_version: 'test',
-        records: [motion, untimed, motionEvent, untimedMotionEvent],
+        records: [motion, untimed, motionEvent, untimedMotionEvent, motionEvent2],
       };
       const post = () =>
         enabled.request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', batch);
@@ -446,6 +543,7 @@ describe('telemetry ingestion against SQLite', () => {
         'motion-unknown',
         'motion-event-1',
         'motion-event-unknown',
+        'motion-event-2',
       ]);
       const summary = await (
         await enabled.request(`/api/devices/${device}/summary`, 'owner-token')
@@ -458,10 +556,20 @@ describe('telemetry ingestion against SQLite', () => {
       const page = await (await enabled.request(path, 'owner-token')).json();
       expect(page.records.map((r: { id: string }) => r.id)).toEqual(['motion-1']);
       expect(page.next_cursor).toBeNull();
-      const eventPath = `/api/devices/${device}/motion/events?from=${now - 1000}&to=${now}`;
+      const eventPath = `/api/devices/${device}/motion/events?from=${now - 1000}&to=${now}&limit=1&order=desc`;
       const eventPage = await (await enabled.request(eventPath, 'owner-token')).json();
       expect(eventPage.records).toHaveLength(1);
-      expect(eventPage.records[0]).toMatchObject({
+      expect(eventPage.records[0].id).toBe('motion-event-2');
+      expect(eventPage.next_cursor).toEqual(expect.any(String));
+      const nextEventPage = await (
+        await enabled.request(
+          `${eventPath}&cursor=${encodeURIComponent(eventPage.next_cursor)}`,
+          'owner-token',
+        )
+      ).json();
+      expect(nextEventPage.records).toHaveLength(1);
+      expect(nextEventPage.next_cursor).toBeNull();
+      expect(nextEventPage.records[0]).toMatchObject({
         id: 'motion-event-1',
         data: {
           event_type: 'high_accel',

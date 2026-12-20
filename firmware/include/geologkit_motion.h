@@ -41,6 +41,39 @@ typedef struct {
     double coverage_pct;
 } gl_motion_summary;
 
+typedef enum { GL_MOTION_UNKNOWN = 0, GL_MOTION_MOVING, GL_MOTION_STATIONARY } gl_motion_state;
+typedef struct {
+    gl_motion_state state;
+    uint32_t quiet_windows;
+    uint64_t quiet_since_ms;
+    uint64_t last_window_end_ms;
+    uint64_t last_shock_ms;
+    bool has_shock;
+} gl_motion_classifier;
+typedef struct {
+    bool gnss_fresh;
+    double gnss_speed_mps;
+    uint64_t gnss_observed_ms;
+    uint64_t window_start_ms;
+    uint64_t window_end_ms;
+} gl_motion_context;
+typedef struct {
+    gl_motion_state state;
+    bool state_changed;
+    bool emit_motion_started;
+    bool emit_stationary_candidate;
+    bool emit_high_accel;
+    double dynamic_rms_mps2;
+} gl_motion_decision;
+
+/* Classifies bounded summaries only. Stationary needs two quiet windows and
+ * fresh GNSS <=0.3m/s. Without fresh GNSS, quiet data remains unknown. */
+void gl_motion_classifier_init(gl_motion_classifier *classifier);
+int gl_motion_classify_window(gl_motion_classifier *classifier,
+                              const gl_motion_summary *summary,
+                              const gl_motion_context *context,
+                              gl_motion_decision *decision);
+
 /* max_samples is clamped to GL_MOTION_MAX_SAMPLES. A zero window duration
  * disables coverage reporting; a zero nominal ODR also disables coverage. */
 int gl_motion_init(gl_motion_stats *stats, uint32_t max_samples,

@@ -105,3 +105,90 @@ int gl_motion_finish(const gl_motion_stats *stats, gl_motion_summary *summary)
     }
     return 0;
 }
+
+void gl_motion_classifier_init(gl_motion_classifier *classifier)
+{
+    if (classifier != NULL) memset(classifier, 0, sizeof(*classifier));
+}
+
+static bool summary_valid_for_state(const gl_motion_summary *s,
+                                    const gl_motion_context *c,
+                                    double *dynamic_rms)
+{
+    double variance_sum = 0.0;
+    if (!s || !c || !s->has_samples || s->sample_count < 8u ||
+        c->window_start_ms >= c->window_end_ms ||
+        c->window_end_ms - c->window_start_ms > 10000u ||
+        s->last_timestamp_ms < s->first_timestamp_ms ||
+        s->last_timestamp_ms - s->first_timestamp_ms < 2000u ||
+        s->first_timestamp_ms < c->window_start_ms ||
+        s->last_timestamp_ms > c->window_end_ms || s->drop_count > s->sample_count / 2u) return false;
+    for (size_t i = 0; i < 3u; ++i) {
+        if (!isfinite(s->population_variance[i]) || s->population_variance[i] < 0.0) return false;
+        variance_sum += s->population_variance[i];
+    }
+    *dynamic_rms = sqrt(variance_sum);
+    return isfinite(*dynamic_rms) && *dynamic_rms <= 200.0;
+}
+
+int gl_motion_classify_window(gl_motion_classifier *classifier,
+                              const gl_motion_summary *summary,
+                              const gl_motion_context *context,
+                              gl_motion_decision *decision)
+{
+    double rms = 0.0;
+    bool valid;
+    gl_motion_state prior_state;
+    if (!classifier || !summary || !context || !decision ||
+        context->window_start_ms >= context->window_end_ms ||
+        (classifier->last_window_end_ms && context->window_start_ms < classifier->last_window_end_ms) ||
+        (context->gnss_fresh && (!isfinite(context->gnss_speed_mps) || context->gnss_speed_mps < 0.0 || context->gnss_speed_mps > 100.0 ||
+         context->gnss_observed_ms < context->window_start_ms || context->gnss_observed_ms > context->window_end_ms))) return -1;
+    memset(decision, 0, sizeof(*decision));
+    prior_state = classifier->state;
+    valid = summary_valid_for_state(summary, context, &rms);
+    decision->dynamic_rms_mps2 = valid ? rms : 0.0;
+    if (valid && context->gnss_fresh && context->gnss_speed_mps >= 1.0) {
+        decision->emit_motion_started = classifier->state != GL_MOTION_MOVING;
+        classifier->state = GL_MOTION_MOVING;
+        classifier->quiet_windows = 0u;
+        classifier->quiet_since_ms = 0u;
+    } else if (valid && rms >= 0.70) {
+        decision->emit_motion_started = classifier->state != GL_MOTION_MOVING;
+        classifier->state = GL_MOTION_MOVING;
+        classifier->quiet_windows = 0u;
+        classifier->quiet_since_ms = 0u;
+    } else if (valid && context->gnss_fresh && context->gnss_speed_mps <= 0.30 && rms <= 0.15) {
+        if (classifier->quiet_windows == 0u ||
+            context->window_start_ms > classifier->last_window_end_ms + 120000u) {
+            classifier->quiet_since_ms = context->window_start_ms;
+            classifier->quiet_windows = 1u;
+        } else if (classifier->quiet_windows < UINT32_MAX) {
+            classifier->quiet_windows++;
+        }
+        if (classifier->quiet_windows >= 2u &&
+            context->window_end_ms - classifier->quiet_since_ms >= 60000u &&
+            classifier->state != GL_MOTION_STATIONARY) {
+            classifier->state = GL_MOTION_STATIONARY;
+            decision->emit_stationary_candidate = true;
+        }
+    } else if (!valid || !context->gnss_fresh) {
+        classifier->quiet_windows = 0u;
+        classifier->quiet_since_ms = 0u;
+        if (!valid || rms < 0.70) classifier->state = GL_MOTION_UNKNOWN;
+    } else {
+        classifier->quiet_windows = 0u;
+        classifier->quiet_since_ms = 0u;
+        if (classifier->state == GL_MOTION_STATIONARY) classifier->state = GL_MOTION_UNKNOWN;
+    }
+    if (valid && summary->norm_peak >= 19.6133 &&
+        (!classifier->has_shock || context->window_end_ms >= classifier->last_shock_ms + 10000u)) {
+        decision->emit_high_accel = true;
+        classifier->last_shock_ms = context->window_end_ms;
+        classifier->has_shock = true;
+    }
+    decision->state_changed = classifier->state != prior_state;
+    decision->state = classifier->state;
+    classifier->last_window_end_ms = context->window_end_ms;
+    return 0;
+}

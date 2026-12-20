@@ -1,6 +1,7 @@
 #include "gnss.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdint.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
@@ -16,6 +17,7 @@ static struct nrf_modem_gnss_pvt_data_frame completed_pvt;
 static int completed_error;
 static int64_t capture_deadline_ms;
 static struct nrf_modem_gnss_pvt_data_frame tracking_pvt;
+static uint64_t tracking_pvt_monotonic_ms;
 static atomic_t tracking_sequence;
 static atomic_t tracking_consumed;
 static atomic_t tracking_blocked;
@@ -41,6 +43,7 @@ static void gnss_event_handler(int event)
 		k_spinlock_key_t key = k_spin_lock(&tracking_lock);
 		if (atomic_get(&capture_state) == TRACKING_RUNNING) {
 			tracking_pvt = pvt;
+			tracking_pvt_monotonic_ms = (uint64_t)k_uptime_get();
 			atomic_inc(&tracking_sequence);
 		}
 		k_spin_unlock(&tracking_lock, key);
@@ -58,6 +61,7 @@ static void copy_fix(const struct nrf_modem_gnss_pvt_data_frame *pvt, struct gl_
 	fix->latitude = pvt->latitude;
 	fix->longitude = pvt->longitude;
 	fix->accuracy_m = pvt->accuracy;
+	fix->speed_mps = pvt->speed;
 	fix->year = pvt->datetime.year;
 	fix->month = pvt->datetime.month;
 	fix->day = pvt->datetime.day;
@@ -174,6 +178,12 @@ int gl_gnss_tracking_start(void)
 	atomic_set(&tracking_sequence, 0);
 	atomic_set(&tracking_consumed, 0);
 	atomic_set(&tracking_blocked, 0);
+	{
+		k_spinlock_key_t key = k_spin_lock(&tracking_lock);
+		tracking_pvt = (struct nrf_modem_gnss_pvt_data_frame){0};
+		tracking_pvt_monotonic_ms = 0;
+		k_spin_unlock(&tracking_lock, key);
+	}
 	int err = tracking_engine_start();
 	if (err < 0) {
 		atomic_set(&capture_state, CAPTURE_IDLE);
@@ -196,6 +206,7 @@ int gl_gnss_tracking_poll(struct gl_gnss_fix *fix)
 		return 0;
 	}
 	struct nrf_modem_gnss_pvt_data_frame pvt = tracking_pvt;
+	uint64_t captured_ms = tracking_pvt_monotonic_ms;
 	atomic_set(&tracking_consumed, seq);
 	k_spin_unlock(&tracking_lock, key);
 	if (pvt.flags & NRF_MODEM_GNSS_PVT_FLAG_FIX_VALID) copy_fix(&pvt, fix);
@@ -210,12 +221,38 @@ int gl_gnss_tracking_poll(struct gl_gnss_fix *fix)
 				++fix->satellites_used;
 		}
 	}
+	fix->pvt_monotonic_ms = captured_ms;
+	return 1;
+}
+
+int gl_gnss_tracking_speed_snapshot(double *speed_mps, uint64_t *pvt_monotonic_ms)
+{
+	if (!speed_mps || !pvt_monotonic_ms || atomic_get(&capture_state) != TRACKING_RUNNING) return 0;
+	k_spinlock_key_t key = k_spin_lock(&tracking_lock);
+	struct nrf_modem_gnss_pvt_data_frame pvt = tracking_pvt;
+	uint64_t captured_ms = tracking_pvt_monotonic_ms;
+	k_spin_unlock(&tracking_lock, key);
+	uint64_t now_ms = (uint64_t)k_uptime_get();
+	if (!(pvt.flags & NRF_MODEM_GNSS_PVT_FLAG_FIX_VALID) || !captured_ms ||
+	    now_ms < captured_ms || now_ms - captured_ms > 5000u ||
+	    !isfinite(pvt.accuracy) || pvt.accuracy < 0.0f || pvt.accuracy > 50.0f ||
+	    !isfinite(pvt.speed) || pvt.speed < 0.0f || pvt.speed > 100.0f ||
+	    !isfinite(pvt.speed_accuracy) || pvt.speed_accuracy < 0.0f || pvt.speed_accuracy > 0.5f) return 0;
+	*speed_mps = pvt.speed;
+	*pvt_monotonic_ms = captured_ms;
 	return 1;
 }
 
 int gl_gnss_tracking_resume(void)
 {
 	if (!atomic_cas(&capture_state, TRACKING_PAUSED, TRACKING_RUNNING)) return -EINVAL;
+	{
+		k_spinlock_key_t key = k_spin_lock(&tracking_lock);
+		tracking_pvt = (struct nrf_modem_gnss_pvt_data_frame){0};
+		tracking_pvt_monotonic_ms = 0;
+		atomic_set(&tracking_consumed, atomic_get(&tracking_sequence));
+		k_spin_unlock(&tracking_lock, key);
+	}
 	int err = tracking_engine_start();
 	if (err < 0) {
 		atomic_set(&capture_state, TRACKING_PAUSED);

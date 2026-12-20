@@ -15,7 +15,7 @@
 #include "autonomous_uplink.h"
 #include "gnss.h"
 #if defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY)
-extern void gl_motion_telemetry_start(const gl_batch_encoder *encoder);
+#include "motion_telemetry.h"
 #endif
 #endif
 #if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
@@ -32,7 +32,9 @@ extern void gl_motion_telemetry_start(const gl_batch_encoder *encoder);
 #define SAMPLE_PERIOD_SECONDS 60
 #define FUEL_GAUGE_PERIOD_SECONDS 1
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
-#if defined(CONFIG_GEOLOGKIT_STATUS_LED) || defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
+#if defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY) && defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY) && defined(CONFIG_GEOLOGKIT_STATUS_LED)
+#define FIRMWARE_VERSION "0.1.6"
+#elif defined(CONFIG_GEOLOGKIT_STATUS_LED) || defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
 #define FIRMWARE_VERSION "0.1.5"
 #elif defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
 #define FIRMWARE_VERSION "0.1.4"
@@ -107,7 +109,7 @@ static void power_initialize(gl_power_data *power)
     power->requested_mode = "normal_moving";
     power->effective_mode = "normal_moving";
     power->mode_reason = "automatic_policy_disabled";
-    power->policy_version = 2;
+    power->policy_version = 3;
     power->has_policy_version = true;
     power->has_current_sample_count = true;
     power->current_sample_count = 0;
@@ -155,9 +157,34 @@ static void power_apply_policy(gl_health *health)
 #endif
         .soc_known = health->power.has_soc_pct,
         .soc_pct = health->power.soc_pct,
+        .usb_powered = health->power.enabled && strcmp(health->power.power_source, "usb") == 0,
+        .monotonic_ms = (uint64_t)k_uptime_get(),
     };
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED) && defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
     input.automatic_enabled = active_remote_config.automatic_enabled;
+    if (strcmp(active_remote_config.mode, "high_accuracy") == 0) {
+        gl_observation_time clock = { .monotonic_ms = input.monotonic_ms, .time_quality = "unknown" };
+        char run_id[GL_AUTONOMOUS_RUN_ID_SIZE];
+        gl_autonomous_observation(&clock, run_id);
+        input.high_accuracy_expired = !clock.timestamp_known || !active_remote_config.high_accuracy_until_ms ||
+            clock.observed_at_ms >= active_remote_config.high_accuracy_until_ms;
+    }
+#endif
+#if defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY) && defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+    if (input.automatic_enabled && strcmp(input.requested_mode, "normal_moving") == 0) {
+        gl_motion_state_snapshot_data motion;
+        if (gl_motion_state_snapshot(&motion) && input.monotonic_ms >= motion.observed_monotonic_ms) {
+            input.motion_fresh = true;
+            input.motion_age_s = (uint32_t)((input.monotonic_ms - motion.observed_monotonic_ms) / 1000);
+            input.gnss_fresh = motion.gnss_speed_fresh;
+            if (motion.state == GL_MOTION_MOVING) input.motion_state = GL_POWER_MOTION_MOVING;
+            else if (motion.state == GL_MOTION_STATIONARY) {
+                input.motion_state = GL_POWER_MOTION_STATIONARY;
+                /* The classifier requires fresh GNSS and quiet windows spanning at least 60 seconds. */
+                input.stationary_duration_s = 60;
+            }
+        }
+    }
 #endif
     gl_power_policy_result next;
     if (gl_power_policy_update(&power_policy_state, &input, &next) != 0) return;
@@ -166,7 +193,7 @@ static void power_apply_policy(gl_health *health)
     /* Keep manual schedules tied to the device config. The existing power
      * policy still overrides these values for low and critical battery. */
     if (!power_policy.automatic_override && strcmp(active_remote_config.mode, "usb_power") == 0 &&
-        !(health->power.enabled && strcmp(health->power.power_source, "usb") == 0)) {
+        !input.usb_powered) {
         power_policy.effective_mode = "normal_moving";
         power_policy.mode_reason = "usb_power_unavailable";
         power_policy.gnss_interval_s = 30;
@@ -180,11 +207,19 @@ static void power_apply_policy(gl_health *health)
 #endif
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
     gl_autonomous_set_power_policy(power_policy.upload_interval_s, power_policy.upload_allowed,
-        health->power.enabled && strcmp(health->power.power_source, "usb") == 0);
+        input.usb_powered);
 #endif
     health->power.requested_mode = power_policy.requested_mode;
     health->power.effective_mode = power_policy.effective_mode;
     health->power.mode_reason = power_policy.mode_reason;
+    health->power.has_schedule = true;
+    health->power.gps_interval_s = power_policy.gnss_allowed ? power_policy.gnss_interval_s : 0;
+    health->power.env_interval_s = power_policy.environment_interval_s;
+    health->power.upload_interval_s = power_policy.upload_allowed ? power_policy.upload_interval_s : 0;
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED) && defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+    health->power.has_config_version = active_remote_config.applied_version > 0;
+    health->power.config_version = active_remote_config.applied_version;
+#endif
     if (power_policy.warning_active) power_add_flag(&health->power, "battery_warning_20_percent");
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED)
     gl_status_led_set_condition(GL_STATUS_LED_LOW_BATTERY, power_policy.warning_active);

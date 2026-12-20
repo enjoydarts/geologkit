@@ -82,31 +82,54 @@ const timerState = <const T extends string>(keys: readonly T[]) =>
     granted: z.boolean().nullable().optional(),
     ...Object.fromEntries(keys.map((key) => [key, optionalNullable(nonNegative)])),
   });
-const powerData = z.strictObject({
-  battery_current_ma: optionalNullable(z.number().finite()),
-  battery_temp_c: optionalNullable(boundedNumber(-50, 100)),
-  soc_pct: optionalNullable(boundedNumber(0, 100)),
-  soc_quality: z
-    .enum(['measured', 'estimated', 'initializing', 'unavailable', 'stale', 'error'])
-    .optional(),
-  model_id: z.string().max(64).nullable().optional(),
-  power_source: z.enum(['battery', 'usb', 'unknown']).optional(),
-  charging_state: z.enum(['charging', 'not_charging', 'charged', 'unknown']).optional(),
-  elapsed_battery_only_s: counter.max(Number.MAX_SAFE_INTEGER).nullable().optional(),
-  battery_full_capacity_mah: optionalNullable(boundedNumber(0.001, 100000)),
-  charge_delta_estimated_mah: optionalNullable(z.number().finite()),
-  current_sample_count: counter.max(100000).optional(),
-  current_coverage_ratio: optionalNullable(boundedNumber(0, 1)),
-  requested_mode: powerMode.optional(),
-  effective_mode: powerMode.optional(),
-  mode_reason: z.string().max(64).optional(),
-  policy_version: z.number().int().positive().max(65535).optional(),
-  psm: timerState(['tau_s', 'active_time_s'] as const).optional(),
-  edrx: timerState(['cycle_s', 'ptw_s'] as const).optional(),
-  gnss_active_ms: counter.max(Number.MAX_SAFE_INTEGER).nullable().optional(),
-  gnss_blocked_ms: counter.max(Number.MAX_SAFE_INTEGER).nullable().optional(),
-  quality_flags: powerQualityFlags.optional(),
-});
+const powerData = z
+  .strictObject({
+    battery_current_ma: optionalNullable(z.number().finite()),
+    battery_temp_c: optionalNullable(boundedNumber(-50, 100)),
+    soc_pct: optionalNullable(boundedNumber(0, 100)),
+    soc_quality: z
+      .enum(['measured', 'estimated', 'initializing', 'unavailable', 'stale', 'error'])
+      .optional(),
+    model_id: z.string().max(64).nullable().optional(),
+    power_source: z.enum(['battery', 'usb', 'unknown']).optional(),
+    charging_state: z.enum(['charging', 'not_charging', 'charged', 'unknown']).optional(),
+    elapsed_battery_only_s: counter.max(Number.MAX_SAFE_INTEGER).nullable().optional(),
+    battery_full_capacity_mah: optionalNullable(boundedNumber(0.001, 100000)),
+    charge_delta_estimated_mah: optionalNullable(z.number().finite()),
+    current_sample_count: counter.max(100000).optional(),
+    current_coverage_ratio: optionalNullable(boundedNumber(0, 1)),
+    requested_mode: powerMode.optional(),
+    effective_mode: powerMode.optional(),
+    mode_reason: z.string().max(64).optional(),
+    policy_version: z.number().int().positive().max(65535).optional(),
+    config_version: counter.max(Number.MAX_SAFE_INTEGER).optional(),
+    gps_interval_s: counter.max(Number.MAX_SAFE_INTEGER).optional(),
+    env_interval_s: counter.max(Number.MAX_SAFE_INTEGER).optional(),
+    upload_interval_s: counter.max(Number.MAX_SAFE_INTEGER).optional(),
+    psm: timerState(['tau_s', 'active_time_s'] as const).optional(),
+    edrx: timerState(['cycle_s', 'ptw_s'] as const).optional(),
+    gnss_active_ms: counter.max(Number.MAX_SAFE_INTEGER).nullable().optional(),
+    gnss_blocked_ms: counter.max(Number.MAX_SAFE_INTEGER).nullable().optional(),
+    quality_flags: powerQualityFlags.optional(),
+  })
+  .superRefine((v, ctx) => {
+    const cadence = [v.gps_interval_s, v.env_interval_s, v.upload_interval_s];
+    const present = cadence.filter((value) => value !== undefined).length;
+    if (present !== 0 && present !== cadence.length) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['gps_interval_s'],
+        message: 'schedule intervals must be supplied together',
+      });
+    }
+    if (v.config_version !== undefined && present !== cadence.length) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['config_version'],
+        message: 'config version requires an effective schedule',
+      });
+    }
+  });
 const qualityFlags = z
   .array(
     z.enum([

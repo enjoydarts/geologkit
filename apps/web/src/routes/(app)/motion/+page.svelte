@@ -15,7 +15,13 @@
     value == null || !Number.isFinite(value) ? '—' : (value * scale).toFixed(2);
   const summaryRows = $derived(motionChartRows(data.summaries));
   const latestRms = $derived(data.latest ? dynamicRms(data.latest) : null);
-  const events = $derived(data.events);
+  let extraEvents = $state<any[]>([]);
+  let eventCursor = $state<string | null>(null);
+  let eventLoading = $state(false);
+  let eventError = $state('');
+  let eventRangeKey = $state('');
+  const events = $derived([...(data.events ?? []), ...extraEvents]);
+  const unsyncedEvents = $derived(data.unsyncedEvents ?? []);
   const recentTimed = $derived(
     data.summaries.filter((record: any) => typeof record.observed_at_ms === 'number').slice(0, 20),
   );
@@ -44,6 +50,59 @@
     unsupported: '非対応',
     error: 'エラー',
   };
+  const eventNames: Record<string, string> = {
+    motion_started: '移動開始候補',
+    stationary_candidate: '静止候補',
+    high_accel: '高加速度候補',
+  };
+  const eventDescriptions: Record<string, string> = {
+    motion_started:
+      'センサーの有効な5秒窓で動的RMSがしきい値以上、または新しいGNSS速度が条件を満たしました。',
+    stationary_candidate:
+      '静かなセンサー窓が60秒以上続き、新しいGNSS速度も静止条件を満たしました。',
+    high_accel:
+      '5秒のサンプル窓で加速度ピークが2 g以上でした。連続監視による衝撃検出ではありません。',
+  };
+  const eventWindow = (record: any) => {
+    const start = record.data?.start_monotonic_ms;
+    const end = record.data?.end_monotonic_ms;
+    return typeof start === 'number' && typeof end === 'number' && end >= start
+      ? `${Math.round((end - start) / 100) / 10}秒窓 · 起動後 ${Math.floor(start / 1000)}–${Math.floor(end / 1000)}秒`
+      : '';
+  };
+  $effect(() => {
+    const key = `${data.device?.id ?? ''}:${data.eventRange?.from ?? ''}:${data.eventRange?.to ?? ''}`;
+    if (eventRangeKey === key) return;
+    eventRangeKey = key;
+    extraEvents = [];
+    eventCursor = data.eventsNextCursor ?? null;
+    eventError = '';
+  });
+  async function loadMoreEvents() {
+    if (!eventCursor || eventLoading || !data.device || !data.eventRange) return;
+    eventLoading = true;
+    eventError = '';
+    try {
+      const query = new URLSearchParams({
+        from: String(data.eventRange.from),
+        to: String(data.eventRange.to),
+        limit: '1000',
+        order: 'desc',
+        cursor: eventCursor,
+      });
+      const response = await fetch(
+        `/api/devices/${encodeURIComponent(data.device.id)}/motion/events?${query}`,
+      );
+      if (!response.ok) throw new Error('イベント履歴を読み込めませんでした。');
+      const page = await response.json();
+      extraEvents = [...extraEvents, ...(page.records ?? [])];
+      eventCursor = page.next_cursor ?? null;
+    } catch (error) {
+      eventError = String(error).replace(/^Error: /, '');
+    } finally {
+      eventLoading = false;
+    }
+  }
 </script>
 
 <section class="intro">
@@ -274,16 +333,68 @@
     <div class="panel-head">
       <div>
         <h3>イベント</h3>
-        <p>直近7日間 · {data.events.length} 件</p>
+        <p>観測時刻あり：直近7日間 · {events.length} 件を表示</p>
       </div>
     </div>
+    <p class="chart-note">
+      イベントはセンサー観測窓から得た候補です。高加速度はサンプル窓のピークで、連続衝撃検出を意味しません。
+    </p>
     {#if events.length}<ol class="motion-events">
         {#each events as record (record.id)}<li>
-            <strong>{record.data?.event_type ?? '不明なイベント'}</strong><span>
+            <strong>
+              {eventNames[record.data?.event_type] ?? record.data?.event_type ?? '不明なイベント'}
+            </strong><span>
               {formatTime(record.observed_at_ms)}
-            </span><small>{record.data?.quality_flags?.join(' · ') ?? ''}</small>
+            </span><small>
+              {eventDescriptions[record.data?.event_type] ?? ''}
+              {#if eventWindow(record)}<br />{eventWindow(record)}{/if}
+              {#if record.data?.peak_accel_mps2 != null}<br />ピーク {axis(
+                  record.data.peak_accel_mps2,
+                )} m/s²{/if}
+              {#if record.data?.threshold_mps2 != null}
+                · しきい値 {axis(record.data.threshold_mps2)} m/s²{/if}
+              {#if record.data?.quality_flags?.length}<br />品質：{record.data.quality_flags.join(
+                  ' · ',
+                )}{/if}
+              · {record.data?.algorithm_version ?? 'アルゴリズム不明'}
+            </small>
           </li>{/each}
-      </ol>{:else}<p class="empty">イベント記録はありません。</p>{/if}
+      </ol>{:else}<p class="empty">観測時刻つきのイベント記録はありません。</p>{/if}
+    {#if eventCursor}
+      <button class="outline" type="button" onclick={loadMoreEvents} disabled={eventLoading}>
+        {eventLoading ? '読み込み中…' : 'さらにイベントを読み込む'}
+      </button>
+    {/if}
+    {#if eventError}<p class="chart-note" role="status">{eventError}</p>{/if}
+    {#if unsyncedEvents.length}
+      <details class="unsynced-details">
+        <summary>観測時刻なしのイベント {unsyncedEvents.length}件（受信時刻順）</summary>
+        <p>観測時刻を推定していません。受信時刻と起動後の相対時間を分けて表示します。</p>
+        <ol class="motion-events">
+          {#each unsyncedEvents as record (record.id)}<li>
+              <strong>
+                {eventNames[record.data?.event_type] ?? record.data?.event_type ?? '不明なイベント'}
+              </strong>
+              <span>受信 {formatTime(record.received_at_ms)}</span>
+              <small>
+                {eventDescriptions[record.data?.event_type] ?? ''}
+                {#if eventWindow(record)}<br />{eventWindow(record)}{/if}
+                {#if record.data?.peak_accel_mps2 != null}<br />ピーク {axis(
+                    record.data.peak_accel_mps2,
+                  )} m/s²{/if}
+                {#if record.data?.quality_flags?.length}<br />品質：{record.data.quality_flags.join(
+                    ' · ',
+                  )}{/if}
+                · {record.data?.algorithm_version ?? 'アルゴリズム不明'}
+              </small>
+            </li>{/each}
+        </ol>
+      </details>
+    {:else if data.unsyncedEventsAvailable === false}
+      <p class="chart-note">観測時刻なしのイベントを取得できませんでした。</p>
+    {:else}
+      <p class="chart-note">観測時刻なしのイベントはありません。</p>
+    {/if}
   </section>
 {/if}
 

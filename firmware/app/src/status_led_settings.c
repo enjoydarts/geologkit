@@ -113,7 +113,7 @@ int gl_device_config_record_read(void *record, size_t size)
 {
 	if (!storage_ready || !record || !size) return -EINVAL;
 	ssize_t n = nvs_read(&led_fs, DEVICE_CONFIG_RECORD_ID, record, size);
-	return n < 0 ? (int)n : (n == (ssize_t)size ? 0 : -EILSEQ);
+	return n < 0 ? (int)n : (n <= (ssize_t)size ? (int)n : -EMSGSIZE);
 }
 
 int gl_device_config_record_write(const void *record, size_t size)

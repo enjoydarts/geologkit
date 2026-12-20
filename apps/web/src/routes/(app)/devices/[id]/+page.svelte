@@ -12,6 +12,7 @@
     fallback_cooldown_s: number;
     daily_fallback_budget: number;
     monthly_fallback_budget: number;
+    high_accuracy_until_ms: number;
     applied_version: number | null;
     applied_at_ms: number | null;
     ack_status: string | null;
@@ -20,13 +21,30 @@
   };
   let configValue = $state<DeviceConfig | null>(null);
   let configDeviceId = $state<string | null>(null);
+  let selectedConfigMode = $state<string | null>(null);
   let settings = $derived(
     configDeviceId === s?.id && configValue ? configValue : (s?.config as DeviceConfig | undefined),
+  );
+  let selectedModeDeviceId = $state<string | null>(null);
+  let activeConfigMode = $derived(selectedConfigMode ?? settings?.mode ?? 'normal_moving');
+  let highAccuracyRemainingSeconds = $derived(
+    settings?.high_accuracy_until_ms && settings.high_accuracy_until_ms > Date.now()
+      ? Math.min(
+          86400,
+          Math.max(300, Math.ceil((settings.high_accuracy_until_ms - Date.now()) / 1000)),
+        )
+      : 3600,
   );
   let status = $state('');
   let busy = $state(false);
   let rotateBusy = $state(false);
   let oneTimeToken = $state('');
+  $effect(() => {
+    const deviceId = s?.id ?? null;
+    if (selectedModeDeviceId === deviceId) return;
+    selectedModeDeviceId = deviceId;
+    selectedConfigMode = null;
+  });
   type LedSettings = {
     version: number;
     mode: string;
@@ -63,7 +81,9 @@
   ] as const;
   function selectConfigMode(event: Event) {
     const form = (event.currentTarget as HTMLSelectElement).form;
-    const preset = configPresets[(event.currentTarget as HTMLSelectElement).value];
+    const mode = (event.currentTarget as HTMLSelectElement).value;
+    selectedConfigMode = mode;
+    const preset = configPresets[mode];
     if (!form || !preset) return;
     for (const [name, value] of [
       ['gps_interval_s', preset[0]],
@@ -264,6 +284,9 @@
         fallback_cooldown_s: Number(form.get('fallback_cooldown_s')),
         daily_fallback_budget: settings.daily_fallback_budget,
         monthly_fallback_budget: settings.monthly_fallback_budget,
+        ...(form.get('mode') === 'high_accuracy'
+          ? { high_accuracy_duration_s: Number(form.get('high_accuracy_duration_s')) }
+          : {}),
       };
       const r = await fetch(`/api/devices/${s.id}/config`, {
         method: 'PUT',
@@ -280,6 +303,7 @@
       if (s?.id === settingsDeviceId) {
         configDeviceId = settingsDeviceId;
         configValue = saved;
+        selectedConfigMode = saved.mode;
       }
       status = '保存しました。端末への反映待ちです。';
     } catch (e) {
@@ -412,7 +436,7 @@
   </section>{/if}
 {#if settings}<form class="panel export-form" onsubmit={save}>
     <label>
-      動作モード<select name="mode" value={settings.mode} onchange={selectConfigMode}>
+      動作モード<select name="mode" value={activeConfigMode} onchange={selectConfigMode}>
         {#each ['normal_moving', 'stationary', 'high_accuracy', 'eco_moving', 'low_power', 'usb_power'] as m}<option
             value={m}
           >
@@ -420,6 +444,39 @@
           </option>{/each}
       </select>
     </label>
+    {#if activeConfigMode === 'high_accuracy'}
+      <div class="high-accuracy-setting">
+        <label>
+          高精度モードの継続時間（秒）
+          <input
+            name="high_accuracy_duration_s"
+            type="number"
+            min="300"
+            max="86400"
+            step="1"
+            value={highAccuracyRemainingSeconds}
+            required
+          />
+        </label>
+        <p>
+          5分〜24時間で指定します。端末の再起動後も期限は延長されず、期限後は通常の安全設定へ戻ります。
+        </p>
+        <div class="status-row">
+          <span>現在の期限</span><b>
+            {settings.high_accuracy_until_ms > Date.now()
+              ? new Date(settings.high_accuracy_until_ms).toLocaleString('ja-JP')
+              : settings.high_accuracy_until_ms > 0
+                ? '期限切れ'
+                : '設定されていません（保存時は1時間）'}
+          </b>
+        </div>
+        {#if settings.high_accuracy_until_ms > 0 && settings.high_accuracy_until_ms <= Date.now()}
+          <p class="high-accuracy-expired" role="alert">
+            高精度モードの期限が切れています。端末は通常の安全設定へ戻ります。
+          </p>
+        {/if}
+      </div>
+    {/if}
     <label class="automatic-setting">
       <input name="automatic_enabled" type="checkbox" checked={settings.automatic_enabled} />
       <span>
@@ -520,6 +577,22 @@
     padding: 14px 16px;
     color: var(--glk-muted);
     background: var(--glk-sunken);
+    border-radius: var(--glk-radius-sm);
+  }
+  .high-accuracy-setting {
+    padding: 16px;
+    border: 1px solid var(--glk-border);
+    border-radius: var(--glk-radius-sm);
+    background: var(--glk-sunken);
+  }
+  .high-accuracy-setting p {
+    margin: 10px 0;
+    color: var(--glk-muted);
+  }
+  .high-accuracy-expired {
+    padding: 10px 12px;
+    color: var(--glk-warning-text, #8a4b08) !important;
+    background: var(--glk-warning-surface, #fff4dc);
     border-radius: var(--glk-radius-sm);
   }
   .legacy-budget p {

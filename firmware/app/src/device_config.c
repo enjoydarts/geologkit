@@ -13,6 +13,7 @@
 #define CONFIG_BUDGET_MS 20000U
 #define CONFIG_MODE_MAX 20U
 #define CONFIG_RECORD_MAGIC 0x474C4346U
+#define CONFIG_RECORD_LEGACY_SIZE 60U
 
 struct config_record {
 	uint32_t magic;
@@ -22,7 +23,10 @@ struct config_record {
 	char mode[CONFIG_MODE_MAX];
 	uint32_t gps_interval_s, env_interval_s, upload_interval_s;
 	uint32_t fallback_cooldown_s, daily_fallback_budget, monthly_fallback_budget;
+	uint32_t reserved;
+	uint64_t high_accuracy_until_ms;
 };
+_Static_assert(sizeof(struct config_record) == 72U, "device config NVS record layout changed");
 
 struct config_wire {
 	uint32_t version;
@@ -30,6 +34,7 @@ struct config_wire {
 	char mode[CONFIG_MODE_MAX];
 	uint32_t gps_interval_s, env_interval_s, upload_interval_s;
 	uint32_t fallback_cooldown_s, daily_fallback_budget, monthly_fallback_budget;
+	uint64_t high_accuracy_until_ms;
 };
 
 struct ack_wire {
@@ -46,6 +51,7 @@ static const struct json_obj_descr config_descr[] = {
 	JSON_OBJ_DESCR_PRIM(struct config_wire, fallback_cooldown_s, JSON_TOK_UINT),
 	JSON_OBJ_DESCR_PRIM(struct config_wire, daily_fallback_budget, JSON_TOK_UINT),
 	JSON_OBJ_DESCR_PRIM(struct config_wire, monthly_fallback_budget, JSON_TOK_UINT),
+	JSON_OBJ_DESCR_PRIM(struct config_wire, high_accuracy_until_ms, JSON_TOK_UINT64),
 };
 
 static const struct json_obj_descr ack_descr[] = {
@@ -66,11 +72,14 @@ K_MUTEX_DEFINE(config_lock);
 
 int gl_device_config_init(void)
 {
-	struct config_record record;
-	int rc = gl_device_config_record_read(&record, sizeof(record));
-	if (rc == -ENOENT) return 0;
-	if (rc) return rc;
-	if (record.magic != CONFIG_RECORD_MAGIC || record.applied_version > record.desired_version ||
+	struct config_record record = {0};
+	int record_len = gl_device_config_record_read(&record, sizeof(record));
+	if (record_len == -ENOENT) return 0;
+	if (record_len < 0) return record_len;
+	if (record_len != (int)sizeof(record) &&
+	    record_len != CONFIG_RECORD_LEGACY_SIZE) return -EILSEQ;
+	if (record.magic != CONFIG_RECORD_MAGIC || record.reserved != 0 ||
+	    record.applied_version > record.desired_version ||
 	    !record.applied_version || record.automatic_enabled > 1U ||
 	    !memchr(record.mode, '\0', sizeof(record.mode))) return -EILSEQ;
 	struct config_wire saved = {
@@ -82,6 +91,7 @@ int gl_device_config_init(void)
 		.fallback_cooldown_s = record.fallback_cooldown_s,
 		.daily_fallback_budget = record.daily_fallback_budget,
 		.monthly_fallback_budget = record.monthly_fallback_budget,
+		.high_accuracy_until_ms = record.high_accuracy_until_ms,
 	};
 	strcpy(saved.mode, record.mode);
 	if (!valid_config(&saved)) return -EILSEQ;
@@ -94,6 +104,7 @@ int gl_device_config_init(void)
 		.fallback_cooldown_s = record.fallback_cooldown_s,
 		.daily_fallback_budget = record.daily_fallback_budget,
 		.monthly_fallback_budget = record.monthly_fallback_budget,
+		.high_accuracy_until_ms = record.high_accuracy_until_ms,
 		.desired_version = record.desired_version,
 		.applied_version = record.applied_version,
 	};
@@ -145,7 +156,8 @@ static bool valid_config(const struct config_wire *c)
 		c->upload_interval_s >= 60U && c->upload_interval_s <= 3600U &&
 		c->fallback_cooldown_s >= 60U && c->fallback_cooldown_s <= 86400U &&
 		c->daily_fallback_budget <= 40U && c->monthly_fallback_budget <= 1200U &&
-		c->daily_fallback_budget <= c->monthly_fallback_budget;
+		c->daily_fallback_budget <= c->monthly_fallback_budget &&
+		c->high_accuracy_until_ms <= UINT64_C(4102444800000);
 }
 
 static int persist_config(const struct config_wire *wire)
@@ -158,6 +170,7 @@ static int persist_config(const struct config_wire *wire)
 		.fallback_cooldown_s = wire->fallback_cooldown_s,
 		.daily_fallback_budget = wire->daily_fallback_budget,
 		.monthly_fallback_budget = wire->monthly_fallback_budget,
+		.high_accuracy_until_ms = wire->high_accuracy_until_ms,
 	};
 	strcpy(record.mode, wire->mode);
 	return gl_device_config_record_write(&record, sizeof(record));
@@ -196,7 +209,9 @@ int gl_device_config_remote_sync(const struct gl_provision_snapshot *p,
 	struct config_wire wire = {0};
 	int64_t fields = json_obj_parse(response->body, response->body_len, config_descr,
 					ARRAY_SIZE(config_descr), &wire);
-	if (fields != ((INT64_C(1) << ARRAY_SIZE(config_descr)) - 1)) return -EBADMSG;
+	const int64_t full_fields = (INT64_C(1) << ARRAY_SIZE(config_descr)) - 1;
+	const int64_t legacy_fields = full_fields & ~(INT64_C(1) << (ARRAY_SIZE(config_descr) - 1));
+	if (fields != full_fields && fields != legacy_fields) return -EBADMSG;
 	if (!memchr(wire.mode, '\0', sizeof(wire.mode))) return -EINVAL;
 	if (!valid_config(&wire)) return send_ack(p, response, wire.version, boot_id, "failed", "invalid_config");
 	struct gl_device_config previous;
@@ -213,6 +228,7 @@ int gl_device_config_remote_sync(const struct gl_provision_snapshot *p,
 		.fallback_cooldown_s = wire.fallback_cooldown_s,
 		.daily_fallback_budget = wire.daily_fallback_budget,
 		.monthly_fallback_budget = wire.monthly_fallback_budget,
+		.high_accuracy_until_ms = wire.high_accuracy_until_ms,
 		.desired_version = wire.version, .applied_version = wire.version,
 	};
 	strcpy(next.mode, wire.mode);

@@ -1,6 +1,7 @@
 #include "geologkit_core.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 static void test_telemetry(bool fixture_only) {
@@ -52,12 +53,16 @@ static void test_telemetry(bool fixture_only) {
   .mode_reason = "automatic_policy_disabled", .policy_version = 1,
   .has_policy_version = true, .quality_flags = { "model_accuracy_unverified" },
   .quality_flag_count = 1,
+  .has_schedule = true, .has_config_version = true, .config_version = 7,
+  .gps_interval_s = 60, .env_interval_s = 300, .upload_interval_s = 0,
  };
  assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) == 0);
  assert(strstr(json, "\"power\":{\"battery_current_ma\":-12.375"));
  assert(strstr(json, "\"battery_temp_c\":23.25") && strstr(json, "\"soc_pct\":0.00"));
  assert(strstr(json, "\"current_sample_count\":60") && strstr(json, "\"current_coverage_ratio\":0.950"));
  assert(strstr(json, "\"elapsed_battery_only_s\":58"));
+ assert(strstr(json, "\"config_version\":7") && strstr(json, "\"gps_interval_s\":60"));
+ assert(strstr(json, "\"env_interval_s\":300") && strstr(json, "\"upload_interval_s\":0"));
  assert(strstr(json, "\"power_source\":\"usb\"") && strstr(json, "model_accuracy_unverified"));
  health.power.battery_current_ma = 10001.0;
  assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) != 0);
@@ -90,6 +95,19 @@ static void test_motion_telemetry(void) {
  assert(strstr(json, "\"kind\":\"motion_summary\"") && strstr(json, "\"status\":\"partial\""));
  assert(strstr(json, "\"boot_id\":\"decade1234567890\"") && strstr(json, "\"accel\":23"));
  assert(strstr(json, "\"quality_flags\":[]") && strstr(json, "\"algorithm_version\":\"welford-v1\""));
+ gl_motion_telemetry_event events[2] = {
+  { .event_type = "high_accel", .start_monotonic_ms = 64000, .end_monotonic_ms = 65000,
+    .peak_accel_mps2 = 20.0, .threshold_mps2 = 19.6133, .has_peak_accel = true,
+    .has_threshold = true, .partial = true, .uncalibrated = true },
+  { .event_type = "motion_started", .start_monotonic_ms = 64000, .end_monotonic_ms = 65000 }
+ };
+ summary.motion_state = "moving";
+ assert(gl_encode_motion_batch_with_events(&encoder, &time, &summary, events, 2, json, sizeof json, &length) == 0);
+ assert(length <= sizeof json && encoder.sequence == UINT32_C(0x80000004));
+ assert(strstr(json, "\"motion_state\":\"moving\"") && strstr(json, "\"dynamic_rms\":0.1732"));
+ assert(strstr(json, "\"kind\":\"motion_event\"") && strstr(json, "\"event_type\":\"high_accel\""));
+ assert(strstr(json, "\"quality_flags\":[\"partial\",\"uncalibrated\"]"));
+ if (getenv("GL_TEST_EMIT_MOTION_JSON")) puts(json);
  summary.has_samples = false;
  assert(gl_encode_motion_batch(&encoder, &time, &summary, json, sizeof json, &length) != 0);
 }

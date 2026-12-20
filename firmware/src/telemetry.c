@@ -121,7 +121,8 @@ static bool valid_power(const gl_power_data *power)
         (power->effective_mode && !one_of(power->effective_mode, modes, sizeof modes / sizeof modes[0])) ||
         (power->model_id && strlen(power->model_id) > 64) ||
         (power->mode_reason && strlen(power->mode_reason) > 64) ||
-        (power->has_policy_version && !power->policy_version) || power->quality_flag_count > 8) return false;
+        (power->has_policy_version && !power->policy_version) ||
+        (power->has_config_version && !power->has_schedule) || power->quality_flag_count > 8) return false;
     for (size_t i = 0; i < power->quality_flag_count; ++i) {
         if (!power->quality_flags[i] || strlen(power->quality_flags[i]) > 64) return false;
         for (size_t j = 0; j < i; ++j)
@@ -266,6 +267,11 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
                 append(&writer, ",\"mode_reason\":"); json_string(&writer, power->mode_reason);
             }
             if (power->has_policy_version) append(&writer, ",\"policy_version\":%" PRIu32, power->policy_version);
+            if (power->has_schedule) {
+                if (power->has_config_version) append(&writer, ",\"config_version\":%" PRIu32, power->config_version);
+                append(&writer, ",\"gps_interval_s\":%" PRIu32 ",\"env_interval_s\":%" PRIu32 ",\"upload_interval_s\":%" PRIu32,
+                       power->gps_interval_s, power->env_interval_s, power->upload_interval_s);
+            }
             if (power->has_current_sample_count)
                 append(&writer, ",\"current_sample_count\":%" PRIu32, power->current_sample_count);
             if (power->has_elapsed_battery_only_s)
@@ -294,28 +300,45 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
     return 0;
 }
 
-int gl_encode_motion_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
+int gl_encode_motion_batch_with_events(gl_batch_encoder *encoder, const gl_observation_time *time,
                            const gl_motion_telemetry_summary *summary,
+                           const gl_motion_telemetry_event *events, size_t event_count,
                            char *output, size_t capacity, size_t *written)
 {
+    static const char *const event_types[] = { "motion_started", "stationary_candidate", "high_accel", "high_rotation", "vibration", "magnetic_anomaly", "gnss_gap_started", "gnss_gap_ended", "capture_truncated" };
+    static const char *const states[] = { "moving", "stationary", "unknown" };
     if (written) *written = 0;
     if (!encoder || !time || !summary || !output || capacity < 128 || !summary->has_samples ||
         !summary->sample_count || summary->window_start_monotonic_ms > summary->window_end_monotonic_ms ||
-        summary->window_end_monotonic_ms > time->monotonic_ms) return -1;
+        summary->window_end_monotonic_ms > time->monotonic_ms || event_count > 2u ||
+        (event_count && !events) || (summary->motion_state &&
+        !one_of(summary->motion_state, states, sizeof states / sizeof states[0])) ||
+        event_count + 1u > UINT32_MAX - encoder->sequence) return -1;
+    for (size_t i = 0; i < event_count; ++i) {
+        if (!one_of(events[i].event_type, event_types, sizeof event_types / sizeof event_types[0]) ||
+            events[i].start_monotonic_ms > events[i].end_monotonic_ms ||
+            events[i].end_monotonic_ms > summary->window_end_monotonic_ms ||
+            (events[i].has_peak_accel && !in_range(events[i].peak_accel_mps2, 0.0, 400.0)) ||
+            (events[i].has_threshold && !in_range(events[i].threshold_mps2, 0.0, 400.0))) return -1;
+    }
     json_writer w = { output, capacity, 0, false };
     uint32_t sequence = encoder->sequence;
-    append(&w, "{\"schema_version\":1,\"batch_id\":\"%016" PRIx64 "-%" PRIu32 "\",\"firmware_version\":",
-           encoder->boot_nonce, sequence);
+    append(&w, "{\"schema_version\":1,\"batch_id\":\"%016" PRIx64 "-%" PRIu32 "\",\"firmware_version\":", encoder->boot_nonce, sequence);
     json_string(&w, encoder->firmware_version);
-    append(&w, ",\"records\":[{\"id\":\"%016" PRIx64 "-%" PRIu32 "\",\"kind\":\"motion_summary\",\"observed_at_ms\":",
-           encoder->boot_nonce, sequence);
-    if (time->timestamp_known) append(&w, "%" PRIu64, time->observed_at_ms);
-    else append(&w, "null");
-    append(&w, ",\"boot_id\":\"%016" PRIx64 "\",\"monotonic_ms\":%" PRIu64 ",\"time_quality\":\"%s\",\"data\":{",
-           encoder->boot_nonce, time->monotonic_ms, time->time_quality);
-    append(&w, "\"status\":\"%s\",\"window_start_monotonic_ms\":%" PRIu64 ",\"window_end_monotonic_ms\":%" PRIu64 ",\"frame_id\":\"adxl367-normal-v1\",\"sample_counts\":{\"accel\":%u,\"gyro\":0,\"mag\":0},\"actual_odr_hz\":{\"accel\":%.3f,\"gyro\":null,\"mag\":null},\"drop_count\":%u,\"sensor_ids\":{\"accel\":\"adxl367\",\"gyro\":\"unsupported\",\"mag\":\"unsupported\"},\"quality_flags\":[],\"algorithm_version\":\"welford-v1\",\"accel_mps2\":{\"norm_peak\":%.3f,\"mean\":[",
-           summary->partial ? "partial" : "ok", summary->window_start_monotonic_ms, summary->window_end_monotonic_ms,
-           summary->sample_count, summary->actual_odr_hz, summary->drop_count, summary->norm_peak);
+    append(&w, ",\"records\":[{\"id\":\"%016" PRIx64 "-%" PRIu32 "\",\"kind\":\"motion_summary\",\"observed_at_ms\":", encoder->boot_nonce, sequence);
+    if (time->timestamp_known) append(&w, "%" PRIu64, time->observed_at_ms); else append(&w, "null");
+    append(&w, ",\"boot_id\":\"%016" PRIx64 "\",\"monotonic_ms\":%" PRIu64 ",\"time_quality\":\"%s\",\"data\":{", encoder->boot_nonce, time->monotonic_ms, time->time_quality);
+    append(&w, "\"status\":\"%s\",\"window_start_monotonic_ms\":%" PRIu64 ",\"window_end_monotonic_ms\":%" PRIu64 ",\"frame_id\":\"adxl367-normal-v1\",\"sample_counts\":{\"accel\":%u,\"gyro\":0,\"mag\":0},\"actual_odr_hz\":{\"accel\":%.3f,\"gyro\":null,\"mag\":null},\"drop_count\":%u,\"sensor_ids\":{\"accel\":\"adxl367\",\"gyro\":\"unsupported\",\"mag\":\"unsupported\"},\"quality_flags\":[],\"algorithm_version\":\"welford-v1\",\"accel_mps2\":{\"norm_peak\":%.3f,\"dynamic_rms\":", summary->partial ? "partial" : "ok", summary->window_start_monotonic_ms, summary->window_end_monotonic_ms, summary->sample_count, summary->actual_odr_hz, summary->drop_count, summary->norm_peak);
+    double sum = 0.0;
+    bool variance_valid = true;
+    for (size_t i = 0; i < 3u; ++i) {
+        if (!in_range(summary->variance[i], 0.0, 40000.0)) variance_valid = false;
+        else sum += summary->variance[i];
+    }
+    double dynamic_rms = sqrt(sum);
+    if (!in_range(dynamic_rms, 0.0, 200.0)) variance_valid = false;
+    number(&w, dynamic_rms, variance_valid, 4);
+    append(&w, ",\"mean\":[");
     for (int i = 0; i < 3; ++i) append(&w, "%s%.4f", i ? "," : "", summary->mean[i]);
     append(&w, "],\"min\":[");
     for (int i = 0; i < 3; ++i) append(&w, "%s%.4f", i ? "," : "", summary->min[i]);
@@ -323,9 +346,33 @@ int gl_encode_motion_batch(gl_batch_encoder *encoder, const gl_observation_time 
     for (int i = 0; i < 3; ++i) append(&w, "%s%.4f", i ? "," : "", summary->max[i]);
     append(&w, "],\"variance\":[");
     for (int i = 0; i < 3; ++i) append(&w, "%s%.5f", i ? "," : "", summary->variance[i]);
-    append(&w, "]}}}]}");
+    append(&w, "]}");
+    if (summary->motion_state) { append(&w, ",\"motion_state\":"); json_string(&w, summary->motion_state); }
+    append(&w, "}}");
+    for (size_t i = 0; i < event_count; ++i) {
+        append(&w, ",{\"id\":\"%016" PRIx64 "-%" PRIu32 "\",\"kind\":\"motion_event\",\"observed_at_ms\":", encoder->boot_nonce, sequence + (uint32_t)i + 1u);
+        if (time->timestamp_known) append(&w, "%" PRIu64, time->observed_at_ms); else append(&w, "null");
+        append(&w, ",\"boot_id\":\"%016" PRIx64 "\",\"monotonic_ms\":%" PRIu64 ",\"time_quality\":\"%s\",\"data\":{\"event_type\":", encoder->boot_nonce, time->monotonic_ms, time->time_quality);
+        json_string(&w, events[i].event_type);
+        append(&w, ",\"start_monotonic_ms\":%" PRIu64 ",\"end_monotonic_ms\":%" PRIu64 ",\"peak_accel_mps2\":", events[i].start_monotonic_ms, events[i].end_monotonic_ms);
+        number(&w, events[i].peak_accel_mps2, events[i].has_peak_accel, 3);
+        append(&w, ",\"threshold_mps2\":"); number(&w, events[i].threshold_mps2, events[i].has_threshold, 3);
+        append(&w, ",\"capture_id\":null,\"quality_flags\":[");
+        if (events[i].partial) json_string(&w, "partial");
+        if (events[i].partial && events[i].uncalibrated) append(&w, ",");
+        if (events[i].uncalibrated) json_string(&w, "uncalibrated");
+        append(&w, "],\"algorithm_version\":\"bounded-window-v1\"}}");
+    }
+    append(&w, "]}");
     if (w.failed) { output[0] = '\0'; return -1; }
-    encoder->sequence++;
+    encoder->sequence += (uint32_t)event_count + 1u;
     if (written) *written = w.used;
     return 0;
+}
+
+int gl_encode_motion_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
+                           const gl_motion_telemetry_summary *summary,
+                           char *output, size_t capacity, size_t *written)
+{
+    return gl_encode_motion_batch_with_events(encoder, time, summary, NULL, 0u, output, capacity, written);
 }

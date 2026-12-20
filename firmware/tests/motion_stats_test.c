@@ -64,12 +64,52 @@ static void test_bounds(void)
     assert(out.sample_count == 1u && out.drop_count == 1u);
 }
 
+static gl_motion_summary state_summary(uint64_t start, uint64_t end, double rms, double peak)
+{
+    gl_motion_summary s = { .has_samples = true, .sample_count = 24u,
+        .first_timestamp_ms = start, .last_timestamp_ms = end,
+        .population_variance = { rms * rms, 0.0, 0.0 }, .norm_peak = peak };
+    return s;
+}
+
+static void test_classifier_conservative_states(void)
+{
+    gl_motion_classifier c;
+    gl_motion_decision d;
+    gl_motion_context ctx = { .gnss_fresh = false, .window_start_ms = 0u, .window_end_ms = 5000u };
+    gl_motion_summary s = state_summary(0u, 5000u, 0.01, 9.81);
+    gl_motion_classifier_init(&c);
+    assert(gl_motion_classify_window(&c, &s, &ctx, &d) == 0);
+    assert(d.state == GL_MOTION_UNKNOWN && !d.emit_stationary_candidate);
+
+    ctx.gnss_fresh = true; ctx.gnss_speed_mps = 0.1; ctx.window_start_ms = 60000u; ctx.window_end_ms = 65000u; ctx.gnss_observed_ms = 62000u;
+    s = state_summary(60000u, 65000u, 0.01, 9.81);
+    assert(gl_motion_classify_window(&c, &s, &ctx, &d) == 0 && d.state == GL_MOTION_UNKNOWN);
+    ctx.window_start_ms = 120000u; ctx.window_end_ms = 125000u; ctx.gnss_observed_ms = 122000u;
+    s = state_summary(120000u, 125000u, 0.01, 9.81);
+    assert(gl_motion_classify_window(&c, &s, &ctx, &d) == 0);
+    assert(d.state == GL_MOTION_STATIONARY && d.emit_stationary_candidate);
+
+    ctx.gnss_fresh = false; ctx.window_start_ms = 180000u; ctx.window_end_ms = 185000u;
+    s = state_summary(180000u, 185000u, 0.8, 9.81);
+    assert(gl_motion_classify_window(&c, &s, &ctx, &d) == 0);
+    assert(d.state == GL_MOTION_MOVING && d.emit_motion_started);
+
+    ctx.gnss_fresh = true; ctx.gnss_speed_mps = 0.0; ctx.window_start_ms = 240000u; ctx.window_end_ms = 245000u; ctx.gnss_observed_ms = 242000u;
+    s = state_summary(240000u, 245000u, 0.01, 19.7);
+    assert(gl_motion_classify_window(&c, &s, &ctx, &d) == 0 && d.emit_high_accel);
+    ctx.window_start_ms = 249000u; ctx.window_end_ms = 254000u; ctx.gnss_observed_ms = 251000u;
+    s = state_summary(249000u, 254000u, 0.01, 20.0);
+    assert(gl_motion_classify_window(&c, &s, &ctx, &d) == 0 && !d.emit_high_accel);
+}
+
 int main(void)
 {
     test_empty();
     test_aggregation_and_odr();
     test_drops_and_reverse_time();
     test_bounds();
+    test_classifier_conservative_states();
     puts("motion stats tests passed");
     return 0;
 }

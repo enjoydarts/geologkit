@@ -264,6 +264,17 @@
         <span class="muted">
           理由: {current?.mode_reason ?? latestPower.mode_reason ?? '記録なし'}
         </span>
+        {#if typeof latestPower.config_version === 'number'}
+          <span>端末設定 v{latestPower.config_version}</span>
+        {/if}
+        {#if typeof latestPower.gps_interval_s === 'number' && typeof latestPower.env_interval_s === 'number' && typeof latestPower.upload_interval_s === 'number'}
+          <span class="muted">
+            測位 {latestPower.gps_interval_s === 0 ? '停止' : `${latestPower.gps_interval_s}秒`} · 環境
+            {latestPower.env_interval_s}秒 · 送信 {latestPower.upload_interval_s === 0
+              ? '停止'
+              : `${latestPower.upload_interval_s}秒`}
+          </span>
+        {/if}
       </article>
     </section>
 

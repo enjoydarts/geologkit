@@ -24,21 +24,38 @@ static uint8_t sample_count(uint8_t count, bool condition)
 
 static void update_battery_state(gl_power_policy_state *state, const gl_power_policy_input *input)
 {
-	if (!input->soc_known) {
+	if (input->soc_known) {
+		double soc = input->soc_pct;
+		state->warning_count = sample_count(state->warning_count, soc <= 20.0);
+		state->warning_recovery_count = sample_count(state->warning_recovery_count, soc >= 25.0);
+		if (!state->warning_active && state->warning_count >= 3U) state->warning_active = true;
+		if (state->warning_active && state->warning_recovery_count >= 3U) state->warning_active = false;
+	} else {
 		state->low_count = state->critical_count = state->recovery_count = 0;
 		state->warning_count = state->warning_recovery_count = 0;
-		return;
 	}
-	double soc = input->soc_pct;
-	state->warning_count = sample_count(state->warning_count, soc <= 20.0);
-	state->warning_recovery_count = sample_count(state->warning_recovery_count, soc >= 25.0);
-	if (!state->warning_active && state->warning_count >= 3U) state->warning_active = true;
-	if (state->warning_active && state->warning_recovery_count >= 3U) state->warning_active = false;
 	if (!input->automatic_enabled) {
 		state->stage = 0;
 		state->low_count = state->critical_count = state->recovery_count = 0;
+		state->usb_seen = false;
+		state->usb_since_ms = 0;
 		return;
 	}
+	if (input->usb_powered) {
+		if (!state->usb_seen || input->monotonic_ms < state->usb_since_ms) {
+			state->usb_seen = true;
+			state->usb_since_ms = input->monotonic_ms;
+		}
+		state->low_count = state->critical_count = state->recovery_count = 0;
+		if (input->monotonic_ms - state->usb_since_ms >= UINT64_C(30000)) {
+			state->stage = 0;
+		}
+		return;
+	}
+	state->usb_seen = false;
+	state->usb_since_ms = 0;
+	if (!input->soc_known) return;
+	double soc = input->soc_pct;
 
 	if (state->stage == 2U) {
 		state->recovery_count = sample_count(state->recovery_count, soc >= 10.0);
@@ -103,12 +120,31 @@ int gl_power_policy_update(gl_power_policy_state *state,
 	if (!state || !input || !result || (input->soc_known &&
 	    (!isfinite(input->soc_pct) || input->soc_pct < 0.0 || input->soc_pct > 100.0))) return -EINVAL;
 	if (input->requested_mode && !mode_valid(input->requested_mode)) return -EINVAL;
+	if (input->motion_state < GL_POWER_MOTION_UNKNOWN ||
+	    input->motion_state > GL_POWER_MOTION_STATIONARY) return -EINVAL;
 	update_battery_state(state, input);
 	const char *requested = input->requested_mode ? input->requested_mode : "normal_moving";
 	*result = (gl_power_policy_result){ .requested_mode = requested,
 		.effective_mode = requested, .mode_reason = "manual_mode",
 		.warning_active = state->warning_active };
-	if (state->warning_active) result->mode_reason = "battery_warning_20_percent";
+	if (!strcmp(requested, "high_accuracy") && input->high_accuracy_expired) {
+		result->effective_mode = "normal_moving";
+		result->mode_reason = "high_accuracy_expired";
+		result->automatic_override = true;
+	} else if (input->automatic_enabled && !strcmp(requested, "normal_moving")) {
+		bool fresh_motion = input->motion_fresh && input->motion_age_s <= 70U;
+		if (fresh_motion && input->motion_state == GL_POWER_MOTION_STATIONARY &&
+		    input->gnss_fresh && input->stationary_duration_s >= 60U) {
+			result->effective_mode = "stationary";
+			result->mode_reason = "automatic_stationary";
+			result->automatic_override = true;
+		} else if (fresh_motion && input->motion_state == GL_POWER_MOTION_MOVING) {
+			result->effective_mode = "normal_moving";
+			result->mode_reason = "automatic_moving";
+		}
+	}
+	if (state->warning_active && !strcmp(result->mode_reason, "manual_mode"))
+		result->mode_reason = "battery_warning_20_percent";
 	if (input->automatic_enabled && state->stage == 2U) {
 		result->effective_mode = "critical_reserve";
 		result->mode_reason = "battery_critical_5_percent";
@@ -118,8 +154,6 @@ int gl_power_policy_update(gl_power_policy_state *state,
 		result->effective_mode = "low_power";
 		result->mode_reason = "battery_low_10_percent";
 		result->automatic_override = true;
-	} else if (input->automatic_enabled && state->warning_active) {
-		result->mode_reason = "battery_warning_20_percent";
 	}
 	set_schedule(result);
 	return 0;

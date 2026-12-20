@@ -17,6 +17,7 @@ struct gl_device_config {
 	uint32_t fallback_cooldown_s;
 	uint32_t daily_fallback_budget;
 	uint32_t monthly_fallback_budget;
+	uint64_t high_accuracy_until_ms;
 	uint32_t desired_version;
 	uint32_t applied_version;
 };

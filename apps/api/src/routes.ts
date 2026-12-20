@@ -39,6 +39,7 @@ const defaults = {
   fallback_cooldown_s: 900,
   daily_fallback_budget: 40,
   monthly_fallback_budget: 1200,
+  high_accuracy_until_ms: 0,
 };
 const configSchema = z
   .strictObject({
@@ -57,10 +58,12 @@ const configSchema = z
     fallback_cooldown_s: z.number().int().min(60).max(86400),
     daily_fallback_budget: z.number().int().min(0).max(40),
     monthly_fallback_budget: z.number().int().min(0).max(1200),
+    high_accuracy_duration_s: z.number().int().min(300).max(86400).optional(),
   })
   .refine(
     (v) =>
       v.daily_fallback_budget <= v.monthly_fallback_budget &&
+      (v.mode === 'high_accuracy' || v.high_accuracy_duration_s === undefined) &&
       (v.gps_interval_s >= 10 || ['high_accuracy', 'usb_power'].includes(v.mode)),
   );
 const configPollSchema = z.strictObject({});
@@ -1220,10 +1223,18 @@ ownerRoutes.put('/api/devices/:id/config', async (c) => {
     return err(c, 412, 'config_version_conflict');
   const parsed = configSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return err(c, 422, 'invalid_config');
+  const { high_accuracy_duration_s, ...configValues } = parsed.data;
+  const configJson = {
+    ...configValues,
+    high_accuracy_until_ms:
+      parsed.data.mode === 'high_accuracy'
+        ? Date.now() + (high_accuracy_duration_s ?? 3600) * 1000
+        : 0,
+  };
   const r = await c.env.DB.prepare(
     'INSERT INTO device_config(device_id,version,config_json,created_at_ms) VALUES(?,?,?,?) ON CONFLICT(device_id) DO UPDATE SET version=excluded.version,config_json=excluded.config_json,created_at_ms=excluded.created_at_ms WHERE device_config.version=?',
   )
-    .bind(id, previous.version + 1, JSON.stringify(parsed.data), Date.now(), previous.version)
+    .bind(id, previous.version + 1, JSON.stringify(configJson), Date.now(), previous.version)
     .run();
   if (r.meta.changes !== 1) return err(c, 412, 'config_version_conflict');
   c.header('ETag', etag(previous.version + 1));

@@ -68,7 +68,104 @@ int main(void)
 	for (unsigned i = 0; i < 3; ++i) result = update(&state, true, "normal_moving", true, 25.0);
 	assert(!result.warning_active);
 
+	/* Automatic stationary needs a fresh classifier result, GNSS anchor and
+	 * a full minute of stationarity. Moving restores normal cadence at once. */
+	gl_power_policy_input motion_input = {
+		.automatic_enabled = true, .requested_mode = "normal_moving",
+		.soc_known = true, .soc_pct = 80.0,
+		.motion_fresh = true, .gnss_fresh = true,
+		.motion_state = GL_POWER_MOTION_STATIONARY,
+		.motion_age_s = 1, .stationary_duration_s = 59,
+	};
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+	motion_input.stationary_duration_s = 60;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "stationary") == 0 && result.gnss_interval_s == 1800 &&
+	       result.automatic_override);
+	motion_input.motion_state = GL_POWER_MOTION_UNKNOWN;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+	motion_input.motion_state = GL_POWER_MOTION_STATIONARY;
+	motion_input.gnss_fresh = false;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+	motion_input.gnss_fresh = true;
+	motion_input.motion_state = GL_POWER_MOTION_MOVING;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0 &&
+	       strcmp(result.mode_reason, "automatic_moving") == 0 && !result.automatic_override);
+	motion_input.motion_state = GL_POWER_MOTION_STATIONARY;
+	motion_input.motion_age_s = 71;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+	motion_input.automatic_enabled = false;
+	motion_input.motion_age_s = 1;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+
+	/* High accuracy expiry falls back to the ordinary schedule. */
+	motion_input.requested_mode = "high_accuracy";
+	motion_input.high_accuracy_expired = true;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0 &&
+	       strcmp(result.mode_reason, "high_accuracy_expired") == 0 &&
+	       result.upload_interval_s == 300 && result.automatic_override);
+
+	/* USB power must stay stable for 30 monotonic seconds before it clears a
+	 * low-battery protection stage. It also suppresses new battery triggers. */
+	gl_power_policy_state usb_state = {0};
+	for (unsigned i = 0; i < 3; ++i) result = update(&usb_state, true, "normal_moving", true, 10.0);
+	assert(strcmp(result.effective_mode, "low_power") == 0);
+	gl_power_policy_input usb_input = { .automatic_enabled = true,
+		.requested_mode = "normal_moving", .soc_known = true, .soc_pct = 4.0,
+		.usb_powered = true, .monotonic_ms = 1000 };
+	assert(gl_power_policy_update(&usb_state, &usb_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "low_power") == 0);
+	usb_input.monotonic_ms = 30999;
+	assert(gl_power_policy_update(&usb_state, &usb_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "low_power") == 0);
+	usb_input.monotonic_ms = 31000;
+	assert(gl_power_policy_update(&usb_state, &usb_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+	for (unsigned i = 0; i < 4; ++i) {
+		usb_input.monotonic_ms += 1000;
+		assert(gl_power_policy_update(&usb_state, &usb_input, &result) == 0);
+		assert(strcmp(result.effective_mode, "normal_moving") == 0);
+	}
+	usb_input.soc_known = false;
+	for (unsigned i = 0; i < 30; ++i) {
+		usb_input.monotonic_ms += 1000;
+		assert(gl_power_policy_update(&usb_state, &usb_input, &result) == 0);
+	}
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+	usb_input.usb_powered = false;
+	assert(gl_power_policy_update(&usb_state, &usb_input, &result) == 0);
+	usb_input.soc_known = true;
+	for (unsigned i = 0; i < 3; ++i) {
+		assert(gl_power_policy_update(&usb_state, &usb_input, &result) == 0);
+	}
+	assert(strcmp(result.effective_mode, "critical_reserve") == 0);
+	gl_power_policy_state usb_unknown_state = {0};
+	for (unsigned i = 0; i < 3; ++i)
+		result = update(&usb_unknown_state, true, "normal_moving", true, 10.0);
+	usb_input = (gl_power_policy_input){ .automatic_enabled = true,
+		.requested_mode = "normal_moving", .soc_known = false,
+		.usb_powered = true, .monotonic_ms = 2000 };
+	assert(gl_power_policy_update(&usb_unknown_state, &usb_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "low_power") == 0);
+	usb_input.monotonic_ms = 32000;
+	assert(gl_power_policy_update(&usb_unknown_state, &usb_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+	usb_input.usb_powered = false;
+	usb_input.monotonic_ms = 33000;
+	assert(gl_power_policy_update(&usb_unknown_state, &usb_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+
 	gl_power_policy_input invalid = { .automatic_enabled = true, .soc_known = true, .soc_pct = 101.0 };
+	assert(gl_power_policy_update(&state, &invalid, &result) == -EINVAL);
+	invalid.soc_known = false;
+	invalid.motion_state = (gl_power_motion_state)9;
 	assert(gl_power_policy_update(&state, &invalid, &result) == -EINVAL);
 	puts("power_policy_test: ok");
 	return 0;
