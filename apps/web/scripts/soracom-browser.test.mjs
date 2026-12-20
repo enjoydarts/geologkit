@@ -38,8 +38,11 @@ function fixture(month) {
     overage_bytes: 0,
     usage_percent: 6.3,
     forecast_bytes: month === current ? 93000000 : null,
+    reference_forecast_bytes: null,
     forecast_method: month === current ? 'remaining_time' : null,
     forecast_reference: false,
+    forecast_cost_jpy: month === current ? 385 : null,
+    forecast_overage_fee_jpy: month === current ? 0 : null,
     basic_fee_jpy: 385,
     bytes_per_mb: 1000000,
     today: month === current ? day(11, 1500000, 'provisional') : null,
@@ -68,6 +71,9 @@ function fixture(month) {
     overage_bytes: null,
     usage_percent: null,
     forecast_bytes: null,
+    reference_forecast_bytes: month === current ? 72000000 : null,
+    forecast_cost_jpy: null,
+    forecast_overage_fee_jpy: null,
     forecast_method: null,
     basic_fee_jpy: null,
     bytes_per_mb: null,
@@ -178,6 +184,22 @@ try {
   const panel = page.locator('section.sim-usage');
   await panel.getByRole('heading', { name: 'SIM通信量' }).waitFor();
   const body = await panel.innerText();
+  const forecastPanel = panel.getByRole('region', { name: '月末予測' }).first();
+  const normalForecast = await forecastPanel.innerText();
+  for (const value of ['93 MB', '予測使用率 18.6%', '¥385', '超過料 ¥0'])
+    assert.ok(normalForecast.includes(value), `normal forecast contains ${value}`);
+  assert.ok(normalForecast.includes('現在のペース'), 'complete data uses the normal forecast');
+  const referenceForecast = await panel
+    .locator('.usage-line')
+    .nth(1)
+    .locator('.forecast-panel')
+    .innerText();
+  assert.ok(referenceForecast.includes('68.66 MiB'), 'partial data shows a reference forecast');
+  assert.ok(referenceForecast.includes('参考'), 'partial forecast is labeled as a reference');
+  assert.ok(
+    referenceForecast.includes('基本料の確認待ち'),
+    'unknown fee configuration is explained',
+  );
   for (const value of [
     '31.5 MB',
     '468.5 MB',
@@ -203,13 +225,7 @@ try {
   assert.equal(new URL(page.url()).searchParams.get('device'), secondDevice);
   await panel.getByRole('heading', { name: 'SIM通信量' }).waitFor();
   assert.notEqual(requestedMonths.at(-1), current);
-  assert.equal(
-    await panel
-      .getByText('月末予測', { exact: false })
-      .filter({ hasText: /月末予測/ })
-      .count(),
-    0,
-  );
+  assert.equal(await panel.locator('.forecast-panel').count(), 0, 'past months hide forecasts');
   disabled = true;
   await page.reload();
   await page.getByText('SIM通信量の同期は無効です。').waitFor();

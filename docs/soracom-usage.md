@@ -44,7 +44,7 @@
         {"device_id": "00000000-0000-4000-8000-000000000001", "from_ms": 1796083200000, "to_ms": null}
       ],
       "plans": [
-        {"month": "2026-12", "quota_mb": 500, "bytes_per_mb": null, "basic_fee_jpy": 385, "verified": false}
+        {"month": "2026-12", "quota_mb": 500, "bytes_per_mb": null, "basic_fee_jpy": 385, "overage_unit_mb": null, "overage_unit_fee_jpy": null, "verified": false}
       ]
     }
   ]
@@ -53,7 +53,11 @@
 
 時刻はUTCのUnixミリ秒です。上例の開始は2026-12-01 00:00 UTC。SIM交換時は既存割当の `to_ms` を実際の終了時刻へ設定し、新しい回線に新しい `line_key` と `binding_nonce`、新しい `sim_id` を追加します。同日に交換した場合も、時間単位の割当境界を保持します。過去の割当の開始時刻や端末ID、閉じた終了時刻は変更できません。回線または端末の重複割当、所有者をまたぐ回線割当は拒否します。月間通信量・契約枠は回線の料金月全体で表示し、端末の割当と統計期間が一致しない日は測位あたりの値を保留します。D1には回線キー、外部IDを復元できない鍵付き照合値、安全な表示名と割当履歴を保持します。回線のSIM IDや認証キー、ノンスそのものはD1へ保存しません。過去のプランを無効化する場合は、その月の `verified` を `false` にします。
 
-SORACOMの現行公開料金では日本カバレッジ plan-D D-500MB の利用中基本料385円（税込）、月500MBが例として確認できます。CSVの通信量についてSORACOMのサポート文書は1MBを1024×1024バイトと説明しています。ただし実際の契約枠とコンソールの表示・請求換算の一致は当該回線で確認する必要があります。確認後に `bytes_per_mb`（例: 1048576）、`quota_mb`、`basic_fee_jpy` を設定し `verified: true` とします。未確認時もバイト数で取得・表示します。枠依存の残量・使用率・通知は保留します。基本料は設定値であり請求確定額ではありません。
+SORACOMの現行公開料金では日本カバレッジ plan-D D-500MB は月500MB込みで385円（税込）、超過後は500MBごとに110円（税込）です。実際の契約枠とコンソールの表示・請求換算の一致を対象SIMで確認した後に `bytes_per_mb`、`quota_mb`、`basic_fee_jpy`、`overage_unit_mb`、`overage_unit_fee_jpy` を設定し `verified: true` とします。超過料金の設定値は対で指定します。未確認時はバイト数を表示しても料金予測を行いません。
+
+月末予測は、更新が新しく完了日データがある場合に表示します。月初から欠損のない実績が揃えば通常予測を行います。過去の欠損がある場合は、直近の完了UTC日があるときに取得済み合計と残り期間の参考推計を表示します。欠損分は含みません。直近の完了日がない、または同期が遅れている場合は保留します。料金予測は確認済み基本料と、設定された超過単価による通信料の推計です。SORACOM請求額、他サービス料金、割引、クーポンは含みません。
+
+参照: [SORACOM Air 料金](https://www.soracom.jp/services/air/)、[SORACOM Air Japanサービス契約約款](https://www.soracom.jp/files/terms/air_terms_ja-jp.pdf)。
 
 参照: [SORACOM Air 料金](https://soracom.jp/services/air/)、[通信量のバイト換算についてのサポート文書](https://support.soracom.io/hc/en-us/articles/58765598752025-Why-Is-My-Soracom-Air-for-Cellular-Data-Usage-or-Bill-Higher-Than-Expected)。実回線の契約とコンソール照合は未実施です。
 

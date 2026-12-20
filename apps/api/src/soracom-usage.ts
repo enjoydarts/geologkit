@@ -19,9 +19,23 @@ const planSchema = z
     quota_mb: z.number().finite().positive().max(1_000_000_000),
     bytes_per_mb: safeInteger.positive().nullable().default(null),
     basic_fee_jpy: z.number().finite().nonnegative().max(1_000_000_000).nullable().default(null),
+    overage_unit_mb: z.number().finite().positive().max(1_000_000_000).nullable().default(null),
+    overage_unit_fee_jpy: z
+      .number()
+      .finite()
+      .nonnegative()
+      .max(1_000_000_000)
+      .nullable()
+      .default(null),
     verified: z.boolean(),
   })
-  .refine((p) => p.bytes_per_mb === null || Number.isSafeInteger(p.quota_mb * p.bytes_per_mb));
+  .refine((p) => p.bytes_per_mb === null || Number.isSafeInteger(p.quota_mb * p.bytes_per_mb))
+  .refine((p) => (p.overage_unit_mb === null) === (p.overage_unit_fee_jpy === null))
+  .refine(
+    (p) =>
+      p.overage_unit_mb === null ||
+      (p.bytes_per_mb !== null && Number.isSafeInteger(p.overage_unit_mb * p.bytes_per_mb)),
+  );
 const lineSchema = z.strictObject({
   line_key: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),
   sim_id: z
@@ -72,6 +86,9 @@ const lineOutputSchema = z.object({
   forecast_bytes: amount,
   forecast_method: z.enum(['remaining_time', 'calendar_average']).nullable(),
   forecast_reference: z.boolean(),
+  reference_forecast_bytes: amount,
+  forecast_overage_fee_jpy: amount,
+  forecast_cost_jpy: amount,
   basic_fee_jpy: amount,
   bytes_per_mb: byteCount,
   today: dailySchema.nullable(),
@@ -242,7 +259,7 @@ export async function registerSoracomLines(db: D1Database, lines: SoracomLine[])
       statements.push(
         db
           .prepare(
-            'INSERT INTO soracom_line_plans(line_key,month,quota_mb,bytes_per_mb,basic_fee_jpy,verified) VALUES(?,?,?,?,?,?) ON CONFLICT(line_key,month) DO UPDATE SET quota_mb=excluded.quota_mb,bytes_per_mb=excluded.bytes_per_mb,basic_fee_jpy=excluded.basic_fee_jpy,verified=excluded.verified',
+            'INSERT INTO soracom_line_plans(line_key,month,quota_mb,bytes_per_mb,basic_fee_jpy,verified,overage_unit_mb,overage_unit_fee_jpy) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(line_key,month) DO UPDATE SET quota_mb=excluded.quota_mb,bytes_per_mb=excluded.bytes_per_mb,basic_fee_jpy=excluded.basic_fee_jpy,verified=excluded.verified,overage_unit_mb=excluded.overage_unit_mb,overage_unit_fee_jpy=excluded.overage_unit_fee_jpy',
           )
           .bind(
             line.line_key,
@@ -251,6 +268,8 @@ export async function registerSoracomLines(db: D1Database, lines: SoracomLine[])
             plan.bytes_per_mb,
             plan.basic_fee_jpy,
             plan.verified ? 1 : 0,
+            plan.overage_unit_mb,
+            plan.overage_unit_fee_jpy,
           ),
       );
   }
@@ -275,6 +294,8 @@ type StoredPlan = {
   quota_mb: number;
   bytes_per_mb: number | null;
   basic_fee_jpy: number | null;
+  overage_unit_mb: number | null;
+  overage_unit_fee_jpy: number | null;
   verified: number;
 };
 const dayOf = (time: number) => Math.floor(time / DAY_MS) * DAY_MS;
@@ -467,7 +488,7 @@ export async function getSimUsage(
         .bind(lineKey),
       db
         .prepare(
-          'SELECT quota_mb,bytes_per_mb,basic_fee_jpy,verified FROM soracom_line_plans WHERE line_key=? AND month=?',
+          'SELECT quota_mb,bytes_per_mb,basic_fee_jpy,verified,overage_unit_mb,overage_unit_fee_jpy FROM soracom_line_plans WHERE line_key=? AND month=?',
         )
         .bind(lineKey, selected.month),
     ]);
@@ -507,6 +528,11 @@ export async function getSimUsage(
       now,
       state?.last_success_ms ?? null,
       cap,
+      plan?.verified ? plan.basic_fee_jpy : null,
+      plan?.verified && plan.bytes_per_mb && plan.overage_unit_mb
+        ? plan.overage_unit_mb * plan.bytes_per_mb
+        : null,
+      plan?.verified ? plan.overage_unit_fee_jpy : null,
     );
     const daily = days.map((row) => ({
       day: new Date(row.day_ms).toISOString().slice(0, 10),

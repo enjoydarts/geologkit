@@ -116,6 +116,8 @@ describe('SORACOM usage shared D1 service', () => {
       forecast_bytes: 93000000,
       forecast_method: 'remaining_time',
       basic_fee_jpy: 385,
+      forecast_cost_jpy: 385,
+      forecast_overage_fee_jpy: 0,
       today: { total_bytes: 1500000, state: 'provisional' },
     });
     expect(usage.lines[0]!.daily).toHaveLength(11);
@@ -130,6 +132,31 @@ describe('SORACOM usage shared D1 service', () => {
       forecast_method: 'calendar_average',
       statistics_through: null,
     });
+  });
+  it('uses explicitly configured verified overage pricing for monthly reference costs', async () => {
+    const plan = {
+      ...lineConfig().plans[0]!,
+      quota_mb: 50,
+      overage_unit_mb: 10,
+      overage_unit_fee_jpy: 110,
+    };
+    const { db, sqlite, env } = await registered(lineConfig({ plans: [plan] }));
+    const now = monthStart + 10.5 * DAY;
+    addDaily(sqlite, 'line-a', monthStart + 9 * DAY, 3000000, 0, monthStart + 10 * DAY);
+    addDaily(sqlite, 'line-a', monthStart + 10 * DAY, 1500000, 0, null, 'provisional', now);
+    setSync(sqlite, 'line-a', now);
+    const result = await getSimUsage(db, 'owner', device, '2026-01', true, env, now);
+    expect(result.lines[0]).toMatchObject({
+      status: 'partial',
+      forecast_bytes: null,
+      reference_forecast_bytes: 66000000,
+      forecast_overage_fee_jpy: 220,
+      forecast_cost_jpy: 605,
+    });
+    expect(
+      parseSoracomConfig(config(lineConfig({ plans: [{ ...plan, overage_unit_fee_jpy: null }] })))
+        .error,
+    ).toBe('invalid_configuration');
   });
   it('counts only deduplicated valid GNSS records in the same assigned period', async () => {
     const { db, sqlite, env } = await registered();

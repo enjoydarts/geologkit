@@ -7,6 +7,7 @@ export type UsageDay = {
   valid_fixes: number | null;
 };
 const DAY = 86_400_000;
+const dayOf = (time: number) => Math.floor(time / DAY) * DAY;
 
 export function summarizeUsage(
   days: UsageDay[],
@@ -15,6 +16,9 @@ export function summarizeUsage(
   now: number,
   lastSuccess: number | null,
   cap: number | null,
+  basicFeeJpy: number | null = null,
+  overageUnitBytes: number | null = null,
+  overageUnitFeeJpy: number | null = null,
 ) {
   const end = Math.min(to, now);
   const selected = new Map(
@@ -71,6 +75,15 @@ export function summarizeUsage(
   const stale = lastSuccess === null || lastSuccess > now || now - lastSuccess > 7200000;
   const current = now >= from && now < to;
   const through = last?.state !== 'missing' ? (last?.period_end_ms ?? null) : null;
+  const today = dayOf(now);
+  const provisionalToday = selected.get(today);
+  const provisionalBytes =
+    provisionalToday &&
+    provisionalToday.upload_bytes !== null &&
+    provisionalToday.download_bytes !== null
+      ? provisionalToday.upload_bytes + provisionalToday.download_bytes
+      : 0;
+  const remainingDays = Math.max(0, (to - today) / DAY - 1);
   let forecast: number | null = null,
     forecastMethod: 'remaining_time' | 'calendar_average' | null = null;
   if (current && complete && !stale && completedDays >= 1 && total !== null) {
@@ -79,10 +92,41 @@ export function summarizeUsage(
       forecast = total + (avg * (to - through)) / DAY;
       forecastMethod = 'remaining_time';
     } else {
-      forecast = (avg * (to - from)) / DAY;
+      forecast = total - provisionalBytes + Math.max(provisionalBytes, avg) + avg * remainingDays;
       forecastMethod = 'calendar_average';
     }
   }
+  let referenceForecast: number | null = null;
+  const yesterday = selected.get(today - DAY);
+  if (
+    forecast === null &&
+    current &&
+    !stale &&
+    total !== null &&
+    completedDays > 0 &&
+    yesterday?.state === 'complete' &&
+    yesterday.upload_bytes !== null &&
+    yesterday.download_bytes !== null
+  ) {
+    const avg = completedBytes / completedDays;
+    if (through !== null && through >= today && through <= now) {
+      referenceForecast = total + (avg * (to - through)) / DAY;
+    } else {
+      referenceForecast =
+        total - provisionalBytes + Math.max(provisionalBytes, avg) + avg * remainingDays;
+    }
+  }
+  const forecastForCost = forecast ?? referenceForecast;
+  let forecastOverageFee: number | null = null;
+  if (forecastForCost !== null && cap !== null) {
+    if (forecastForCost <= cap) forecastOverageFee = 0;
+    else if (overageUnitBytes !== null && overageUnitBytes > 0 && overageUnitFeeJpy !== null) {
+      const fee = Math.ceil((forecastForCost - cap) / overageUnitBytes) * overageUnitFeeJpy;
+      if (Number.isFinite(fee)) forecastOverageFee = fee;
+    }
+  }
+  const forecastCost =
+    basicFeeJpy !== null && forecastOverageFee !== null ? basicFeeJpy + forecastOverageFee : null;
   return {
     upload_bytes: actual ? upload : null,
     download_bytes: actual ? download : null,
@@ -93,6 +137,9 @@ export function summarizeUsage(
     forecast_bytes: forecast,
     forecast_method: forecastMethod,
     forecast_reference: forecast !== null && completedDays < 3,
+    reference_forecast_bytes: referenceForecast,
+    forecast_overage_fee_jpy: forecastOverageFee,
+    forecast_cost_jpy: forecastCost !== null && Number.isFinite(forecastCost) ? forecastCost : null,
     valid_fixes: fixesKnown && complete ? fixes : null,
     bytes_per_fix: fixesKnown && complete && fixes > 0 && total !== null ? total / fixes : null,
     statistics_through: through,

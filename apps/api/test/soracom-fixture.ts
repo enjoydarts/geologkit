@@ -10,7 +10,7 @@ export function soracomFixture(migrate = true) {
   const sqlite = new DatabaseSync(':memory:');
   const migrations = resolve(import.meta.dirname, '../migrations');
   for (const file of readdirSync(migrations).sort())
-    if (migrate || (!file.startsWith('0026') && !file.startsWith('0028')))
+    if (migrate || !['0026', '0028', '0029'].some((prefix) => file.startsWith(prefix)))
       sqlite.exec(readFileSync(resolve(migrations, file), 'utf8'));
   sqlite.exec("INSERT INTO owners VALUES ('owner',0),('foreign-owner',0)");
   const addDevice = sqlite.prepare(

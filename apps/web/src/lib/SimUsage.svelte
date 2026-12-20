@@ -24,6 +24,9 @@
     overage_bytes: number | null;
     usage_percent: number | null;
     forecast_bytes: number | null;
+    reference_forecast_bytes?: number | null;
+    forecast_cost_jpy?: number | null;
+    forecast_overage_fee_jpy?: number | null;
     forecast_method: 'remaining_time' | 'calendar_average' | null;
     forecast_reference: boolean;
     basic_fee_jpy: number | null;
@@ -103,7 +106,7 @@
       rate_limited: 'SORACOMのリクエスト上限に達しました。',
       provider_unavailable: 'SORACOMの統計APIを利用できません。',
       invalid_response: '統計の応答を検証できませんでした。',
-      forecast_unavailable: '予測に必要な完了日または連続データが不足しています。',
+      forecast_unavailable: '通常予測に必要な完了日または連続データが不足しています。',
       no_valid_fixes: '有効なGNSS測位がありません。',
       statistics_period_end_unknown: '統計対象末が不明なため測位と比較できません。',
       assignment_period_mismatch: '回線と端末の集計期間が一致していません。',
@@ -189,6 +192,97 @@
               style:width={`${Math.min(100, line.usage_percent)}%`}
             ></div>
           </div>{/if}
+        {#if isCurrent}
+          {@const forecastBytes = line.forecast_bytes ?? line.reference_forecast_bytes ?? null}
+          {@const forecastReference =
+            forecastBytes !== null && (line.forecast_bytes === null || line.forecast_reference)}
+          <section class="forecast-panel" aria-label="月末予測">
+            <div class="forecast-heading">
+              <div>
+                <p class="muted">
+                  {forecastBytes === null
+                    ? '予測待ち'
+                    : forecastReference
+                      ? '参考値'
+                      : '現在のペース'}
+                </p>
+                <h4>月末予測</h4>
+              </div>
+              <small>設定料金に基づく回線料金の概算</small>
+            </div>
+            <div class="forecast-grid">
+              <article class="forecast-card">
+                <span>予測通信量{forecastReference ? '（参考）' : ''}</span>
+                <strong
+                  class:warning={forecastBytes !== null &&
+                    line.cap_bytes !== null &&
+                    forecastBytes > line.cap_bytes}
+                >
+                  {amount(forecastBytes, line.bytes_per_mb)}
+                </strong>
+                <small>
+                  {line.forecast_method === 'remaining_time'
+                    ? '統計対象末と完了日平均から推計'
+                    : line.forecast_method === 'calendar_average'
+                      ? '完了日平均から推計'
+                      : forecastBytes !== null
+                        ? '取得済み分と残り期間の推計（過去の欠損分は含みません）'
+                        : '予測に必要な新しい完了日データが不足しています'}
+                </small>
+              </article>
+              <article class="forecast-card">
+                <span>契約容量</span>
+                <strong>{amount(line.cap_bytes, line.bytes_per_mb)}</strong>
+                <small>
+                  {forecastBytes !== null && line.cap_bytes !== null && line.cap_bytes > 0
+                    ? `予測使用率 ${number.format((forecastBytes / line.cap_bytes) * 100)}%`
+                    : line.cap_bytes === null
+                      ? '契約容量を確認できません'
+                      : '予測使用率は集計待ちです'}
+                </small>
+              </article>
+              <article class="forecast-card forecast-cost">
+                <span>月末の料金見込み{forecastReference ? '（参考）' : ''}</span>
+                <strong>
+                  {line.forecast_cost_jpy === null || line.forecast_cost_jpy === undefined
+                    ? '—'
+                    : `¥${number.format(line.forecast_cost_jpy)}`}
+                </strong>
+                <small>
+                  {line.basic_fee_jpy === null
+                    ? '基本料の確認待ち'
+                    : `基本料 ¥${number.format(line.basic_fee_jpy)}${line.forecast_overage_fee_jpy == null ? (forecastBytes === null ? ' · 追加料金は予測待ち' : ' · 超過料金の算出条件を確認中') : ` · 超過料 ¥${number.format(line.forecast_overage_fee_jpy)}`}`}
+                </small>
+              </article>
+            </div>
+            {#if forecastBytes !== null && line.cap_bytes !== null && line.cap_bytes > 0}
+              <div class="forecast-capacity" aria-label="現時点と月末の契約容量使用率">
+                <div class="capacity-labels">
+                  <span>
+                    現在 {line.usage_percent === null
+                      ? '—'
+                      : `${number.format(line.usage_percent)}%`}
+                  </span><span>予測 {number.format((forecastBytes / line.cap_bytes) * 100)}%</span>
+                </div>
+                <div class="capacity-track">
+                  <span
+                    class="capacity-current"
+                    style:width={`${Math.min(100, line.usage_percent ?? 0)}%`}
+                  ></span><span
+                    class="capacity-forecast"
+                    class:warning={forecastBytes > line.cap_bytes}
+                    style:width={`${Math.min(100, (forecastBytes / line.cap_bytes) * 100)}%`}
+                  ></span>
+                </div>
+              </div>
+            {/if}
+            {#if forecastBytes !== null && line.cap_bytes !== null && forecastBytes > line.cap_bytes}
+              <p class="warning forecast-note">
+                現在のペースでは月末に契約容量を超える見込みです。
+              </p>
+            {/if}
+          </section>
+        {/if}
         <div class="usage-metrics">
           <div><span>残容量</span><b>{amount(line.remaining_bytes, line.bytes_per_mb)}</b></div>
           <div>
@@ -196,21 +290,6 @@
               {amount(line.overage_bytes, line.bytes_per_mb)}
             </b>
           </div>
-          {#if isCurrent}<div>
-              <span>月末予測 {line.forecast_reference ? '（参考）' : ''}</span><b
-                class:warning={line.forecast_bytes !== null &&
-                  line.cap_bytes !== null &&
-                  line.forecast_bytes > line.cap_bytes}
-              >
-                {amount(line.forecast_bytes, line.bytes_per_mb)}
-              </b><small>
-                {line.forecast_method === 'remaining_time'
-                  ? '統計対象末から推計'
-                  : line.forecast_method === 'calendar_average'
-                    ? '完了日平均 × 月の日数'
-                    : '予測保留'}
-              </small>
-            </div>{/if}
           {#if isCurrent}<div>
               <span>本日 {line.today ? `（${dayLabel(line.today)}）` : ''}</span><b>
                 {amount(line.today?.total_bytes, line.bytes_per_mb)}
@@ -251,11 +330,6 @@
           </div>
           <div><span>統計対象末（JST）</span><b>{date(line.statistics_through)}</b></div>
         </div>
-        {#if isCurrent && line.forecast_bytes !== null && line.cap_bytes !== null && line.forecast_bytes > line.cap_bytes}<p
-            class="warning usage-note"
-          >
-            現在のペースでは月末に契約容量を超える見込みです。
-          </p>{/if}
         {#if reasons(line).length}<ul class="usage-notes muted">
             {#each reasons(line) as message}<li>{message}</li>{/each}
           </ul>{/if}
@@ -383,6 +457,84 @@
     border-top: 1px solid var(--border, #dce0e6);
     padding: 1.1rem 0 0;
     margin-top: 1.1rem;
+  }
+  .forecast-panel {
+    margin: 1rem 0;
+    padding: 1rem;
+    border: 1px solid var(--glk-border);
+    border-radius: 0.8rem;
+    background: color-mix(in srgb, var(--glk-surface) 88%, var(--glk-selected));
+  }
+  .forecast-heading,
+  .capacity-labels {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+  }
+  .forecast-heading p,
+  .forecast-heading h4 {
+    margin: 0;
+  }
+  .forecast-heading p {
+    font-size: 0.78rem;
+  }
+  .forecast-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+    gap: 0.7rem;
+    margin-top: 0.8rem;
+  }
+  .forecast-card {
+    display: grid;
+    align-content: start;
+    gap: 0.3rem;
+    padding: 0.8rem;
+    border-radius: 0.65rem;
+    background: var(--glk-surface);
+  }
+  .forecast-card > span,
+  .forecast-card > small,
+  .forecast-heading > small,
+  .forecast-note {
+    color: var(--glk-muted);
+    font-size: 0.82rem;
+  }
+  .forecast-card strong {
+    font-size: clamp(1.25rem, 3vw, 1.7rem);
+  }
+  .forecast-capacity {
+    margin-top: 0.9rem;
+  }
+  .capacity-labels {
+    margin-bottom: 0.35rem;
+    font-size: 0.8rem;
+  }
+  .capacity-track {
+    height: 0.65rem;
+    position: relative;
+    overflow: hidden;
+    border-radius: 999px;
+    background: color-mix(in srgb, #63738a 15%, transparent);
+  }
+  .capacity-track span {
+    position: absolute;
+    inset: 0 auto 0 0;
+    border-radius: inherit;
+  }
+  .capacity-current {
+    background: #5686b4;
+  }
+  .capacity-forecast {
+    opacity: 0.5;
+    background: #328c70;
+  }
+  .capacity-forecast.warning {
+    background: #d28b25;
+  }
+  .forecast-note {
+    margin: 0.8rem 0 0;
   }
   .state {
     font-size: 0.8rem;

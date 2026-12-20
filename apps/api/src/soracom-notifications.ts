@@ -86,13 +86,13 @@ export async function notifySoracomUsage(
     .bind(lineKey, month, threshold, token, now, lineKey, month, threshold, threshold)
     .run();
   if (claim.meta.changes !== 1) return { status: 'duplicate', thresholdPct: threshold };
-  const url = `https://app.geologkit.com/devices/${encodeURIComponent(deviceId)}`;
+  const url = `https://app.geologkit.com/sim-usage?device=${encodeURIComponent(deviceId)}`;
   const through = statisticsThrough === null ? '不明' : new Date(statisticsThrough).toISOString();
   const forecast = forecastBytes === null ? '不明' : bytes(forecastBytes);
   const rest = bytes(Math.max(capBytes - totalBytes, 0));
   const subject = `GeoLogKit: SORACOM通信量が${threshold}%に到達`;
   const text = `${deviceName} の月間通信量が${threshold}%に到達しました。\n対象月: ${month} (UTC)\n使用量: ${bytes(totalBytes)} / 枠: ${bytes(capBytes)}\n残容量: ${rest}\n月末予測: ${forecast}\n統計対象末: ${through} (UTC)\n確認日時: ${new Date(now).toISOString()}\n${url}`;
-  const html = `<p>${esc(deviceName)} の月間通信量が${threshold}%に到達しました。</p><p>対象月: ${month} (UTC)<br>使用量: ${bytes(totalBytes)} / 枠: ${bytes(capBytes)}<br>残容量: ${rest}<br>月末予測: ${forecast}<br>統計対象末: ${esc(through)} (UTC)<br>確認日時: ${new Date(now).toISOString()}</p><p><a href="${url}">端末詳細を確認</a></p>`;
+  const html = `<p>${esc(deviceName)} の月間通信量が${threshold}%に到達しました。</p><p>対象月: ${month} (UTC)<br>使用量: ${bytes(totalBytes)} / 枠: ${bytes(capBytes)}<br>残容量: ${rest}<br>月末予測: ${forecast}<br>統計対象末: ${esc(through)} (UTC)<br>確認日時: ${new Date(now).toISOString()}</p><p><a href="${url}">SIM通信量を確認</a></p>`;
   let delivery: { messageId: string };
   try {
     delivery = await env.EMAIL.send({
