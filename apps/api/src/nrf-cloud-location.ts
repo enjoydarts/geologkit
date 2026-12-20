@@ -22,7 +22,17 @@ const responseSchema = z.object({
 export type ReverseGeocodeAddress = z.infer<typeof responseSchema>;
 export type ReverseGeocodeResult =
   | { status: 'ok'; address: ReverseGeocodeAddress }
-  | { status: 'blocked' | 'not_found' | 'invalid_input' | 'unauthorized' | 'uncertain' };
+  | { status: 'blocked' | 'not_found' | 'invalid_input' | 'unauthorized' }
+  | {
+      status: 'uncertain';
+      reason:
+        | 'provider_http_error'
+        | 'provider_response_invalid'
+        | 'provider_response_too_large'
+        | 'timeout'
+        | 'transport_error';
+      http_status?: number;
+    };
 
 const slug = /^[A-Za-z0-9_-]{1,128}$/;
 const maxResponseBytes = 16_384;
@@ -65,7 +75,7 @@ export async function reverseGeocode(
     return { status: 'invalid_input' };
   }
   const url = new URL(
-    `https://api.nrfcloud.com/v1/organizations/${request.organization}/projects/${request.project}/location/geo`,
+    `https://api.location.nrfcloud.com/v1/organizations/${request.organization}/projects/${request.project}/location/geo`,
   );
   url.searchParams.set('lat', String(request.lat));
   url.searchParams.set('lon', String(request.lon));
@@ -74,14 +84,19 @@ export async function reverseGeocode(
   try {
     const response = await fetcher(url, {
       method: 'GET',
-      headers: { Authorization: `Bearer ${request.token}`, Accept: 'application/json' },
+      headers: {
+        Authorization: `Bearer ${request.token}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
       redirect: 'error',
       signal: controller.signal,
     });
     if (response.status === 404) return { status: 'not_found' };
     if (response.status === 422) return { status: 'invalid_input' };
     if (response.status === 401 || response.status === 403) return { status: 'unauthorized' };
-    if (!response.ok || !response.body) return { status: 'uncertain' };
+    if (!response.ok || !response.body)
+      return { status: 'uncertain', reason: 'provider_http_error', http_status: response.status };
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
     let length = 0;
@@ -92,7 +107,11 @@ export async function reverseGeocode(
         length += value.byteLength;
         if (length > maxResponseBytes) {
           await reader.cancel();
-          return { status: 'uncertain' };
+          return {
+            status: 'uncertain',
+            reason: 'provider_response_too_large',
+            http_status: response.status,
+          };
         }
         chunks.push(value);
       }
@@ -105,11 +124,23 @@ export async function reverseGeocode(
       bytes.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    const parsed = responseSchema.safeParse(JSON.parse(new TextDecoder().decode(bytes)));
-    return parsed.success ? { status: 'ok', address: parsed.data } : { status: 'uncertain' };
+    try {
+      const parsed = responseSchema.safeParse(JSON.parse(new TextDecoder().decode(bytes)));
+      if (parsed.success) return { status: 'ok', address: parsed.data };
+    } catch {
+      // Response format failures are reported without retaining the provider body.
+    }
+    return {
+      status: 'uncertain',
+      reason: 'provider_response_invalid',
+      http_status: response.status,
+    };
   } catch {
     // Never log the request URL, credentials, response, or exception details.
-    return { status: 'uncertain' };
+    return {
+      status: 'uncertain',
+      reason: controller.signal.aborted ? 'timeout' : 'transport_error',
+    };
   } finally {
     clearTimeout(timer);
   }

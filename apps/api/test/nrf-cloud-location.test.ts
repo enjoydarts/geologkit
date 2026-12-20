@@ -47,7 +47,7 @@ describe('nRF Cloud reverse geocoding provider adapter', () => {
     expect(fake).toHaveBeenCalledTimes(1);
     const [url, init] = fake.mock.calls[0];
     expect(String(url)).toBe(
-      'https://api.nrfcloud.com/v1/organizations/test-org/projects/test-project/location/geo?lat=1&lon=2',
+      'https://api.location.nrfcloud.com/v1/organizations/test-org/projects/test-project/location/geo?lat=1&lon=2',
     );
     expect(init?.redirect).toBe('error');
   });
@@ -61,7 +61,7 @@ describe('nRF Cloud reverse geocoding provider adapter', () => {
       [new Response(null, { status: 429 }), 'uncertain'],
     ] as const) {
       const fake = vi.fn<typeof fetch>().mockResolvedValue(response);
-      expect(await reverseGeocode(request, fake)).toEqual({ status });
+      expect(await reverseGeocode(request, fake)).toMatchObject({ status });
       expect(fake).toHaveBeenCalledTimes(1);
     }
   });

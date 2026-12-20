@@ -81,7 +81,14 @@
           unauthorized: 'nRF Cloudへの認証を確認してください。',
           uncertain: '住所取得の結果が不明です。',
         };
-        addressStatus = messages[code] ?? '住所を取得できませんでした。';
+        const reasons: Record<string, string> = {
+          provider_http_error: `nRF CloudのHTTP応答に問題があります（${result.http_status ?? '不明'}）。`,
+          provider_response_invalid: 'nRF Cloudの応答形式を確認できませんでした。',
+          provider_response_too_large: 'nRF Cloudの応答が大きすぎました。',
+          timeout: 'nRF Cloudからの応答が時間内に届きませんでした。',
+          transport_error: 'nRF Cloudへの通信に失敗しました。',
+        };
+        addressStatus = reasons[result.reason] ?? messages[code] ?? '住所を取得できませんでした。';
         addressRequery = [
           'requery_required',
           'request_pending',
