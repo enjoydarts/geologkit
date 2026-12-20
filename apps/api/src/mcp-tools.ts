@@ -526,7 +526,7 @@ export async function executeMcpTool(
       limit = args.limit as number,
       binding = JSON.stringify([ownerId, id, from, to]),
       cursor = decodeCursor(args.cursor as string | undefined, binding);
-    if (to - from > 7 * 86400000) throw Error('range_exceeds_7_days');
+    if (to - from > 30 * 86400000) throw Error('range_exceeds_30_days');
     const rows = await db
       .prepare(
         "SELECT record_id,observed_at_ms,payload_json FROM telemetry_records WHERE device_id=? AND kind='location' AND observed_at_ms>=? AND observed_at_ms<? AND (? IS NULL OR (observed_at_ms,record_id)>(?,?)) ORDER BY observed_at_ms,record_id LIMIT ?",

@@ -32,7 +32,8 @@ const descriptions: Record<McpToolName, string> = {
   list_devices: 'List the owner’s devices and last observation times.',
   get_device_status: 'Latest fix status, battery, radio and data freshness.',
   get_latest_location: 'Latest measured coordinates, timestamp, source and accuracy.',
-  get_location_history: 'Paged measured positions, elevation and missing fixes. Up to 7 days.',
+  get_location_history:
+    'Paged measured positions, elevation and missing fixes. Up to 30 days, at most 1,000 records per page.',
   get_trip_summary: 'Distance, movement, stops, speed and observation quality for a period.',
   get_elevation_profile: 'Measured altitude series, reference datum, ascent and descent.',
   get_environment_summary: 'Environmental sensor aggregates including temperature and humidity.',

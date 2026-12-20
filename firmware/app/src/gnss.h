@@ -48,7 +48,7 @@ int gl_gnss_acquire(unsigned timeout_ms, struct gl_gnss_fix *fix);
  * resume once LTE/GNSS functional mode is restored. */
 int gl_gnss_tracking_start(void);
 int gl_gnss_tracking_poll(struct gl_gnss_fix *fix);
-/* Returns 1 only for a <=5s old, valid PVT with <=50m accuracy and sane speed. */
+/* Returns 1 only for a <=35s old, valid PVT with <=50m accuracy and sane speed. */
 int gl_gnss_tracking_speed_snapshot(double *speed_mps, uint64_t *pvt_monotonic_ms);
 int gl_gnss_tracking_pause(void);
 int gl_gnss_tracking_resume(void);

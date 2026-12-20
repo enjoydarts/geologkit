@@ -42,6 +42,7 @@ typedef struct {
 } gl_motion_summary;
 
 typedef enum { GL_MOTION_UNKNOWN = 0, GL_MOTION_MOVING, GL_MOTION_STATIONARY } gl_motion_state;
+#define GL_MOTION_GNSS_MAX_AGE_MS 35000u
 typedef struct {
     gl_motion_state state;
     uint32_t quiet_windows;
@@ -49,6 +50,7 @@ typedef struct {
     uint64_t last_window_end_ms;
     uint64_t last_shock_ms;
     bool has_shock;
+    uint64_t last_quiet_gnss_ms;
 } gl_motion_classifier;
 typedef struct {
     bool gnss_fresh;
@@ -65,6 +67,7 @@ typedef struct {
     bool emit_stationary_candidate;
     bool emit_high_accel;
     bool activity_based;
+    bool quiet_motion;
     double dynamic_rms_mps2;
 } gl_motion_decision;
 
@@ -77,8 +80,8 @@ typedef struct {
     uint32_t samples_per_face[6];
 } gl_motion_six_face_calibration;
 
-/* Classifies bounded summaries only. Stationary needs two quiet windows and
- * fresh GNSS <=0.3m/s. Without fresh GNSS, quiet data remains unknown. */
+/* Classifies bounded summaries only. Stationary needs two quiet windows over
+ * at least 60s and distinct, recent GNSS fixes <=0.3m/s. */
 void gl_motion_classifier_init(gl_motion_classifier *classifier);
 int gl_motion_classify_window(gl_motion_classifier *classifier,
                               const gl_motion_summary *summary,

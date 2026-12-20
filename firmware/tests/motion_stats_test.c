@@ -104,6 +104,42 @@ static void test_classifier_conservative_states(void)
     assert(gl_motion_classify_window(&c, &s, &ctx, &d) == 0 && !d.emit_high_accel);
 }
 
+static void test_classifier_accepts_bounded_pvt_age_and_requires_new_pvt(void)
+{
+    gl_motion_classifier c;
+    gl_motion_decision d;
+    gl_motion_context x = { .gnss_fresh = true, .gnss_speed_mps = 0.1,
+        .gnss_observed_ms = 1000u, .window_start_ms = 31000u, .window_end_ms = 36000u };
+    gl_motion_classifier_init(&c);
+    gl_motion_summary s = state_summary(31000u, 36000u, 0.01, 9.81);
+    assert(gl_motion_classify_window(&c, &s, &x, &d) == 0 && d.state == GL_MOTION_UNKNOWN);
+    assert(c.quiet_windows == 1 && d.quiet_motion);
+    x.window_start_ms = 91000u; x.window_end_ms = 96000u; x.gnss_observed_ms = 61000u;
+    s = state_summary(91000u, 96000u, 0.01, 9.81);
+    assert(gl_motion_classify_window(&c, &s, &x, &d) == 0 && d.state == GL_MOTION_STATIONARY);
+
+    /* A stale or future fix is unavailable, but does not discard the motion window. */
+    x.window_start_ms = 151000u; x.window_end_ms = 156000u; x.gnss_observed_ms = 120999u;
+    s = state_summary(151000u, 156000u, 0.01, 9.81);
+    assert(gl_motion_classify_window(&c, &s, &x, &d) == 0 && d.state == GL_MOTION_UNKNOWN);
+    assert(c.quiet_windows == 0 && d.quiet_motion);
+    x.window_start_ms = 211000u; x.window_end_ms = 216000u; x.gnss_observed_ms = 216001u;
+    s = state_summary(211000u, 216000u, 0.01, 9.81);
+    assert(gl_motion_classify_window(&c, &s, &x, &d) == 0 && c.quiet_windows == 0);
+
+    /* Reusing the same still-fresh PVT cannot accumulate quiet confirmation. */
+    x.window_start_ms = 221000u; x.window_end_ms = 226000u; x.gnss_observed_ms = 225000u;
+    s = state_summary(221000u, 226000u, 0.01, 9.81);
+    assert(gl_motion_classify_window(&c, &s, &x, &d) == 0 && c.quiet_windows == 1);
+    x.window_start_ms = 241000u; x.window_end_ms = 246000u;
+    s = state_summary(241000u, 246000u, 0.01, 9.81);
+    assert(gl_motion_classify_window(&c, &s, &x, &d) == 0 && c.quiet_windows == 0);
+    x.window_start_ms = 251000u; x.window_end_ms = 256000u; x.gnss_fresh = false;
+    s = state_summary(251000u, 256000u, 0.01, 9.81);
+    s.sample_count = 1;
+    assert(gl_motion_classify_window(&c, &s, &x, &d) == 0 && !d.quiet_motion);
+}
+
 static void test_classifier_activity_irq_evidence(void)
 {
     gl_motion_classifier classifier;
@@ -178,6 +214,7 @@ int main(void)
     test_drops_and_reverse_time();
     test_bounds();
     test_classifier_conservative_states();
+    test_classifier_accepts_bounded_pvt_age_and_requires_new_pvt();
     test_classifier_activity_irq_evidence();
     test_six_face_calibration_candidate();
     puts("motion stats tests passed");

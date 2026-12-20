@@ -141,14 +141,17 @@ int gl_motion_classify_window(gl_motion_classifier *classifier,
     gl_motion_state prior_state;
     if (!classifier || !summary || !context || !decision ||
         context->window_start_ms >= context->window_end_ms ||
-        (classifier->last_window_end_ms && context->window_start_ms < classifier->last_window_end_ms) ||
-        (context->gnss_fresh && (!isfinite(context->gnss_speed_mps) || context->gnss_speed_mps < 0.0 || context->gnss_speed_mps > 100.0 ||
-         context->gnss_observed_ms < context->window_start_ms || context->gnss_observed_ms > context->window_end_ms))) return -1;
+        (classifier->last_window_end_ms && context->window_start_ms < classifier->last_window_end_ms)) return -1;
     memset(decision, 0, sizeof(*decision));
     prior_state = classifier->state;
     valid = summary_valid_for_state(summary, context, &rms);
+    const bool gnss_usable = context->gnss_fresh && context->gnss_observed_ms > 0u &&
+        context->gnss_observed_ms <= context->window_end_ms &&
+        context->window_end_ms - context->gnss_observed_ms <= GL_MOTION_GNSS_MAX_AGE_MS &&
+        isfinite(context->gnss_speed_mps) && context->gnss_speed_mps >= 0.0 &&
+        context->gnss_speed_mps <= 100.0;
     decision->dynamic_rms_mps2 = valid ? rms : 0.0;
-    if (valid && context->gnss_fresh && context->gnss_speed_mps >= 1.0) {
+    if (valid && gnss_usable && context->gnss_speed_mps >= 1.0) {
         decision->emit_motion_started = classifier->state != GL_MOTION_MOVING;
         classifier->state = GL_MOTION_MOVING;
         classifier->quiet_windows = 0u;
@@ -164,7 +167,9 @@ int gl_motion_classify_window(gl_motion_classifier *classifier,
         classifier->state = GL_MOTION_MOVING;
         classifier->quiet_windows = 0u;
         classifier->quiet_since_ms = 0u;
-    } else if (valid && context->gnss_fresh && context->gnss_speed_mps <= 0.30 && rms <= 0.15) {
+    } else if (valid && gnss_usable && context->gnss_speed_mps <= 0.30 && rms <= 0.15 &&
+               context->gnss_observed_ms > classifier->last_quiet_gnss_ms) {
+        classifier->last_quiet_gnss_ms = context->gnss_observed_ms;
         if (classifier->quiet_windows == 0u ||
             context->window_start_ms > classifier->last_window_end_ms + 120000u) {
             classifier->quiet_since_ms = context->window_start_ms;
@@ -173,20 +178,19 @@ int gl_motion_classify_window(gl_motion_classifier *classifier,
             classifier->quiet_windows++;
         }
         if (classifier->quiet_windows >= 2u &&
-            context->window_end_ms - classifier->quiet_since_ms >= 60000u &&
-            classifier->state != GL_MOTION_STATIONARY) {
+            context->window_end_ms - classifier->quiet_since_ms >= 60000u) {
+            decision->emit_stationary_candidate = classifier->state != GL_MOTION_STATIONARY;
             classifier->state = GL_MOTION_STATIONARY;
-            decision->emit_stationary_candidate = true;
+        } else {
+            classifier->state = GL_MOTION_UNKNOWN;
         }
-    } else if (!valid || !context->gnss_fresh) {
-        classifier->quiet_windows = 0u;
-        classifier->quiet_since_ms = 0u;
-        if (!valid || rms < 0.70) classifier->state = GL_MOTION_UNKNOWN;
     } else {
         classifier->quiet_windows = 0u;
         classifier->quiet_since_ms = 0u;
-        if (classifier->state == GL_MOTION_STATIONARY) classifier->state = GL_MOTION_UNKNOWN;
+        classifier->state = GL_MOTION_UNKNOWN;
     }
+    decision->quiet_motion = valid && rms <= 0.15 && !context->activity_triggered &&
+        (!gnss_usable || context->gnss_speed_mps <= 0.30);
     if (valid && summary->norm_peak >= 19.6133 &&
         (!classifier->has_shock || context->window_end_ms >= classifier->last_shock_ms + 10000u)) {
         decision->emit_high_accel = true;

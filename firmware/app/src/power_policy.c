@@ -131,12 +131,15 @@ int gl_power_policy_update(gl_power_policy_state *state,
 		result->effective_mode = "normal_moving";
 		result->mode_reason = "high_accuracy_expired";
 		result->automatic_override = true;
-	} else if (input->automatic_enabled && !strcmp(requested, "normal_moving")) {
+	} else if (input->automatic_enabled && !input->usb_powered && !strcmp(requested, "normal_moving")) {
 		bool fresh_motion = input->motion_fresh && input->motion_age_s <= 70U;
-		if (fresh_motion && input->motion_state == GL_POWER_MOTION_STATIONARY &&
-		    input->gnss_fresh && input->stationary_duration_s >= 60U) {
+		bool enter_stationary = fresh_motion && input->motion_state == GL_POWER_MOTION_STATIONARY &&
+		    input->gnss_fresh && input->stationary_duration_s >= 60U && input->activity_irq_available;
+		if (enter_stationary || (input->controlled_stationary_sleep && fresh_motion &&
+		    input->quiet_motion && input->activity_irq_available &&
+		    input->motion_state != GL_POWER_MOTION_MOVING)) {
 			result->effective_mode = "stationary";
-			result->mode_reason = "automatic_stationary";
+			result->mode_reason = enter_stationary ? "automatic_stationary" : "automatic_stationary_hold";
 			result->automatic_override = true;
 		} else if (fresh_motion && input->motion_state == GL_POWER_MOTION_MOVING) {
 			result->effective_mode = "normal_moving";

@@ -1,4 +1,5 @@
 #include "gnss.h"
+#include "geologkit_motion.h"
 
 #include <errno.h>
 #include <math.h>
@@ -245,10 +246,11 @@ int gl_gnss_tracking_speed_snapshot(double *speed_mps, uint64_t *pvt_monotonic_m
 	k_spinlock_key_t key = k_spin_lock(&tracking_lock);
 	struct nrf_modem_gnss_pvt_data_frame pvt = tracking_pvt;
 	uint64_t captured_ms = tracking_pvt_monotonic_ms;
-	k_spin_unlock(&tracking_lock, key);
+	bool running = atomic_get(&capture_state) == TRACKING_RUNNING;
 	uint64_t now_ms = (uint64_t)k_uptime_get();
-	if (!(pvt.flags & NRF_MODEM_GNSS_PVT_FLAG_FIX_VALID) || !captured_ms ||
-	    now_ms < captured_ms || now_ms - captured_ms > 5000u ||
+	k_spin_unlock(&tracking_lock, key);
+	if (!running || !(pvt.flags & NRF_MODEM_GNSS_PVT_FLAG_FIX_VALID) || !captured_ms ||
+	    now_ms < captured_ms || now_ms - captured_ms > GL_MOTION_GNSS_MAX_AGE_MS ||
 	    !isfinite(pvt.accuracy) || pvt.accuracy < 0.0f || pvt.accuracy > 50.0f ||
 	    !isfinite(pvt.speed) || pvt.speed < 0.0f || pvt.speed > 100.0f ||
 	    !isfinite(pvt.speed_accuracy) || pvt.speed_accuracy < 0.0f || pvt.speed_accuracy > 0.5f) return 0;

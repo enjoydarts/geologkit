@@ -18,6 +18,9 @@ typedef struct {
 	bool usb_powered;
 	uint64_t monotonic_ms;
 	bool motion_fresh;
+	bool quiet_motion;
+	bool activity_irq_available;
+	bool controlled_stationary_sleep;
 	bool gnss_fresh;
 	gl_power_motion_state motion_state;
 	uint32_t motion_age_s;
@@ -53,8 +56,9 @@ typedef struct {
 
 /* Pure scheduler/protection decision. Three consecutive known SOC samples are
  * required at a threshold and at its +5pp recovery threshold. Automatic mode
- * is opt-in; unknown SOC never creates a low-battery state. Fresh motion only
- * changes normal_moving to stationary after 60s with a fresh GNSS anchor. */
+ * is opt-in; unknown SOC never creates a low-battery state. Automatic stationary
+ * requires confirmed motion and GNSS. An intentional GNSS stop can retain its
+ * cadence only while valid quiet motion and activity IRQ wake remain available. */
 int gl_power_policy_update(gl_power_policy_state *state,
 			   const gl_power_policy_input *input,
 			   gl_power_policy_result *result);

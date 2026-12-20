@@ -115,21 +115,34 @@ describe('MCP data tools', () => {
     ).rejects.toThrow('device_unavailable');
   });
 
-  it('limits raw history to seven days and returns ordered, bounded points', async () => {
+  it('limits raw history to thirty days and returns ordered, bounded pages', async () => {
     const { db } = fixture();
     const input = {
       device_id: device,
-      from: new Date(base - 8 * 86400000).toISOString(),
+      from: new Date(base - 30 * 86400000 - 120_000).toISOString(),
       to: new Date(base + 120_000).toISOString(),
     };
-    await expect(executeMcpTool(db, 'owner', 'get_location_history', input)).rejects.toThrow();
+    await expect(executeMcpTool(db, 'owner', 'get_location_history', input)).rejects.toThrow(
+      'range_exceeds_30_days',
+    );
     const history = (await executeMcpTool(db, 'owner', 'get_location_history', {
       ...input,
-      from: new Date(base - 86400000).toISOString(),
+      from: new Date(base - 30 * 86400000 + 120_000).toISOString(),
+      to: new Date(base + 120_000).toISOString(),
+      limit: 1,
     })) as Record<string, any>;
     expect(mcpToolOutputSchemas.get_location_history.safeParse(history).success).toBe(true);
-    expect(history.data).toHaveLength(2);
-    expect(history.has_more).toBe(false);
+    expect(history.data).toHaveLength(1);
+    expect(history.has_more).toBe(true);
+    const next = (await executeMcpTool(db, 'owner', 'get_location_history', {
+      ...input,
+      from: new Date(base - 30 * 86400000 + 120_000).toISOString(),
+      to: new Date(base + 120_000).toISOString(),
+      limit: 1,
+      cursor: history.next_cursor,
+    })) as Record<string, any>;
+    expect(next.data).toHaveLength(1);
+    expect(next.has_more).toBe(false);
   });
 
   it('does not bridge failed fixes or long gaps when computing movement', async () => {
