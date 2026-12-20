@@ -20,6 +20,7 @@ import { japaneseReverseGeocodeRoutes } from './reverse-geocode-japanese';
 import { mcpAuthRoutes } from './mcp-auth';
 import type { OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 
+import { getSimUsage, simUsageInputSchema } from './soracom-usage';
 export type Env = {
   DB: D1Database;
   OAUTH_KV?: KVNamespace;
@@ -46,6 +47,10 @@ export type Env = {
   PASSKEY_ORIGIN?: string;
   FOTA_ENABLED?: string;
   FOTA_RELEASE_PUBLIC_KEY?: string;
+  SORACOM_USAGE_ENABLED?: string;
+  SORACOM_USAGE_CONFIG?: string;
+  SORACOM_AUTH_KEY_ID?: string;
+  SORACOM_AUTH_KEY?: string;
 };
 export type Vars = { ownerId: string; deviceId?: string };
 const app = new Hono<{ Bindings: Env; Variables: Vars }>();
@@ -448,6 +453,34 @@ app.post('/v1/devices/:id/telemetry', async (c) => {
     duplicates,
     server_time_ms: received,
   });
+});
+app.get('/api/devices/:id/sim-usage', async (c) => {
+  const daily = c.req.query('include_daily');
+  if (daily !== undefined && daily !== 'true' && daily !== 'false')
+    return error(c, 422, 'invalid_query', 'Invalid include_daily');
+  const parsed = simUsageInputSchema.safeParse({
+    device_id: c.req.param('id'),
+    month: c.req.query('month'),
+    include_daily: daily === 'true',
+  });
+  if (!parsed.success) return error(c, 422, 'invalid_query', 'Invalid SIM usage query');
+  try {
+    const data = await getSimUsage(
+      c.env.DB,
+      c.get('ownerId'),
+      parsed.data.device_id,
+      parsed.data.month,
+      parsed.data.include_daily,
+      c.env,
+    );
+    if (data.status === 'device_unavailable')
+      return error(c, 404, 'device_not_found', 'Device not found');
+    return c.json(data);
+  } catch (cause) {
+    if (cause instanceof Error && cause.message === 'invalid_month')
+      return error(c, 422, 'invalid_month', 'Invalid month');
+    throw cause;
+  }
 });
 app.route('/', ownerRoutes);
 app.route('/', routeRecoveryRoutes);

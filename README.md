@@ -104,3 +104,9 @@ For the production device, credentials are generated locally and stored in ignor
 ## License
 
 Original project code is MIT-licensed. Third-party software, firmware and mapping data retain their respective licenses. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+## SORACOM Air 通信量モニター
+
+日本カバレッジのSORACOM Airで月間・日別の上下通信量、契約枠、残容量、月末予測、有効GNSS測位あたりの総通信量を端末詳細とMCPで参照できます。初期値 `SORACOM_USAGE_ENABLED=false`。利用時は対象SIMの `Stats:getAirStatsOfSim` のみを許可したSAMユーザーを作り、`SORACOM_AUTH_KEY_ID`、`SORACOM_AUTH_KEY`、有効期間付きの回線対応を含む `SORACOM_USAGE_CONFIG` をステージングのWorker Secretsへ登録します。契約容量、基本料、1MBのバイト換算を実契約とコンソールで確認してから月別設定を有効にしてください。
+
+設定JSON、SAMパーミッション、ステージング有効化、同期・バックフィル、通知、障害確認と停止手順は [SORACOM通信量モニターの運用手順](docs/soracom-usage.md) に掲載しています。料金月・日別集計はUTC基準です。SORACOM側への取得は定期同期のみで、WebやMCPの呼び出し時には外部APIを呼び出しません。

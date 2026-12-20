@@ -67,7 +67,7 @@ function enabledThresholds(raw: string | undefined): ReadonlySet<number> | null 
   return new Set(parsed);
 }
 
-function validAddress(value: string | undefined): value is string {
+export function validAddress(value: string | undefined): value is string {
   return !!value && value.length <= 320 && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(value);
 }
 

@@ -2,6 +2,12 @@ import { z } from 'zod';
 import { date, payloadData, point, accurateFix, movementSegments } from './mcp-location';
 import { locationAggregate } from './mcp-location-rollup';
 import { readTerrain } from './mcp-terrain';
+import {
+  getSimUsage,
+  simUsageInputSchema,
+  simUsageOutputSchema,
+  type SoracomConfigEnv,
+} from './soracom-usage';
 
 type Db = D1Database;
 type Range = { device_id: string; from: string; to: string };
@@ -81,6 +87,7 @@ export const mcpToolSchemas = {
   get_visited_places: range.extend({ cursor: z.string().max(512).optional() }),
   get_movement_statistics: envInput,
   get_data_quality: range,
+  get_sim_usage: simUsageInputSchema,
 } as const;
 export type McpToolName = keyof typeof mcpToolSchemas;
 export const mcpToolScopes: Record<McpToolName, 'read' | 'precise'> = {
@@ -96,6 +103,7 @@ export const mcpToolScopes: Record<McpToolName, 'read' | 'precise'> = {
   get_visited_places: 'precise',
   get_movement_statistics: 'read',
   get_data_quality: 'read',
+  get_sim_usage: 'read',
 };
 export const mcpToolOutputSchemas: Record<McpToolName, z.ZodType> = {
   list_devices: z.object({ devices: z.array(deviceSchema), next_cursor: z.string().nullable() }),
@@ -228,6 +236,7 @@ export const mcpToolOutputSchemas: Record<McpToolName, z.ZodType> = {
       estimated_ratio: z.number().nullable(),
     }),
   ),
+  get_sim_usage: simUsageOutputSchema,
 };
 
 const units: Record<string, string> = {
@@ -393,6 +402,7 @@ export async function executeMcpTool(
   name: McpToolName,
   input: unknown,
   terrainBucket?: R2Bucket,
+  soracomEnv: SoracomConfigEnv = {},
 ): Promise<unknown> {
   const args = mcpToolSchemas[name].parse(input) as Record<string, unknown>;
   if (name === 'list_devices') {
@@ -423,6 +433,15 @@ export async function executeMcpTool(
   }
   const id = args.device_id as string;
   if (!(await owned(db, ownerId, id))) throw Error('device_unavailable');
+  if (name === 'get_sim_usage')
+    return getSimUsage(
+      db,
+      ownerId,
+      id,
+      args.month as string | undefined,
+      args.include_daily as boolean,
+      soracomEnv,
+    );
   if (name === 'get_latest_location') {
     const loc = await db
       .prepare(

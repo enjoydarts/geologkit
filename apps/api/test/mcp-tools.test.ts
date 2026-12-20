@@ -82,7 +82,7 @@ function fixture() {
 
 describe('MCP data tools', () => {
   it('defines a schema and output contract for every read tool', () => {
-    expect(Object.keys(mcpToolSchemas)).toHaveLength(12);
+    expect(Object.keys(mcpToolSchemas)).toHaveLength(13);
     expect(Object.keys(mcpToolOutputSchemas)).toEqual(Object.keys(mcpToolSchemas));
     expect(
       mcpToolSchemas.get_trip_summary.safeParse({

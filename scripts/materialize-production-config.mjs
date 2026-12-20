@@ -81,6 +81,9 @@ for (const item of configurations) {
   }
   const production = parseSecret(item.secretName);
   if (item.app === 'api') {
+    const secretNames = ['SORACOM_AUTH_KEY_ID', 'SORACOM_AUTH_KEY', 'SORACOM_USAGE_CONFIG'];
+    required(secretNames.every((key) => !Object.hasOwn(production.vars ?? {}, key)), 'SORACOM credentials and line mappings must use Worker Secrets');
+    production.vars = { SORACOM_USAGE_ENABLED: 'false', ...production.vars };
     production.triggers = {
       ...production.triggers,
       crons: [...new Set([...(production.triggers?.crons ?? []), ...base.triggers.crons])],

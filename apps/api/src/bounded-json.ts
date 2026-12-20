@@ -1,4 +1,4 @@
-export async function readBoundedJson(req: Request, limit: number) {
+export async function readBoundedJson(req: Request | Response, limit: number) {
   if (Number(req.headers.get('Content-Length') ?? 0) > limit) return null;
   const reader = req.body?.getReader();
   if (!reader) return null;

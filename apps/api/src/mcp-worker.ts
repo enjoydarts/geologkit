@@ -7,6 +7,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { readBoundedJson } from './bounded-json';
 import { refreshLocationDays } from './mcp-location-rollup';
+import { syncSoracomUsage } from './soracom-sync';
 import app, { type Env } from './index';
 import {
   locationScope,
@@ -40,6 +41,8 @@ const descriptions: Record<McpToolName, string> = {
   get_visited_places: 'Estimated dwell places from measured positions.',
   get_movement_statistics: 'Movement statistics for a bounded period.',
   get_data_quality: 'Missing fixes, accuracy, duplicates, ingest latency and estimate quality.',
+  get_sim_usage:
+    'SORACOM Air monthly communication usage, allowance, forecast and optional daily totals. UTC billing month; defaults to current month.',
 };
 
 function validToolName(name: unknown): name is McpToolName {
@@ -125,7 +128,7 @@ export async function serveMcp(request: Request, env: Env, ctx: AuthContext): Pr
         const started = Date.now();
         try {
           const output = mcpToolOutputSchemas[name].parse(
-            await executeMcpTool(env.DB, ctx.props.ownerId, name, input, env.EXPORTS),
+            await executeMcpTool(env.DB, ctx.props.ownerId, name, input, env.EXPORTS, env),
           ) as Record<string, unknown>;
           const json = JSON.stringify(output);
           if (new TextEncoder().encode(json).length > 512000) {
@@ -199,8 +202,9 @@ function mcpPath(path: string) {
 }
 
 export default {
-  async scheduled(_event: ScheduledController, env: Env) {
-    await refreshLocationDays(env.DB);
+  async scheduled(event: ScheduledController, env: Env) {
+    if (event.cron === '10 * * * *') await syncSoracomUsage(env);
+    else await refreshLocationDays(env.DB);
   },
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);

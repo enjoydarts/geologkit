@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { mcpToolSchemas, type McpToolName } from '../src/mcp-tools';
 
 import mcpWorker from '../src/mcp-worker';
+import { monthBounds, parseSoracomConfig, registerSoracomLines } from '../src/soracom-usage';
 
 const ownerDevice = '00000000-0000-4000-8000-000000000101';
 const foreignDevice = '00000000-0000-4000-8000-000000000102';
@@ -29,12 +30,15 @@ function database() {
       return {
         bind(...values: unknown[]) {
           const statement = sqlite.prepare(sql);
-          const execute = () => ({ meta: { changes: statement.run(...values).changes } });
+          const execute = () => ({ meta: { changes: Number(statement.run(...values).changes) } });
           return {
             first: async () => statement.get(...values) ?? null,
             all: async () => ({ results: statement.all(...values) }),
             run: async () => execute(),
-            execute,
+            execute: () =>
+              statement.columns().length
+                ? { results: statement.all(...values), meta: { changes: 0 } }
+                : execute(),
           };
         },
       };
@@ -244,6 +248,7 @@ describe('MCP OAuth and Streamable HTTP integration', () => {
       get_visited_places: { device_id: ownerDevice, from: start, to: end },
       get_movement_statistics: { device_id: ownerDevice, from: start, to: end, bucket: 'hour' },
       get_data_quality: { device_id: ownerDevice, from: start, to: end },
+      get_sim_usage: { device_id: ownerDevice },
     };
     let id = 3;
     for (const name of Object.keys(args) as McpToolName[]) {
@@ -260,6 +265,84 @@ describe('MCP OAuth and Streamable HTTP integration', () => {
       expect(result.result?.isError, name).not.toBe(true);
       expect(result.result?.structuredContent, name).toBeDefined();
     }
+  });
+
+  it('serves identical SIM usage through OAuth read scope and owner HTTP, with no external identifiers', async () => {
+    const f = fixture(),
+      now = Date.now(),
+      current = monthBounds(undefined, now);
+    const mapping = {
+      lines: [
+        {
+          line_key: 'fixture-line',
+          sim_id: 'synthetic-soracom-sim',
+          binding_nonce: 'b'.repeat(64),
+          display_name: 'Fixture line',
+          assignments: [{ device_id: ownerDevice, from_ms: current.from, to_ms: null }],
+          plans: [
+            {
+              month: current.month,
+              quota_mb: 500,
+              bytes_per_mb: 1000000,
+              basic_fee_jpy: 385,
+              verified: true,
+            },
+          ],
+        },
+      ],
+    };
+    Object.assign(f.env, {
+      SORACOM_USAGE_ENABLED: 'true',
+      SORACOM_USAGE_CONFIG: JSON.stringify(mapping),
+    });
+    await registerSoracomLines(f.env.DB, parseSoracomConfig(f.env).lines);
+    f.sqlite
+      .prepare("INSERT INTO soracom_usage_daily VALUES('fixture-line',?,?,?,?,?,?)")
+      .run(
+        current.from,
+        240000,
+        60000,
+        now,
+        now >= current.from + 86400000 ? current.from + 86400000 : null,
+        now >= current.from + 86400000 ? 'complete' : 'provisional',
+      );
+    f.sqlite
+      .prepare(
+        "INSERT INTO soracom_sync_state(line_key,last_attempt_ms,last_success_ms) VALUES('fixture-line',?,?)",
+      )
+      .run(now, now);
+    const { token } = await authorize(f, false);
+    const rpcResponse = await rpc(f, token, {
+      jsonrpc: '2.0',
+      id: 42,
+      method: 'tools/call',
+      params: {
+        name: 'get_sim_usage',
+        arguments: { device_id: ownerDevice, month: current.month, include_daily: true },
+      },
+    });
+    const result = (await rpcResponse.json()) as any;
+    expect(result.result?.isError).not.toBe(true);
+    expect(result.result.structuredContent.lines[0]).toMatchObject({
+      total_bytes: 300000,
+      cap_bytes: 500000000,
+    });
+    const http = await f.ownerRequest(
+      `/api/devices/${ownerDevice}/sim-usage?month=${current.month}&include_daily=true`,
+      { headers: { Authorization: 'Bearer owner-test-token' } },
+    );
+    expect(http.status).toBe(200);
+    const data = (await http.json()) as any;
+    expect(data.lines[0].daily).toEqual(result.result.structuredContent.lines[0].daily);
+    expect(JSON.stringify(result)).not.toContain('synthetic-soracom-sim');
+    expect(JSON.stringify(result)).not.toContain('b'.repeat(64));
+    const forbidden = await rpc(f, token, {
+      jsonrpc: '2.0',
+      id: 43,
+      method: 'tools/call',
+      params: { name: 'get_sim_usage', arguments: { device_id: foreignDevice } },
+    });
+    expect(((await forbidden.json()) as any).result.isError).toBe(true);
   });
 
   it('rejects missing, expired, wrong-origin, oversized, and insufficient-scope calls', async () => {
