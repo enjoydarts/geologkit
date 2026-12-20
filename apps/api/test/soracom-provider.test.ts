@@ -175,6 +175,30 @@ describe('SoracomProvider', () => {
     });
     expect(failures).toBe(3);
   });
+  it('uses the official alternate endpoint for transient failures and records only safe diagnostics', async () => {
+    const hosts: string[] = [];
+    let statsCalls = 0;
+    const fallback = fixture((url) => {
+      hosts.push(url.host);
+      return url.pathname === '/v1/auth'
+        ? auth()
+        : ++statsCalls === 2
+          ? response([], 200)
+          : response({}, 503);
+    });
+    await fallback.provider.getDaily('sim', DAY, DAY * 2);
+    expect(hosts).toContain('api.soracom.io');
+
+    const denied = fixture((url) =>
+      url.pathname === '/v1/auth'
+        ? auth()
+        : response({ code: 'SIM0007', message: 'private response detail' }, 400),
+    );
+    await expect(denied.provider.getDaily('sim-private', DAY, DAY * 2)).rejects.toMatchObject({
+      code: 'provider_unavailable',
+      detail: 'stats_http_400_SIM0007',
+    });
+  });
   it('rejects total mismatch, malformed maps, unsafe totals, and provider details', async () => {
     for (const map of [
       { alpha: stats(2, 3), beta: stats(1, 1), total: stats(8, 8) },

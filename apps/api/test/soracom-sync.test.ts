@@ -48,7 +48,7 @@ describe('SORACOM scheduled synchronization', () => {
     const provider: SoracomDailyProvider = {
       async getDaily(_sim, from, to) {
         calls.push({ from, to });
-        if (fail) throw new SoracomProviderError('permission_denied');
+        if (fail) throw new SoracomProviderError('permission_denied', 0, 'stats_http_400_SIM0007');
         return fakeRows(from, to, value, omitted);
       },
     };
@@ -79,8 +79,14 @@ describe('SORACOM scheduled synchronization', () => {
     fail = true;
     await run();
     expect(
-      sqlite.prepare('SELECT last_success_ms,last_error FROM soracom_sync_state').get(),
-    ).toMatchObject({ last_success_ms: lastSuccess, last_error: 'permission_denied' });
+      sqlite
+        .prepare('SELECT last_success_ms,last_error,last_error_detail FROM soracom_sync_state')
+        .get(),
+    ).toMatchObject({
+      last_success_ms: lastSuccess,
+      last_error: 'permission_denied',
+      last_error_detail: 'stats_http_400_SIM0007',
+    });
   });
   it('defers a long Retry-After across scheduled runs', async () => {
     const { env, sqlite } = setup();

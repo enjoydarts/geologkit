@@ -92,14 +92,16 @@ async function failed(
   code: string,
   now: number,
   retryDelayMs = 0,
+  detail: string | null = null,
 ) {
   await db
     .prepare(
-      `UPDATE soracom_sync_state SET last_error=?,pending_from_ms=CASE WHEN pending_from_ms IS NULL THEN ? ELSE min(pending_from_ms,?) END,
+      `UPDATE soracom_sync_state SET last_error=?,last_error_detail=?,pending_from_ms=CASE WHEN pending_from_ms IS NULL THEN ? ELSE min(pending_from_ms,?) END,
     lease_token=NULL,lease_until_ms=? WHERE line_key=? AND lease_token=? AND lease_until_ms>=?`,
     )
     .bind(
       code,
+      detail,
       from,
       from,
       retryDelayMs > 0 ? Math.min(Number.MAX_SAFE_INTEGER, now + retryDelayMs) : null,
@@ -159,7 +161,7 @@ async function syncLine(
     );
     statements.push(
       env.DB.prepare(
-        `UPDATE soracom_sync_state SET last_success_ms=?,last_error=NULL,pending_from_ms=?,
+        `UPDATE soracom_sync_state SET last_success_ms=?,last_error=NULL,last_error_detail=NULL,pending_from_ms=?,
       last_reconcile_day_ms=CASE WHEN ?=1 THEN ? ELSE last_reconcile_day_ms END,lease_token=NULL,lease_until_ms=NULL
       WHERE line_key=? AND lease_token=? AND lease_until_ms>=?`,
       ).bind(
@@ -183,6 +185,7 @@ async function syncLine(
       error instanceof SoracomProviderError ? error.code : 'storage_unavailable',
       clock(),
       error instanceof SoracomProviderError ? error.retryDelayMs : 0,
+      error instanceof SoracomProviderError ? (error.detail ?? null) : null,
     );
     return 'failed';
   }

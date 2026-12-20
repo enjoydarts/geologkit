@@ -1,6 +1,6 @@
 import { readBoundedJson } from './bounded-json';
 
-const BASE = 'https://jp.api.soracom.io/v1';
+const BASES = ['https://jp.api.soracom.io/v1', 'https://api.soracom.io/v1'] as const;
 const DAY = 86_400_000;
 const TOKEN_TTL = 86_400;
 const MAX_BODY = 2_000_000;
@@ -23,6 +23,7 @@ export class SoracomProviderError extends Error {
   constructor(
     readonly code: SoracomErrorCode,
     readonly retryDelayMs = 0,
+    readonly detail?: string,
   ) {
     super(code);
   }
@@ -151,19 +152,25 @@ export class SoracomProvider implements SoracomDailyProvider {
     return result;
   }
 
-  private async call(path: string, init: RequestInit): Promise<Response> {
+  private async call(path: string, init: RequestInit, stage: 'auth' | 'stats'): Promise<Response> {
+    let endpoint = 0;
     for (let attempt = 0; attempt <= 2; attempt++) {
       let response: Response | null = null;
+      let transportDetail: string | null = null;
       try {
-        response = await this.fetcher(`${BASE}${path}`, {
+        response = await this.fetcher(`${BASES[endpoint]}${path}`, {
           ...init,
           redirect: 'error',
           signal: AbortSignal.timeout(15000),
         });
-      } catch {
-        /* Never expose a provider URL, SIM ID or response body. */
+      } catch (error) {
+        const name = error instanceof Error ? error.name : '';
+        const message = error instanceof Error ? error.message : '';
+        transportDetail = `${stage}_${name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : /illegal invocation/i.test(message) ? 'illegal_invocation' : 'network_error'}`;
+        endpoint = (endpoint + 1) % BASES.length;
       }
       if (response && response.status !== 429 && response.status < 500) return response;
+      if (response && response.status >= 500) endpoint = (endpoint + 1) % BASES.length;
       const code = response?.status === 429 ? 'rate_limited' : 'provider_unavailable';
       const raw = response?.headers.get('Retry-After');
       const retry =
@@ -176,7 +183,11 @@ export class SoracomProvider implements SoracomDailyProvider {
       const retryDelay = Number.isSafeInteger(Math.ceil(retry)) ? Math.ceil(retry) : 0;
       if (attempt === 2 || retryDelay > 30000) {
         await response?.body?.cancel().catch(() => undefined);
-        throw new SoracomProviderError(code, retryDelay);
+        throw new SoracomProviderError(
+          code,
+          retryDelay,
+          transportDetail ?? `${stage}_http_${response?.status ?? 0}`,
+        );
       }
       await response?.body?.cancel().catch(() => undefined);
       await this.sleep(
@@ -189,18 +200,24 @@ export class SoracomProvider implements SoracomDailyProvider {
   private async authenticate() {
     if (!this.options.authKeyId || !this.options.authKey)
       throw new SoracomProviderError('missing_credentials');
-    const response = await this.call('/auth', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        authKeyId: this.options.authKeyId,
-        authKey: this.options.authKey,
-        tokenTimeoutSeconds: TOKEN_TTL,
-      }),
-    });
+    const response = await this.call(
+      '/auth',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          authKeyId: this.options.authKeyId,
+          authKey: this.options.authKey,
+          tokenTimeoutSeconds: TOKEN_TTL,
+        }),
+      },
+      'auth',
+    );
     if (!response.ok)
       throw new SoracomProviderError(
         response.status === 403 ? 'permission_denied' : 'authentication_failed',
+        0,
+        await diagnostic('auth', response),
       );
     const body = await readBoundedJson(response, MAX_BODY);
     if (
@@ -224,16 +241,26 @@ export class SoracomProvider implements SoracomDailyProvider {
       if (!this.credentials || this.credentials.expiresAt <= this.now() + 30000)
         await this.authenticate();
       const auth = this.credentials!;
-      const response = await this.call(path, {
-        headers: { 'X-Soracom-API-Key': auth.apiKey, 'X-Soracom-Token': auth.token },
-      });
+      const response = await this.call(
+        path,
+        {
+          headers: { 'X-Soracom-API-Key': auth.apiKey, 'X-Soracom-Token': auth.token },
+        },
+        'stats',
+      );
       if (response.status === 401) {
         this.credentials = null;
         await response.body?.cancel().catch(() => undefined);
         continue;
       }
-      if (response.status === 403) throw new SoracomProviderError('permission_denied');
-      if (!response.ok) throw new SoracomProviderError('provider_unavailable');
+      if (response.status === 403)
+        throw new SoracomProviderError('permission_denied', 0, await diagnostic('stats', response));
+      if (!response.ok)
+        throw new SoracomProviderError(
+          'provider_unavailable',
+          0,
+          await diagnostic('stats', response),
+        );
       // The pinned stats OpenAPI operation has no pagination parameters.
       if (response.headers.get('X-Soracom-Next-Key')) throw invalid();
       const data = await readBoundedJson(response, MAX_BODY);
@@ -242,6 +269,18 @@ export class SoracomProvider implements SoracomDailyProvider {
     }
     throw new SoracomProviderError('authentication_failed');
   }
+}
+
+async function diagnostic(stage: 'auth' | 'stats', response: Response) {
+  const base = `${stage}_http_${response.status}`;
+  const body = await readBoundedJson(response, 2048);
+  if (!object(body)) return base;
+  const candidate = body.code;
+  return typeof candidate === 'string' &&
+    candidate.length <= 12 &&
+    /^[A-Z]{3,8}[0-9]{4}$/.test(candidate)
+    ? `${base}_${candidate}`
+    : base;
 }
 export function createSoracomProvider(options: SoracomProviderOptions): SoracomProvider {
   return new SoracomProvider(options);
