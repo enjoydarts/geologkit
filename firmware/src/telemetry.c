@@ -262,6 +262,17 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
             append(&writer, ",\"uplink_tx_bytes_total\":%" PRIu64, network->uplink_tx_bytes_total);
             append(&writer, ",\"uplink_rx_bytes_total\":%" PRIu64, network->uplink_rx_bytes_total);
         }
+        if (health->has_gnss_assistance) {
+            const gl_gnss_assistance *gnss = &health->gnss_assistance;
+            append(&writer, ",\"gnss_assistance\":{\"agnss_enabled\":%s,\"pgps_enabled\":%s,\"events\":%" PRIu32
+                   ",\"read_errors\":%" PRIu32 ",\"queued\":%" PRIu32 ",\"queue_drops\":%" PRIu32
+                   ",\"expiry_checks\":%" PRIu32 ",\"expiry_errors\":%" PRIu32 ",\"expiry_requests\":%" PRIu32
+                   ",\"provider_started\":%" PRIu32 ",\"assistance_applied\":%" PRIu32 ",\"provider_uncertain\":%" PRIu32 "}",
+                   gnss->agnss_enabled ? "true" : "false", gnss->pgps_enabled ? "true" : "false",
+                   gnss->events, gnss->read_errors, gnss->queued, gnss->queue_drops,
+                   gnss->expiry_checks, gnss->expiry_errors, gnss->expiry_requests,
+                   gnss->provider_started, gnss->assistance_applied, gnss->provider_uncertain);
+        }
         if (health->power.enabled) {
             const gl_power_data *power = &health->power;
             append(&writer, ",\"power\":{\"battery_current_ma\":");

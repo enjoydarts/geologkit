@@ -110,6 +110,12 @@ typedef struct {
     bool has_roaming, roaming, has_session_failures, has_byte_totals;
 } gl_network_data;
 typedef struct {
+    bool agnss_enabled, pgps_enabled;
+    uint32_t events, read_errors, queued, queue_drops;
+    uint32_t expiry_checks, expiry_errors, expiry_requests;
+    uint32_t provider_started, assistance_applied, provider_uncertain;
+} gl_gnss_assistance;
+typedef struct {
     int battery_pct, battery_mv;
     bool has_battery_pct, has_battery_mv;
     bool charging, has_charging;
@@ -117,6 +123,8 @@ typedef struct {
     bool has_queue_pending, has_queue_dropped_total;
     gl_network_data network;
     gl_power_data power;
+    bool has_gnss_assistance;
+    gl_gnss_assistance gnss_assistance;
 } gl_health;
 /* IDs derive from a boot nonce and persistent sequence number. */
 int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,

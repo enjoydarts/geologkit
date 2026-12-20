@@ -104,6 +104,11 @@ static atomic_t modem_ready;
 static atomic_t power_upload_interval = ATOMIC_INIT(UPLOAD_INTERVAL_SECONDS);
 static atomic_t power_upload_allowed = ATOMIC_INIT(1);
 static atomic_t usb_powered = ATOMIC_INIT(0);
+#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS)
+static atomic_t agnss_provider_started;
+static atomic_t agnss_assistance_applied;
+static atomic_t agnss_provider_uncertain;
+#endif
 #if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
 static atomic_t fota_health_ready;
 static atomic_t fota_authenticated_ack_ready;
@@ -460,6 +465,27 @@ void gl_autonomous_queue_health(gl_health *health)
         health->queue_dropped_total = total > UINT32_MAX ? UINT32_MAX : (uint32_t)total;
         health->has_queue_dropped_total = true;
     }
+#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS)
+    struct gl_nrf_cloud_agnss_stats stats;
+    gl_nrf_cloud_agnss_stats_get(&stats);
+    health->has_gnss_assistance = true;
+    health->gnss_assistance.agnss_enabled = true;
+#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_PGPS)
+    health->gnss_assistance.pgps_enabled = true;
+#endif
+    health->gnss_assistance.events = stats.events;
+    health->gnss_assistance.read_errors = stats.read_errors;
+    health->gnss_assistance.queued = stats.queued;
+    health->gnss_assistance.queue_drops = stats.queue_drops;
+    health->gnss_assistance.expiry_checks = stats.expiry_checks;
+    health->gnss_assistance.expiry_errors = stats.expiry_errors;
+    health->gnss_assistance.expiry_requests = stats.expiry_requests;
+    health->gnss_assistance.provider_started = (uint32_t)atomic_get(&agnss_provider_started);
+    health->gnss_assistance.assistance_applied = (uint32_t)atomic_get(&agnss_assistance_applied);
+    health->gnss_assistance.provider_uncertain = (uint32_t)atomic_get(&agnss_provider_uncertain);
+#else
+    health->has_gnss_assistance = true;
+#endif
 }
 
 /* Preserve the CRC-checked bytes of each individual observation while the
@@ -1047,7 +1073,10 @@ static bool try_agnss_assistance(const struct gl_provision_snapshot *provision)
 		printk("GEOLOGKIT_AGNSS {\"status\":\"ledger_blocked\",\"code\":%d}\n", rc);
 		return true;
 	}
+	atomic_inc(&agnss_provider_started);
 	int provider_rc = gl_nrf_cloud_agnss_process();
+	if (provider_rc) atomic_inc(&agnss_provider_uncertain);
+	else atomic_inc(&agnss_assistance_applied);
 	if (!request_from_event) {
 		last_expiry_request_fingerprint = request_fingerprint;
 		last_expiry_attempt_uptime_ms = k_uptime_get();

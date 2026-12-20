@@ -1148,6 +1148,82 @@
                       }
                     },
                     "additionalProperties": false
+                  },
+                  "gnss_assistance": {
+                    "type": "object",
+                    "properties": {
+                      "agnss_enabled": {
+                        "type": "boolean"
+                      },
+                      "pgps_enabled": {
+                        "type": "boolean"
+                      },
+                      "events": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "read_errors": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "queued": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "queue_drops": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "expiry_checks": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "expiry_errors": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "expiry_requests": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "provider_started": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "assistance_applied": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "provider_uncertain": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "agnss_enabled",
+                      "pgps_enabled",
+                      "events",
+                      "read_errors",
+                      "queued",
+                      "queue_drops",
+                      "expiry_checks",
+                      "expiry_errors",
+                      "expiry_requests",
+                      "provider_started",
+                      "assistance_applied",
+                      "provider_uncertain"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "additionalProperties": false

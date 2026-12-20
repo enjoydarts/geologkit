@@ -79,4 +79,27 @@ describe('generated Telemetry v1 JSON Schema', () => {
     unknown.records.find((record) => record.kind === 'health').data.power.battery_voltage = 3.7;
     expect(telemetrySchema.safeParse(unknown).success).toBe(false);
   });
+  it('accepts optional strict GNSS assistance diagnostics and rejects unknown fields', () => {
+    const batch = makeBatch({ count: 1 });
+    const health = batch.records.find((record) => record.kind === 'health');
+    health.data.gnss_assistance = {
+      agnss_enabled: true,
+      pgps_enabled: true,
+      events: 2,
+      read_errors: 0,
+      queued: 2,
+      queue_drops: 0,
+      expiry_checks: 1,
+      expiry_errors: 0,
+      expiry_requests: 1,
+      provider_started: 1,
+      assistance_applied: 1,
+      provider_uncertain: 0,
+    };
+    for (const validator of [telemetrySchema, jsonSchemaValidator])
+      expect(validator.safeParse(batch).success).toBe(true);
+    const bad = structuredClone(batch);
+    bad.records.find((record) => record.kind === 'health').data.gnss_assistance.secret = 'x';
+    expect(telemetrySchema.safeParse(bad).success).toBe(false);
+  });
 });

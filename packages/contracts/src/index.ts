@@ -208,6 +208,22 @@ const healthData = z.strictObject({
   attach_ms: counter.nullable().optional(),
   session_failures_total: counter.optional(),
   power: powerData.optional(),
+  gnss_assistance: z
+    .strictObject({
+      agnss_enabled: z.boolean(),
+      pgps_enabled: z.boolean(),
+      events: counter,
+      read_errors: counter,
+      queued: counter,
+      queue_drops: counter,
+      expiry_checks: counter,
+      expiry_errors: counter,
+      expiry_requests: counter,
+      provider_started: counter,
+      assistance_applied: counter,
+      provider_uncertain: counter,
+    })
+    .optional(),
 });
 const eventData = {
   button_marker: z.strictObject({

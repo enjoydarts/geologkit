@@ -80,6 +80,47 @@ static void test_telemetry(bool fixture_only) {
  assert(strstr(json, "\"attach_ms\":123") && strstr(json, "\"roaming\":true") && strstr(json, "\"session_failures_total\":0"));
  health.network.serving_plmn[0] = 'x';
  assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) != 0);
+ health.network.serving_plmn[0] = '\0';
+ health.has_gnss_assistance = true;
+ health.gnss_assistance = (gl_gnss_assistance){ .agnss_enabled = true, .pgps_enabled = true,
+   .events = 3, .provider_started = 1, .assistance_applied = 1 };
+ char health_json[2048];
+ assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, health_json, sizeof health_json, &length) == 0);
+ assert(length <= sizeof health_json && strstr(health_json, "\"agnss_enabled\":true") &&
+        strstr(health_json, "\"provider_started\":1"));
+ gl_batch_encoder envelope_encoder = { .boot_nonce = UINT64_C(0xdecade1234567890), .sequence = 1, .firmware_version = "0.1.9" };
+ gl_environment full_environment = { .temperature_c = 25.125, .humidity_pct = 99.9, .pressure_hpa = 1100.0,
+   .has_temperature = true, .has_humidity = true, .has_pressure = true, .status = "ok" };
+ gl_health full_health = {
+   .battery_pct = 100, .battery_mv = 10000, .has_battery_pct = true, .has_battery_mv = true,
+   .charging = true, .has_charging = true, .queue_pending = UINT32_MAX, .queue_dropped_total = UINT32_MAX,
+   .has_queue_pending = true, .has_queue_dropped_total = true,
+   .network = { .profile_id = "onomondo_production", .rat = "nb-iot", .serving_plmn = "123456",
+     .rsrp_dbm = 100, .rsrq_db = 50, .snr_db = 100, .attach_ms = UINT32_MAX,
+     .session_failures_total = UINT32_MAX, .uplink_tx_bytes_total = UINT64_C(9007199254740991),
+     .uplink_rx_bytes_total = UINT64_C(9007199254740991), .has_rsrp = true, .has_rsrq = true,
+     .has_snr = true, .has_attach_ms = true, .has_roaming = true, .roaming = true,
+     .has_session_failures = true, .has_byte_totals = true },
+   .power = { .battery_current_ma = 10000, .battery_temp_c = 100, .soc_pct = 100,
+     .current_coverage_ratio = 1, .has_battery_current_ma = true, .has_battery_temp_c = true,
+     .has_soc_pct = true, .has_current_coverage_ratio = true, .soc_quality = "estimated",
+     .model_id = "lp803448-test", .power_source = "battery", .charging_state = "charging",
+     .requested_mode = "normal_moving", .effective_mode = "normal_moving", .mode_reason = "automatic_policy_disabled",
+     .policy_version = UINT32_MAX, .current_sample_count = UINT32_MAX, .elapsed_battery_only_s = UINT32_MAX,
+     .has_policy_version = true, .has_current_sample_count = true, .has_elapsed_battery_only_s = true,
+     .config_version = UINT32_MAX, .gps_interval_s = UINT32_MAX, .env_interval_s = UINT32_MAX,
+     .upload_interval_s = UINT32_MAX, .has_config_version = true, .has_schedule = true,
+     .quality_flags = { "model_accuracy_unverified" }, .quality_flag_count = 1, .enabled = true },
+   .has_gnss_assistance = true,
+   .gnss_assistance = { .agnss_enabled = true, .pgps_enabled = true, .events = UINT32_MAX,
+     .read_errors = UINT32_MAX, .queued = UINT32_MAX, .queue_drops = UINT32_MAX,
+     .expiry_checks = UINT32_MAX, .expiry_errors = UINT32_MAX, .expiry_requests = UINT32_MAX,
+     .provider_started = UINT32_MAX, .assistance_applied = UINT32_MAX, .provider_uncertain = UINT32_MAX },
+ };
+ assert(gl_encode_batch(&envelope_encoder, &time, NULL, &full_environment, &full_health,
+                        health_json, sizeof health_json, &length) == 0);
+ assert(length <= sizeof health_json && strstr(health_json, "\"environment\"") &&
+        strstr(health_json, "\"power\"") && strstr(health_json, "\"provider_uncertain\":4294967295"));
 }
 static void test_motion_telemetry(void) {
  gl_batch_encoder encoder = { .boot_nonce = UINT64_C(0xdecade1234567890), .sequence = UINT32_C(0x80000000), .firmware_version = "0.1.5" };

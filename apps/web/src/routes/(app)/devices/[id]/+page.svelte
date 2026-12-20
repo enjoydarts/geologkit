@@ -374,6 +374,37 @@
     <span>欠落カウンタ</span><b>{health?.queue_dropped_total ?? '—'} 件</b>
   </div>
   <div class="status-row">
+    <span>A-GNSS / P-GPS</span><b>
+      {health?.gnss_assistance
+        ? `${health.gnss_assistance.agnss_enabled ? 'A-GNSS有効' : 'A-GNSS無効'} / ${health.gnss_assistance.pgps_enabled ? 'P-GPS有効' : 'P-GPS無効'}`
+        : '未確認'}
+    </b>
+  </div>
+  {#if health?.gnss_assistance?.agnss_enabled}
+    <div class="status-row">
+      <span>GNSS要求イベント / キュー</span><b>
+        {health.gnss_assistance.events} / {health.gnss_assistance.queued}
+      </b>
+    </div>
+    <div class="status-row">
+      <span>要求読み取り失敗 / キュー破棄</span><b>
+        {health.gnss_assistance.read_errors} / {health.gnss_assistance.queue_drops}
+      </b>
+    </div>
+    <div class="status-row">
+      <span>期限確認 / エラー / 要求</span><b>
+        {health.gnss_assistance.expiry_checks} / {health.gnss_assistance.expiry_errors} / {health
+          .gnss_assistance.expiry_requests}
+      </b>
+    </div>
+    <div class="status-row">
+      <span>A-GNSS要求開始 / 適用成功 / 結果不確定（起動後累計）</span><b>
+        {health.gnss_assistance.provider_started} / {health.gnss_assistance.assistance_applied} / {health
+          .gnss_assistance.provider_uncertain}
+      </b>
+    </div>
+  {/if}
+  <div class="status-row">
     <span>モーション記録</span><b>
       {data.capabilities?.motion_telemetry_enabled === true
         ? (s?.motion?.data?.status ?? '観測待ち')
