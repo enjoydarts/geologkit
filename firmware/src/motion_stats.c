@@ -198,3 +198,59 @@ int gl_motion_classify_window(gl_motion_classifier *classifier,
     classifier->last_window_end_ms = context->window_end_ms;
     return 0;
 }
+
+int gl_motion_calibrate_six_face(const gl_motion_summary faces[6],
+                                 gl_motion_six_face_calibration *candidate)
+{
+    const double gravity = 9.80665;
+    double positive[3] = {0.0, 0.0, 0.0};
+    double negative[3] = {0.0, 0.0, 0.0};
+    bool have_positive[3] = {false, false, false};
+    bool have_negative[3] = {false, false, false};
+    gl_motion_six_face_calibration result = {0};
+
+    if (faces == NULL || candidate == NULL) return -1;
+    for (size_t face = 0; face < 6u; ++face) {
+        const gl_motion_summary *s = &faces[face];
+        if (!s->has_samples || s->sample_count < 10u ||
+            s->drop_count > s->sample_count / 4u ||
+            s->last_timestamp_ms < s->first_timestamp_ms ||
+            s->last_timestamp_ms - s->first_timestamp_ms < 2000u) return -1;
+
+        double norm = hypot(hypot(s->mean[0], s->mean[1]), s->mean[2]);
+        size_t dominant_axis = 0u;
+        double dominant = fabs(s->mean[0]);
+        for (size_t axis = 0; axis < 3u; ++axis) {
+            if (!isfinite(s->mean[axis]) || !isfinite(s->population_variance[axis]) ||
+                s->population_variance[axis] < 0.0 ||
+                s->population_variance[axis] > 0.50) return -1;
+            if (fabs(s->mean[axis]) > dominant) {
+                dominant = fabs(s->mean[axis]);
+                dominant_axis = axis;
+            }
+        }
+        if (!isfinite(norm) || norm < gravity * 0.75 || norm > gravity * 1.25 ||
+            dominant < gravity * 0.75 || dominant / norm < 0.80) return -1;
+
+        bool is_positive = s->mean[dominant_axis] > 0.0;
+        bool *seen = is_positive ? &have_positive[dominant_axis] : &have_negative[dominant_axis];
+        double *value = is_positive ? &positive[dominant_axis] : &negative[dominant_axis];
+        if (*seen) return -1;
+        *seen = true;
+        *value = s->mean[dominant_axis];
+        result.samples_per_face[face] = s->sample_count;
+    }
+
+    for (size_t axis = 0; axis < 3u; ++axis) {
+        double span = positive[axis] - negative[axis];
+        if (!have_positive[axis] || !have_negative[axis] ||
+            !isfinite(span) || span < 2.0 * gravity * 0.75 || span > 2.0 * gravity * 1.25) {
+            return -1;
+        }
+        result.bias_mps2[axis] = (positive[axis] + negative[axis]) * 0.5;
+        result.scale[axis] = (2.0 * gravity) / span;
+        if (!isfinite(result.bias_mps2[axis]) || !isfinite(result.scale[axis])) return -1;
+    }
+    *candidate = result;
+    return 0;
+}

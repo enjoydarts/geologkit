@@ -23,4 +23,16 @@ Device: Nordic Thingy:91 X, PCA20065. SDK: nRF Connect SDK v3.2.0. Existing prod
 - Per-mode board-average current from suitable measurement equipment; GNSS/PSM/eDRX/RAI comparisons, field GNSS fixes and motion wake accuracy. The 3-day and 7-day targets remain unmeasured.
 - Runtime estimator calibration on valid, separate battery-only sessions and evaluation using actual reserve-threshold times. No measured remaining-hours claim is available yet.
 
+## 24-hour battery-only acceptance procedure
+
+The current production estimate is calculated server-side from actual health records; firmware does not emit a remaining-hours prediction. The API accepts estimate windows from 6 to 24 hours and rejects a stale window. To produce an eligible dataset:
+
+1. With the device on the normal 30/60/300-second schedule, record its firmware version, current mode, boot ID, UTC time, and initial SOC while the battery is charged. Do not reboot at the start of the run.
+2. Disconnect USB and run the device for 24 hours under a documented representative workload. Keep the configured SIM and mode unchanged. Confirm fresh production receipts and `power_source: battery` during the run; note any gaps, restarts, radio failures, or queue backlog.
+3. Stop the battery-only interval by reconnecting USB after 24 hours. Do not target an empty battery or the 10%/5% policy thresholds. Stop earlier and reconnect if the device repeatedly restarts or SOC reaches 15%.
+4. Preserve the raw production records and request the estimate for the exact start/end window with `reserve_soc_pct=5`. The estimator requires consistent boot and mode, known ordered observation timestamps, battery-only/non-charging observations, current data, at least 3 percentage points of SOC decrease, and at least 70% classified coverage. `medium` quality requires at least 24 observations, 12 hours, and 90% coverage. Keep `unavailable` results as unavailable; do not infer a runtime.
+5. Repeat separately under a different workload before claiming a general runtime. A single session describes only that session and the fuel-gauge estimate; it does not establish calibrated board current or battery capacity.
+
+For safe power transitions at normal SOC, collect live battery-only telemetry, connect USB and verify `usb` plus charging state, then disconnect USB and verify `battery` plus normalized positive discharge current. The firmware's normalized convention is positive while discharging and negative while charging. Low/critical policy thresholds are validated with host fixtures; hardware testing must not intentionally drain the unit to those thresholds. USB recovery can be checked at normal SOC by observing VBUS remain stable for 30 seconds and the effective mode return to the requested schedule when automatic policy is enabled.
+
 The production image uses the normal cadence. Long-duration battery calibration and automatic mode changes remain gated on the hardware tests above.

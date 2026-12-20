@@ -1,10 +1,11 @@
 CC ?= cc
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -pedantic
 .PHONY: test clean
-test: core_test motion_stats_test motion_capture_test telemetry_ack_test lte_http_parser_test power_policy_test cloud_usage_budget_test status_led_priority_test secure_fota_manifest_test
+test: core_test motion_stats_test motion_capture_test motion_capture_store_test telemetry_ack_test lte_http_parser_test power_policy_test cloud_usage_budget_test status_led_priority_test secure_fota_manifest_test
 	./core_test
 	./motion_stats_test
 	./motion_capture_test
+	./motion_capture_store_test
 	./telemetry_ack_test
 	./lte_http_parser_test
 	./power_policy_test
@@ -17,6 +18,8 @@ motion_stats_test: src/motion_stats.c tests/motion_stats_test.c include/geologki
 	$(CC) $(CFLAGS) -Iinclude src/motion_stats.c tests/motion_stats_test.c -lm -o $@
 motion_capture_test: src/motion_capture.c tests/motion_capture_test.c include/geologkit_capture.h
 	$(CC) $(CFLAGS) -Iinclude src/motion_capture.c tests/motion_capture_test.c -o $@
+motion_capture_store_test: src/motion_capture.c src/motion_capture_store.c tests/motion_capture_store_test.c include/geologkit_capture.h include/geologkit_capture_store.h
+	$(CC) $(CFLAGS) -Iinclude src/motion_capture.c src/motion_capture_store.c tests/motion_capture_store_test.c -o $@
 telemetry_ack_test: app/src/telemetry_ack.c app/src/telemetry_ack.h app/tests/telemetry_ack_test.c
 	$(CC) $(CFLAGS) -Iapp/src app/src/telemetry_ack.c app/tests/telemetry_ack_test.c -o $@
 lte_http_parser_test: app/src/lte_http_parser.c app/src/lte_http_parser.h app/tests/lte_http_parser_test.c
@@ -30,4 +33,4 @@ status_led_priority_test: app/src/status_led.h app/tests/status_led_priority_tes
 secure_fota_manifest_test: app/src/secure_fota_manifest.c app/src/secure_fota_manifest.h tests/secure_fota_manifest_test.c
 	$(CC) $(CFLAGS) -Iapp/src app/src/secure_fota_manifest.c tests/secure_fota_manifest_test.c -o $@
 clean:
-	rm -f core_test motion_stats_test motion_capture_test telemetry_ack_test lte_http_parser_test power_policy_test cloud_usage_budget_test status_led_priority_test secure_fota_manifest_test
+	rm -f core_test motion_stats_test motion_capture_test motion_capture_store_test telemetry_ack_test lte_http_parser_test power_policy_test cloud_usage_budget_test status_led_priority_test secure_fota_manifest_test

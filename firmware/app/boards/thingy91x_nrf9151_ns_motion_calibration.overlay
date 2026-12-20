@@ -1,0 +1,13 @@
+/* USB-only, six-face/rotation/magnetic capture profile; separate from production. */
+&accelerometer_lp {
+	status = "okay";
+};
+
+&accelerometer_hp {
+	status = "okay";
+};
+
+&magnetometer {
+	status = "okay";
+	zephyr,deferred-init;
+};

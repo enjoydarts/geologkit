@@ -28,7 +28,7 @@ int gl_capture_encode_frame(uint8_t sensor, uint64_t capture_id,
     if (written != NULL) *written = 0u;
     if (output == NULL || written == NULL || samples == NULL || count == 0u ||
         count > GL_CAPTURE_MAX_SAMPLES_PER_FRAME || capture_id == 0u ||
-        sensor < GL_CAPTURE_ACCELEROMETER || sensor > GL_CAPTURE_MAGNETOMETER ||
+        sensor < GL_CAPTURE_ACCELEROMETER || sensor > GL_CAPTURE_BMI270_ACCELEROMETER ||
         samples[0].delta_us != 0u) return -1;
     for (uint16_t i = 1; i < count; ++i) if (samples[i].delta_us == 0u) return -1;
     payload = (size_t)count * GL_CAPTURE_SAMPLE_SIZE;

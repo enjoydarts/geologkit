@@ -35,13 +35,15 @@ function stream(...frames) {
 const valid = stream(
   frame(1, 0, 1000, [0, 200]),
   frame(2, 0, 3000, [0], 1),
+  frame(4, 0, 3500, [0]),
   frame(1, 1, 1201, [0]),
 );
 const result = decodeCapture(valid).manifest;
-assert.equal(result.sample_count, 4);
-assert.equal(result.frame_count, 3);
+assert.equal(result.sample_count, 5);
+assert.equal(result.frame_count, 4);
 assert.equal(result.dropped_count, 1);
 assert.equal(result.sensors.accelerometer.frame_count, 2);
+assert.equal(result.sensors.bmi270_accelerometer.sample_count, 1);
 assert.equal(result.size_bytes, valid.length);
 assert.equal(result.sha256.length, 64);
 assert.deepEqual(decodeCapture(valid, result).manifest, result);

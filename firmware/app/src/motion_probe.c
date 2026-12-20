@@ -1,10 +1,17 @@
 #include <zephyr/device.h>
+#include <zephyr/devicetree.h>
+#include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
+#include <zephyr/random/random.h>
 #include <errno.h>
 #include <math.h>
+#include <stdio.h>
 #include "geologkit_motion.h"
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+#include "motion_capture_store.h"
+#endif
 
 #define PROBE_WINDOW_MS 5000
 #define PROBE_PERIOD_MS 200
@@ -13,6 +20,60 @@
 static const struct device *const accel_lp = DEVICE_DT_GET_OR_NULL(DT_NODELABEL(accelerometer_lp));
 static const struct device *const accel_hp = DEVICE_DT_GET_OR_NULL(DT_NODELABEL(accelerometer_hp));
 static const struct device *const magnetometer = DEVICE_DT_GET_OR_NULL(DT_NODELABEL(magnetometer));
+
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+static bool capture_stage_active;
+static int capture_stage_error;
+
+static void capture_record_sample(gl_capture_sensor sensor, uint64_t timestamp_ms,
+				  const double xyz[3])
+{
+	if (!capture_stage_active || capture_stage_error != 0) return;
+	int32_t milli[3];
+	for (unsigned axis = 0; axis < 3u; ++axis) {
+		double value = xyz[axis] * 1000.0;
+		if (!isfinite(value) || value > INT32_MAX || value < INT32_MIN) {
+			capture_stage_error = -ERANGE;
+			return;
+		}
+		milli[axis] = (int32_t)llround(value);
+	}
+	capture_stage_error = gl_motion_capture_add(sensor, timestamp_ms * 1000u, milli);
+}
+
+static void capture_drop_sample(gl_capture_sensor sensor)
+{
+	if (capture_stage_active && capture_stage_error == 0)
+		capture_stage_error = gl_motion_capture_drop(sensor);
+}
+#endif
+
+#if defined(CONFIG_GEOLOGKIT_MOTION_CALIBRATION_WORKFLOW) && DT_NODE_EXISTS(DT_ALIAS(sw0))
+static const struct gpio_dt_spec workflow_button = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
+static struct gpio_callback workflow_button_callback;
+K_SEM_DEFINE(workflow_button_press, 0, 1);
+
+static void workflow_button_irq(const struct device *port, struct gpio_callback *cb,
+				gpio_port_pins_t pins)
+{
+	ARG_UNUSED(port);
+	ARG_UNUSED(cb);
+	ARG_UNUSED(pins);
+	k_sem_give(&workflow_button_press);
+}
+
+static int workflow_button_init(void)
+{
+	if (!gpio_is_ready_dt(&workflow_button)) return -ENODEV;
+	int rc = gpio_pin_configure_dt(&workflow_button, GPIO_INPUT);
+	if (rc) return rc;
+	gpio_init_callback(&workflow_button_callback, workflow_button_irq,
+			   BIT(workflow_button.pin));
+	rc = gpio_add_callback(workflow_button.port, &workflow_button_callback);
+	if (rc) return rc;
+	return gpio_pin_interrupt_configure_dt(&workflow_button, GPIO_INT_EDGE_TO_ACTIVE);
+}
+#endif
 
 struct probe_result {
 	int samples;
@@ -85,6 +146,240 @@ static void emit_stats(const char *name, const char *unit, const gl_motion_summa
 	       (long long)(summary->norm_mean * 1000.0), (long long)(summary->norm_peak * 1000.0));
 }
 
+#if defined(CONFIG_GEOLOGKIT_MOTION_CALIBRATION_WORKFLOW)
+static bool workflow_wait_for_start(const char *kind, unsigned int index,
+				    const char *instruction)
+{
+	printk("GEOLOGKIT_MOTION_CAL {\"event\":\"step_ready\",\"kind\":\"%s\","
+	       "\"index\":%u,\"instruction\":\"%s\"}\n", kind, index, instruction);
+	if (k_sem_take(&workflow_button_press, K_SECONDS(60)) != 0) {
+		printk("GEOLOGKIT_MOTION_CAL {\"event\":\"step_skipped\",\"kind\":\"%s\","
+		       "\"index\":%u,\"reason\":\"button_timeout\"}\n", kind, index);
+		return false;
+	}
+	/* Ignore a mechanical bounce; the capture remains outside the GPIO callback. */
+	k_msleep(30);
+	if (gpio_pin_get_dt(&workflow_button) != 0) {
+		printk("GEOLOGKIT_MOTION_CAL {\"event\":\"step_skipped\",\"kind\":\"%s\","
+		       "\"index\":%u,\"reason\":\"button_bounce\"}\n", kind, index);
+		return false;
+	}
+	return true;
+}
+
+static void workflow_capture(const char *kind, unsigned int index, uint32_t duration_ms,
+			     bool integrate_gyro, bool lp_ready, bool hp_ready,
+			     bool mag_ready, gl_motion_summary *lp_summary,
+			     gl_motion_summary *hp_accel_summary,
+			     gl_motion_summary *gyro_summary,
+			     gl_motion_summary *mag_summary)
+{
+	uint32_t max_samples = (duration_ms + PROBE_PERIOD_MS - 1u) / PROBE_PERIOD_MS + 4u;
+	gl_motion_stats lp = {0}, hp_accel = {0}, gyro = {0}, mag = {0};
+	(void)gl_motion_init(&lp, max_samples, duration_ms, 5.0);
+	(void)gl_motion_init(&hp_accel, max_samples, duration_ms, 5.0);
+	(void)gl_motion_init(&gyro, max_samples, duration_ms, 5.0);
+	(void)gl_motion_init(&mag, max_samples, duration_ms, 6.25);
+	double integrated_rad[3] = {0.0, 0.0, 0.0};
+	double previous_gyro[3] = {0.0, 0.0, 0.0};
+	uint64_t previous_gyro_ms = 0u;
+	unsigned int gyro_integrated_samples = 0u;
+	uint32_t lp_errors = 0u, accel_errors = 0u, gyro_errors = 0u, mag_errors = 0u;
+	uint64_t start_ms = (uint64_t)k_uptime_get();
+	uint64_t deadline_ms = start_ms + duration_ms;
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+	uint64_t capture_id = ((uint64_t)sys_rand32_get() << 32) | sys_rand32_get();
+	if (capture_id == 0u) capture_id = start_ms | 1u;
+	int capture_rc = gl_motion_capture_begin(capture_id);
+	capture_stage_active = capture_rc == 0;
+	capture_stage_error = capture_rc;
+#endif
+	printk("GEOLOGKIT_MOTION_CAL {\"event\":\"capture_started\",\"kind\":\"%s\","
+	       "\"index\":%u,\"start_monotonic_ms\":%llu,\"duration_ms\":%u"
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+	       ",\"capture_id\":\"%016llx\",\"store_rc\":%d"
+#endif
+	       "}\n",
+	       kind, index, (unsigned long long)start_ms, duration_ms
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+	       , (unsigned long long)capture_id, capture_rc
+#endif
+	       );
+
+	while ((uint64_t)k_uptime_get() < deadline_ms) {
+		double xyz[3];
+		int error = -ENODEV;
+		bool valid = lp_ready && read_xyz(accel_lp, SENSOR_CHAN_ACCEL_XYZ, xyz, &error);
+		uint64_t sample_ms = (uint64_t)k_uptime_get();
+		if (valid) {
+			(void)gl_motion_add_xyz(&lp, sample_ms, xyz);
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+			capture_record_sample(GL_CAPTURE_ACCELEROMETER, sample_ms, xyz);
+#endif
+		} else {
+			lp_errors++;
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+			capture_drop_sample(GL_CAPTURE_ACCELEROMETER);
+#endif
+		}
+		emit_vector("accelerometer_lp", "m/s^2", (int64_t)sample_ms, valid, xyz, error);
+
+		error = -ENODEV;
+		valid = hp_ready && read_xyz(accel_hp, SENSOR_CHAN_ACCEL_XYZ, xyz, &error);
+		sample_ms = (uint64_t)k_uptime_get();
+		if (valid) {
+			(void)gl_motion_add_xyz(&hp_accel, sample_ms, xyz);
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+			capture_record_sample(GL_CAPTURE_BMI270_ACCELEROMETER, sample_ms, xyz);
+#endif
+		} else {
+			accel_errors++;
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+			capture_drop_sample(GL_CAPTURE_BMI270_ACCELEROMETER);
+#endif
+		}
+		emit_vector("accelerometer_hp.accel", "m/s^2", (int64_t)sample_ms, valid, xyz, error);
+
+		error = -ENODEV;
+		valid = hp_ready && read_xyz(accel_hp, SENSOR_CHAN_GYRO_XYZ, xyz, &error);
+		sample_ms = (uint64_t)k_uptime_get();
+		if (valid) {
+			(void)gl_motion_add_xyz(&gyro, sample_ms, xyz);
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+			capture_record_sample(GL_CAPTURE_GYROSCOPE, sample_ms, xyz);
+#endif
+			if (integrate_gyro && previous_gyro_ms && sample_ms > previous_gyro_ms) {
+				double dt_s = (double)(sample_ms - previous_gyro_ms) / 1000.0;
+				for (size_t axis = 0; axis < 3u; ++axis)
+					integrated_rad[axis] += (previous_gyro[axis] + xyz[axis]) * 0.5 * dt_s;
+				gyro_integrated_samples++;
+			}
+			memcpy(previous_gyro, xyz, sizeof(previous_gyro));
+			previous_gyro_ms = sample_ms;
+		} else {
+			gyro_errors++;
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+			capture_drop_sample(GL_CAPTURE_GYROSCOPE);
+#endif
+		}
+		emit_vector("accelerometer_hp.gyro", "rad/s", (int64_t)sample_ms, valid, xyz, error);
+
+		error = -ENODEV;
+		valid = mag_ready && read_xyz(magnetometer, SENSOR_CHAN_MAGN_XYZ, xyz, &error);
+		sample_ms = (uint64_t)k_uptime_get();
+		if (valid) {
+			for (size_t axis = 0; axis < 3u; ++axis) xyz[axis] *= 100.0;
+			(void)gl_motion_add_xyz(&mag, sample_ms, xyz);
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+			capture_record_sample(GL_CAPTURE_MAGNETOMETER, sample_ms, xyz);
+#endif
+		} else {
+			mag_errors++;
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+			capture_drop_sample(GL_CAPTURE_MAGNETOMETER);
+#endif
+		}
+		emit_vector("magnetometer", "uT", (int64_t)sample_ms, valid, xyz, error);
+		k_sleep(K_MSEC(PROBE_PERIOD_MS));
+	}
+
+	uint64_t end_ms = (uint64_t)k_uptime_get();
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+	gl_capture_store_manifest capture_manifest = {0};
+	if (capture_stage_active && capture_stage_error == 0)
+		capture_stage_error = gl_motion_capture_finish(&capture_manifest);
+	if (capture_stage_error != 0) gl_motion_capture_abort();
+	capture_stage_active = false;
+	printk("GEOLOGKIT_MOTION_CAL {\"event\":\"capture_stored\",\"capture_id\":\"%016llx\","
+	       "\"result\":%d,\"state\":\"%s\",\"bytes\":%u,\"frames\":%u}\n",
+	       (unsigned long long)capture_id, capture_stage_error,
+	       capture_stage_error == 0 ? "complete" : "incomplete",
+	       capture_manifest.data_size, capture_manifest.frame_count);
+#endif
+	(void)gl_motion_finish(&lp, lp_summary);
+	(void)gl_motion_finish(&hp_accel, hp_accel_summary);
+	(void)gl_motion_finish(&gyro, gyro_summary);
+	(void)gl_motion_finish(&mag, mag_summary);
+	emit_stats("accelerometer_lp", "m/s^2", lp_summary);
+	emit_stats("accelerometer_hp.accel", "m/s^2", hp_accel_summary);
+	emit_stats("accelerometer_hp.gyro", "rad/s", gyro_summary);
+	emit_stats("magnetometer", "uT", mag_summary);
+	printk("GEOLOGKIT_MOTION_CAL {\"event\":\"capture_finished\",\"kind\":\"%s\","
+	       "\"index\":%u,\"start_monotonic_ms\":%llu,\"end_monotonic_ms\":%llu,"
+	       "\"lp_errors\":%u,\"accel_errors\":%u,\"gyro_errors\":%u,\"mag_errors\":%u,"
+	       "\"gyro_integrated_samples\":%u,\"gyro_angle_uncalibrated_deg\":",
+	       kind, index, (unsigned long long)start_ms, (unsigned long long)end_ms,
+	       lp_errors, accel_errors, gyro_errors, mag_errors, gyro_integrated_samples);
+	if (integrate_gyro) {
+		printk("[%.3f,%.3f,%.3f]}\n", integrated_rad[0] * 57.295779513,
+		       integrated_rad[1] * 57.295779513, integrated_rad[2] * 57.295779513);
+	} else {
+		printk("null}\n");
+	}
+	k_sem_reset(&workflow_button_press);
+}
+
+static void run_calibration_workflow(bool lp_ready, bool hp_ready, bool mag_ready)
+{
+	static const char *const rotation_axis[] = {"x", "y", "z"};
+	gl_motion_summary six_faces[6] = {0};
+	gl_motion_summary unused_accel, unused_gyro, unused_mag;
+	bool face_complete = true;
+	int button_rc = workflow_button_init();
+	printk("GEOLOGKIT_MOTION_CAL {\"event\":\"workflow_ready\",\"button_rc\":%d,"
+	       "\"sensors\":{\"accel\":%s,\"gyro\":%s,\"mag\":%s},"
+	       "\"heading\":null,\"calibration_persisted\":false}\n",
+	       button_rc, lp_ready ? "true" : "false", hp_ready ? "true" : "false",
+	       mag_ready ? "true" : "false");
+	if (button_rc) return;
+	for (unsigned int face = 0u; face < 6u; ++face) {
+		if (!workflow_wait_for_start("six_face", face,
+			"Place the unit still on a new face, then press Button 1.")) {
+			face_complete = false;
+			continue;
+		}
+		workflow_capture("six_face", face, PROBE_WINDOW_MS, false, lp_ready, hp_ready,
+				 mag_ready, &six_faces[face], &unused_accel, &unused_gyro,
+				 &unused_mag);
+	}
+	if (face_complete) {
+		gl_motion_six_face_calibration candidate;
+		int rc = gl_motion_calibrate_six_face(six_faces, &candidate);
+		if (rc == 0) {
+			printk("GEOLOGKIT_MOTION_CAL {\"event\":\"six_face_candidate\","
+			       "\"status\":\"valid_unapplied\",\"frame_id\":\"sensor_frame\","
+			       "\"bias_mps2\":[%.5f,%.5f,%.5f],\"scale\":[%.6f,%.6f,%.6f]}\n",
+			       candidate.bias_mps2[0], candidate.bias_mps2[1], candidate.bias_mps2[2],
+			       candidate.scale[0], candidate.scale[1], candidate.scale[2]);
+		} else {
+			printk("GEOLOGKIT_MOTION_CAL {\"event\":\"six_face_candidate\","
+			       "\"status\":\"rejected\",\"reason\":\"unstable_or_incomplete_faces\"}\n");
+		}
+	} else {
+		printk("GEOLOGKIT_MOTION_CAL {\"event\":\"six_face_candidate\","
+		       "\"status\":\"unavailable\",\"reason\":\"one_or_more_faces_skipped\"}\n");
+	}
+	for (unsigned int axis = 0u; axis < ARRAY_SIZE(rotation_axis); ++axis) {
+		char instruction[96];
+		(void)snprintf(instruction, sizeof(instruction),
+			       "Press Button 1, then make one slow full turn about sensor %s.",
+			       rotation_axis[axis]);
+		if (!workflow_wait_for_start("rotation", axis, instruction)) continue;
+		char kind[16];
+		(void)snprintf(kind, sizeof(kind), "rotation_%s", rotation_axis[axis]);
+		workflow_capture(kind, axis, 10000u, true, lp_ready, hp_ready,
+				mag_ready, &unused_accel, &unused_accel, &unused_gyro, &unused_mag);
+	}
+	if (workflow_wait_for_start("magnetic_sweep", 0u,
+		"Rotate the unit smoothly through all orientations for 60 seconds.")) {
+		workflow_capture("magnetic_sweep", 0u, 60000u, false, lp_ready, hp_ready,
+				mag_ready, &unused_accel, &unused_accel, &unused_gyro, &unused_mag);
+	}
+	printk("GEOLOGKIT_MOTION_CAL {\"event\":\"workflow_finished\","
+	       "\"heading\":null,\"magnetic_calibration\":\"not_computed\"}\n");
+}
+#endif
+
 static void probe_thread(void *a, void *b, void *c)
 {
 	ARG_UNUSED(a);
@@ -109,6 +404,11 @@ static void probe_thread(void *a, void *b, void *c)
 	const bool lp_ready = device_is_ready(accel_lp);
 	const bool hp_ready = device_is_ready(accel_hp);
 	const bool mag_ready = device_is_ready(magnetometer);
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+	int capture_store_rc = gl_motion_capture_store_init();
+	printk("GEOLOGKIT_MOTION_CAL {\"event\":\"capture_store_ready\",\"result\":%d}\n",
+	       capture_store_rc);
+#endif
 	struct sensor_value odr_25hz = {.val1 = 25, .val2 = 0};
 	struct sensor_value odr_6_25hz = {.val1 = 6, .val2 = 250000};
 	int lp_odr_rc = lp_ready ? sensor_attr_set(accel_lp, SENSOR_CHAN_ACCEL_XYZ,
@@ -126,6 +426,14 @@ static void probe_thread(void *a, void *b, void *c)
 	       "\"mag_odr_set_rc\":%d}\n",
 	       (long long)start_ms, PROBE_WINDOW_MS, lp_odr_rc, hp_accel_odr_rc,
 	       hp_gyro_odr_rc, mag_odr_rc);
+
+#if defined(CONFIG_GEOLOGKIT_MOTION_CALIBRATION_WORKFLOW)
+	run_calibration_workflow(lp_ready, hp_ready, mag_ready);
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+	gl_motion_capture_usb_service();
+#endif
+	return;
+#endif
 
 	for (int i = 0; i < PROBE_MAX_SAMPLES; ++i) {
 		const int64_t now_ms = k_uptime_get();
@@ -195,5 +503,10 @@ static void probe_thread(void *a, void *b, void *c)
 	       (long long)(mag_summary.actual_odr_hz * 1000.0));
 }
 
+#if defined(CONFIG_GEOLOGKIT_MOTION_CALIBRATION_WORKFLOW)
+K_THREAD_DEFINE(geologkit_motion_probe_id, 4096, probe_thread, NULL, NULL, NULL,
+		K_PRIO_PREEMPT(8), 0, 0);
+#else
 K_THREAD_DEFINE(geologkit_motion_probe_id, 3072, probe_thread, NULL, NULL, NULL,
 		K_PRIO_PREEMPT(8), 0, 0);
+#endif

@@ -11,6 +11,9 @@ int main(void)
     assert(n == GL_CAPTURE_HEADER_SIZE + 2 * GL_CAPTURE_SAMPLE_SIZE + GL_CAPTURE_TRAILER_SIZE);
     assert(memcmp(frame, "GLWC", 4) == 0 && frame[4] == 1 && frame[5] == 1);
     assert(gl_capture_crc32(frame, n - 4) == (uint32_t)frame[n-4] + ((uint32_t)frame[n-3] << 8) + ((uint32_t)frame[n-2] << 16) + ((uint32_t)frame[n-1] << 24));
+    assert(gl_capture_encode_frame(GL_CAPTURE_BMI270_ACCELEROMETER, 8, 0, 0, 200000,
+                                   samples, 2, frame, sizeof frame, &n) == 0);
+    assert(frame[5] == GL_CAPTURE_BMI270_ACCELEROMETER);
     assert(gl_capture_encode_frame(0, 7, 0, 0, 100000, samples, 2, frame, sizeof frame, &n) != 0);
     samples[0].delta_us = 1;
     assert(gl_capture_encode_frame(1, 7, 0, 0, 100000, samples, 2, frame, sizeof frame, &n) != 0);

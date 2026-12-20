@@ -13,6 +13,7 @@ const names = new Map([
   [1, 'accelerometer'],
   [2, 'gyroscope'],
   [3, 'magnetometer'],
+  [4, 'bmi270_accelerometer'],
 ]);
 
 function fail(message) {

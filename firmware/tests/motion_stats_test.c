@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 
 static void test_empty(void)
@@ -136,6 +137,40 @@ static void test_classifier_activity_irq_evidence(void)
     assert(!decision.activity_based);
 }
 
+static void test_six_face_calibration_candidate(void)
+{
+    gl_motion_summary faces[6] = {0};
+    const double bias[3] = {0.20, -0.10, 0.30};
+    gl_motion_six_face_calibration candidate;
+    const double g = 9.80665;
+    for (size_t face = 0; face < 6u; ++face) {
+        size_t axis = face / 2u;
+        double sign = (face & 1u) ? -1.0 : 1.0;
+        faces[face].has_samples = true;
+        faces[face].sample_count = 24u;
+        faces[face].first_timestamp_ms = face * 6000u;
+        faces[face].last_timestamp_ms = faces[face].first_timestamp_ms + 4600u;
+        faces[face].mean[axis] = sign * g + bias[axis];
+        faces[face].population_variance[0] = 0.01;
+        faces[face].population_variance[1] = 0.01;
+        faces[face].population_variance[2] = 0.01;
+    }
+    assert(gl_motion_calibrate_six_face(faces, &candidate) == 0);
+    for (size_t axis = 0; axis < 3u; ++axis) {
+        assert(fabs(candidate.bias_mps2[axis] - bias[axis]) < 1e-9);
+        assert(fabs(candidate.scale[axis] - 1.0) < 1e-9);
+    }
+
+    faces[5].mean[2] = -g + 6.0;
+    assert(gl_motion_calibrate_six_face(faces, &candidate) == -1);
+    faces[5].mean[2] = -g + bias[2];
+    faces[5].population_variance[0] = 0.6;
+    assert(gl_motion_calibrate_six_face(faces, &candidate) == -1);
+    faces[5].population_variance[0] = 0.01;
+    faces[5].drop_count = 7u;
+    assert(gl_motion_calibrate_six_face(faces, &candidate) == -1);
+}
+
 int main(void)
 {
     test_empty();
@@ -144,6 +179,7 @@ int main(void)
     test_bounds();
     test_classifier_conservative_states();
     test_classifier_activity_irq_evidence();
+    test_six_face_calibration_candidate();
     puts("motion stats tests passed");
     return 0;
 }

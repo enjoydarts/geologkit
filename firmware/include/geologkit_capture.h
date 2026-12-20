@@ -16,7 +16,9 @@
 typedef enum {
     GL_CAPTURE_ACCELEROMETER = 1,
     GL_CAPTURE_GYROSCOPE = 2,
-    GL_CAPTURE_MAGNETOMETER = 3
+    GL_CAPTURE_MAGNETOMETER = 3,
+    /* Added in v1 without changing the meaning of existing sensor ids. */
+    GL_CAPTURE_BMI270_ACCELEROMETER = 4
 } gl_capture_sensor;
 
 typedef struct {

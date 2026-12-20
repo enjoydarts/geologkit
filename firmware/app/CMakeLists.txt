@@ -7,6 +7,8 @@ target_sources_ifdef(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS app PRIVATE src/nrf_cloud_
 target_sources_ifdef(CONFIG_GEOLOGKIT_NRF_CLOUD_PGPS app PRIVATE src/nrf_cloud_pgps_assistance.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_GNSS_PROBE app PRIVATE src/gnss_probe.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_MOTION_PROBE app PRIVATE src/motion_probe.c ../src/motion_stats.c)
+target_sources_ifdef(CONFIG_GEOLOGKIT_MOTION_CAPTURE app PRIVATE
+	src/motion_capture_store.c ../src/motion_capture_store.c ../src/motion_capture.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_MOTION_TELEMETRY app PRIVATE src/motion_telemetry.c ../src/motion_stats.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_LTE_TRANSPORT app PRIVATE src/lte_transport.c src/lte_http_parser.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK app PRIVATE src/autonomous_uplink.c src/telemetry_queue.c src/provision.c src/telemetry_ack.c)

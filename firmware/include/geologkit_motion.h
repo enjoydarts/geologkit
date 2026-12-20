@@ -68,6 +68,15 @@ typedef struct {
     double dynamic_rms_mps2;
 } gl_motion_decision;
 
+/* Offline six-face accelerometer candidate in sensor coordinates. Face order
+ * is arbitrary: the evaluator assigns each stable capture by dominant axis
+ * and sign. These coefficients are diagnostic only until reviewed/persisted. */
+typedef struct {
+    double bias_mps2[3];
+    double scale[3];
+    uint32_t samples_per_face[6];
+} gl_motion_six_face_calibration;
+
 /* Classifies bounded summaries only. Stationary needs two quiet windows and
  * fresh GNSS <=0.3m/s. Without fresh GNSS, quiet data remains unknown. */
 void gl_motion_classifier_init(gl_motion_classifier *classifier);
@@ -75,6 +84,12 @@ int gl_motion_classify_window(gl_motion_classifier *classifier,
                               const gl_motion_summary *summary,
                               const gl_motion_context *context,
                               gl_motion_decision *decision);
+
+/* Derives diagonal bias/scale from six stationary captures. Rejects unstable,
+ * incomplete, duplicated-axis, or poorly aligned faces; does not activate or
+ * persist the returned candidate. */
+int gl_motion_calibrate_six_face(const gl_motion_summary faces[6],
+                                 gl_motion_six_face_calibration *candidate);
 
 /* max_samples is clamped to GL_MOTION_MAX_SAMPLES. A zero window duration
  * disables coverage reporting; a zero nominal ODR also disables coverage. */
