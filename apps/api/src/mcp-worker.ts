@@ -125,7 +125,7 @@ export async function serveMcp(request: Request, env: Env, ctx: AuthContext): Pr
         const started = Date.now();
         try {
           const output = mcpToolOutputSchemas[name].parse(
-            await executeMcpTool(env.DB, ctx.props.ownerId, name, input),
+            await executeMcpTool(env.DB, ctx.props.ownerId, name, input, env.EXPORTS),
           ) as Record<string, unknown>;
           const json = JSON.stringify(output);
           if (new TextEncoder().encode(json).length > 512000) {

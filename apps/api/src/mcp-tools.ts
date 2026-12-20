@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { date, payloadData, point, accurateFix, movementSegments } from './mcp-location';
 import { locationAggregate } from './mcp-location-rollup';
+import { readTerrain } from './mcp-terrain';
 
 type Db = D1Database;
 type Range = { device_id: string; from: string; to: string };
@@ -391,6 +392,7 @@ export async function executeMcpTool(
   ownerId: string,
   name: McpToolName,
   input: unknown,
+  terrainBucket?: R2Bucket,
 ): Promise<unknown> {
   const args = mcpToolSchemas[name].parse(input) as Record<string, unknown>;
   if (name === 'list_devices') {
@@ -669,6 +671,10 @@ export async function executeMcpTool(
                   i === 0 || i === good.length - 1 || i % Math.ceil(good.length / (max - 1)) === 0,
               )
               .slice(0, max);
+      const terrain = await readTerrain(
+        terrainBucket,
+        sampled.map((p) => ({ lat: p.lat!, lon: p.lon! })),
+      );
       let up = 0,
         down = 0,
         altitudeSegments = 0;
@@ -695,25 +701,31 @@ export async function executeMcpTool(
         device_id: id,
         period: period(from, to),
         data: {
-          points: sampled.map((p) => ({
+          points: sampled.map((p, index) => ({
             observed_at: p.observed_at,
             lat: p.lat,
             lon: p.lon,
             altitude_m: p.altitude_m,
-            terrain_elevation_m: null,
+            terrain_elevation_m: terrain.elevations_m[index] ?? null,
             accuracy_m: p.accuracy_m,
             altitude_reference: p.altitude_reference,
             altitude_accuracy_m: p.altitude_accuracy_m,
           })),
           ascent_m: altitudeSegments > 0 ? up : null,
           descent_m: altitudeSegments > 0 ? down : null,
-          terrain_source: null,
+          terrain_source: terrain.terrain_source,
         },
         missing: [
-          {
-            field: 'terrain_elevation_m',
-            reason: 'terrain elevation is not stored by the device or available in API data',
-          },
+          ...(terrain.missing_count || !sampled.length
+            ? [
+                {
+                  field: 'terrain_elevation_m',
+                  reason: terrain.tile_limit_reached
+                    ? 'terrain_tile_limit_narrow_range'
+                    : 'public_terrain_tile_not_cached_or_no_data',
+                },
+              ]
+            : []),
           ...(altitudeSegments > 0
             ? []
             : [

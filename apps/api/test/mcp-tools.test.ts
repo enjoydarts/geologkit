@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { executeMcpTool, mcpToolOutputSchemas, mcpToolSchemas } from '../src/mcp-tools';
 import { refreshLocationDays } from '../src/mcp-location-rollup';
@@ -298,6 +299,69 @@ describe('MCP data tools', () => {
     expect(mcpToolOutputSchemas.get_elevation_profile.safeParse(profile).success).toBe(true);
     expect(profile.data.points[0].terrain_elevation_m).toBeNull();
     expect(profile.missing[0].field).toBe('terrain_elevation_m');
+  });
+
+  it('samples verified cached public terrain separately from measured altitude', async () => {
+    const { db } = fixture();
+    const z = 14,
+      x = Math.floor(((139 + 180) / 360) * 2 ** z),
+      y = Math.floor(((1 - Math.asinh(Math.tan((35 * Math.PI) / 180)) / Math.PI) / 2) * 2 ** z);
+    const elevations_cm = Array<number>(65 * 65).fill(1234);
+    const tile = {
+      schema_version: 1,
+      source_uri: `https://cyberjapandata.gsi.go.jp/xyz/dem_png/${z}/${x}/${y}.png`,
+      source_sha256: 'a'.repeat(64),
+      fetched_at: '2026-12-20T00:00:00Z',
+      z,
+      x,
+      y,
+      size: 65,
+      elevations_cm,
+      datum: 'orthometric',
+      data_sha256: createHash('sha256').update(JSON.stringify(elevations_cm)).digest('hex'),
+    };
+    const requests: string[] = [];
+    const bucket = {
+      get: async (key: string) => {
+        requests.push(key);
+        if (key !== `terrain/gsi/v1/dem10b/${z}/${x}/${y}.json`) return null;
+        const bytes = new TextEncoder().encode(JSON.stringify(tile));
+        return { size: bytes.byteLength, body: new Response(bytes).body };
+      },
+    } as unknown as R2Bucket;
+    const input = {
+      device_id: device,
+      from: new Date(base - 1000).toISOString(),
+      to: new Date(base + 120000).toISOString(),
+    };
+    const profile = (await executeMcpTool(
+      db,
+      'owner',
+      'get_elevation_profile',
+      input,
+      bucket,
+    )) as any;
+    expect(profile.data.points[0]).toMatchObject({
+      terrain_elevation_m: 12.34,
+      altitude_m: 12,
+      altitude_reference: 'orthometric',
+    });
+    expect(profile.data.terrain_source).toContain('DEM10B');
+    expect(requests).toContain(`terrain/gsi/v1/dem10b/${z}/${x}/${y}.json`);
+    tile.elevations_cm.fill(9999); // corrupt the source grid without updating its checked digest
+    const corrupt = (await executeMcpTool(
+      db,
+      'owner',
+      'get_elevation_profile',
+      input,
+      bucket,
+    )) as any;
+    expect(corrupt.data.points[0].terrain_elevation_m).toBeNull();
+    expect(corrupt.data.terrain_source).toBeNull();
+    expect(corrupt.missing).toContainEqual({
+      field: 'terrain_elevation_m',
+      reason: 'public_terrain_tile_not_cached_or_no_data',
+    });
   });
 
   it('returns power and network aggregates with observed state counts', async () => {
