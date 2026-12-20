@@ -422,6 +422,26 @@
     {#if ledState.applied_at_ms}<div class="status-row">
         <span>反映時刻</span><b>{new Date(ledState.applied_at_ms).toLocaleString('ja-JP')}</b>
       </div>{/if}
+    <aside class="led-help" aria-label="LEDの見かた">
+      <h4>LEDの見かた</h4>
+      <p class="muted">
+        Standardは状態ごとの点滅、Ecoは30秒ごとの緑の短い点灯、Silentは消灯、Debugは状態別の点滅回数で知らせます。
+        Silent中は本体ボタンを短押しすると、約3.5秒だけ現在の状態を表示します。
+      </p>
+      <ul>
+        <li><span class="led-dot white"></span><b>白</b> 起動時に一度点灯</li>
+        <li><span class="led-dot green"></span><b>緑</b> 正常・記録中（約5秒ごとに短く点灯）</li>
+        <li><span class="led-dot blue"></span><b>青</b> GPS測位中（約0.7秒ごと）</li>
+        <li><span class="led-dot purple"></span><b>紫</b> 送信中（約0.6秒ごと）</li>
+        <li><span class="led-dot yellow"></span><b>黄</b> 圏外・ローカル記録中（約3秒ごと）</li>
+        <li><span class="led-dot orange"></span><b>橙</b> 電池残量低下（2回点滅）</li>
+        <li><span class="led-dot red"></span><b>赤</b> システムエラー（高速点滅）</li>
+      </ul>
+      <p class="muted">
+        状態が重なると、エラー → 起動 → 電池低下 → 送信 → GPS測位 → 圏外 →
+        正常の順で優先表示します。 重大な電池保護中はLEDも消灯します。
+      </p>
+    </aside>
     <form class="led-options" onsubmit={saveLed}>
       {#each ledModes as mode}<label class="led-choice">
           <input
@@ -510,6 +530,63 @@
   }
   .led-settings h3 {
     margin-bottom: 16px;
+  }
+  .led-help {
+    margin-top: 20px;
+    padding: 16px;
+    border: 1px solid var(--glk-border);
+    border-radius: var(--glk-radius-sm);
+    background: var(--glk-sunken);
+  }
+  .led-help h4 {
+    margin: 0 0 8px;
+  }
+  .led-help p {
+    margin: 8px 0;
+    line-height: 1.6;
+  }
+  .led-help ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+    gap: 8px 16px;
+    margin: 12px 0;
+    padding: 0;
+    list-style: none;
+  }
+  .led-help li {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    line-height: 1.5;
+  }
+  .led-dot {
+    width: 11px;
+    height: 11px;
+    flex: 0 0 11px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .led-dot.white {
+    color: #fff;
+    border: 1px solid #777;
+  }
+  .led-dot.green {
+    color: #18a058;
+  }
+  .led-dot.blue {
+    color: #2684ff;
+  }
+  .led-dot.purple {
+    color: #a855f7;
+  }
+  .led-dot.yellow {
+    color: #e5a900;
+  }
+  .led-dot.orange {
+    color: #f07818;
+  }
+  .led-dot.red {
+    color: #dc3545;
   }
   .led-options {
     display: grid;
