@@ -19,6 +19,25 @@ type HeartRailsTown = {
   y?: unknown;
 };
 const floorSuffix = /(?:[0-9０-９]+階|地階|地下(?:[0-9０-９]+階)?|B[0-9０-９]+F)$/i;
+type ProviderFailure = {
+  reason:
+    | 'provider_http_error'
+    | 'provider_response_invalid'
+    | 'provider_response_too_large'
+    | 'provider_redirect'
+    | 'timeout'
+    | 'transport_error';
+  http_status?: number;
+  transport_kind?: 'runtime' | 'tls' | 'network' | 'response_stream';
+};
+class HeartrailsError extends Error {
+  constructor(readonly failure: ProviderFailure) {
+    super(failure.reason);
+  }
+}
+
+const failure = (reason: ProviderFailure['reason'], extras: Omit<ProviderFailure, 'reason'> = {}) =>
+  new HeartrailsError({ reason, ...extras });
 
 const japanBounds = (lat: number, lon: number) =>
   lat >= 20 && lat <= 46 && lon >= 122 && lon <= 154;
@@ -31,102 +50,174 @@ const distanceMeters = (lat1: number, lon1: number, lat2: number, lon2: number) 
   return Math.round(6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
 };
 
-async function lookupHeartrails(lat: number, lon: number) {
+export async function lookupHeartrails(lat: number, lon: number, fetcher?: typeof fetch) {
+  const send =
+    fetcher ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
   const url = new URL('https://geoapi.heartrails.com/api/json');
   url.searchParams.set('method', 'searchByGeoLocation');
   url.searchParams.set('x', String(lon));
   url.searchParams.set('y', String(lat));
-  const response = await fetch(url, {
-    method: 'GET',
-    redirect: 'error',
-    signal: AbortSignal.timeout(5000),
-    headers: { accept: 'application/json' },
-  });
-  if (!response.ok) throw new Error('provider_http');
-  if (!response.body) throw new Error('provider_body');
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > 32_768) {
-        await reader.cancel();
-        throw new Error('provider_size');
+    let response: Response;
+    try {
+      response = await send(url.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: { accept: 'application/json' },
+      });
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.get('Location');
+        let target: URL | null = null;
+        try {
+          if (location) target = new URL(location, url);
+        } catch {
+          /* reject malformed redirect */
+        }
+        const allowed =
+          target &&
+          target.protocol === 'https:' &&
+          target.hostname === 'geoapi.heartrails.com' &&
+          !target.username &&
+          !target.password &&
+          !target.port &&
+          target.pathname === url.pathname &&
+          target.search === url.search &&
+          target.hash === '';
+        if (!allowed || !target || target.href === url.href)
+          throw failure('provider_redirect', { http_status: response.status });
+        await response.body?.cancel();
+        response = await send(target.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: { accept: 'application/json' },
+        });
       }
-      chunks.push(value);
+    } catch (error) {
+      if (error instanceof HeartrailsError) throw error;
+      if (controller.signal.aborted) throw failure('timeout');
+      throw failure('transport_error', { transport_kind: classifyTransportError(error) });
     }
-  } finally {
-    reader.releaseLock();
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  let body: string;
-  try {
-    body = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } catch {
-    throw new Error('provider_encoding');
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    throw new Error('provider_json');
-  }
-  const locations = (parsed as { response?: { location?: unknown } })?.response?.location;
-  if (!Array.isArray(locations) || locations.length === 0) return null;
-  if (locations.length > 64) throw new Error('provider_schema');
-  const candidates = locations
-    .map((entry) => {
-      const town = entry as HeartRailsTown;
-      const names = [town.prefecture, town.city, town.town];
-      if (
-        !names.every(
-          (value) => typeof value === 'string' && value.length > 0 && value.length <= 128,
+    if (!response.ok) throw failure('provider_http_error', { http_status: response.status });
+    if (!response.body)
+      throw failure('provider_response_invalid', { http_status: response.status });
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > 32_768) {
+          await reader.cancel();
+          throw failure('provider_response_too_large', { http_status: response.status });
+        }
+        chunks.push(value);
+      }
+    } catch (error) {
+      if (error instanceof HeartrailsError) throw error;
+      throw controller.signal.aborted
+        ? failure('timeout')
+        : failure('transport_error', {
+            http_status: response.status,
+            transport_kind: 'response_stream',
+          });
+    } finally {
+      reader.releaseLock();
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    let body: string;
+    try {
+      body = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      throw failure('provider_response_invalid', { http_status: response.status });
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      throw failure('provider_response_invalid', { http_status: response.status });
+    }
+    const responseObject = (parsed as { response?: { location?: unknown; error?: unknown } })
+      ?.response;
+    if (!responseObject || typeof responseObject !== 'object')
+      throw failure('provider_response_invalid', { http_status: response.status });
+    if (responseObject.error !== undefined)
+      throw failure('provider_response_invalid', { http_status: response.status });
+    const locations = responseObject.location;
+    if (!Array.isArray(locations))
+      throw failure('provider_response_invalid', { http_status: response.status });
+    if (locations.length === 0) return null;
+    if (locations.length > 64)
+      throw failure('provider_response_invalid', { http_status: response.status });
+    const candidates = locations
+      .flatMap((entry) => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
+        const town = entry as HeartRailsTown;
+        const names = [town.prefecture, town.city, town.town];
+        if (
+          !names.every(
+            (value) => typeof value === 'string' && value.length > 0 && value.length <= 128,
+          )
         )
-      )
-        throw new Error('provider_schema');
-      const x = typeof town.x === 'string' ? Number(town.x) : town.x;
-      const y = typeof town.y === 'string' ? Number(town.y) : town.y;
-      if (
-        typeof x !== 'number' ||
-        !Number.isFinite(x) ||
-        typeof y !== 'number' ||
-        !Number.isFinite(y) ||
-        !japanBounds(y, x)
-      )
-        throw new Error('provider_schema');
-      const townName = String(names[2]);
-      const floorSpecific = floorSuffix.test(townName);
-      return {
-        names: [String(names[0]), String(names[1]), townName.replace(floorSuffix, '')],
-        distance: distanceMeters(lat, lon, y, x),
-        floorSpecific,
-        postal:
-          !floorSpecific && typeof town.postal === 'string' && /^\d{3}-?\d{4}$/.test(town.postal)
-            ? town.postal
-            : undefined,
-      };
-    })
-    .filter((candidate) => candidate.names[2].length > 0)
-    .sort(
-      (a, b) => a.distance - b.distance || a.names.join('').localeCompare(b.names.join(''), 'ja'),
-    );
-  const selected = candidates[0];
-  if (!selected) return null;
-  if (selected.distance > 10_000) return null;
-  return {
-    formatted: `${selected.names[0]}${selected.names[1]}${selected.names[2]}`,
-    uncertainty: selected.distance,
-    granularity: selected.floorSpecific ? ('town_or_facility' as const) : ('town' as const),
-    ...(selected.postal ? { postal_code: selected.postal } : {}),
-  };
+          return [];
+        const x = typeof town.x === 'string' ? Number(town.x) : town.x;
+        const y = typeof town.y === 'string' ? Number(town.y) : town.y;
+        if (
+          typeof x !== 'number' ||
+          !Number.isFinite(x) ||
+          typeof y !== 'number' ||
+          !Number.isFinite(y) ||
+          !japanBounds(y, x)
+        )
+          return [];
+        const townName = String(names[2]);
+        const floorSpecific = floorSuffix.test(townName);
+        return [
+          {
+            names: [String(names[0]), String(names[1]), townName.replace(floorSuffix, '')],
+            distance: distanceMeters(lat, lon, y, x),
+            floorSpecific,
+            postal:
+              !floorSpecific &&
+              typeof town.postal === 'string' &&
+              /^\d{3}-?\d{4}$/.test(town.postal)
+                ? town.postal
+                : undefined,
+          },
+        ];
+      })
+      .sort((a, b) => a.distance - b.distance);
+    if (candidates.length === 0)
+      throw failure('provider_response_invalid', { http_status: response.status });
+    const selected = candidates[0];
+    if (!selected) return null;
+    if (selected.distance > 10_000) return null;
+    return {
+      formatted: `${selected.names[0]}${selected.names[1]}${selected.names[2]}`,
+      uncertainty: selected.distance,
+      granularity: selected.floorSpecific ? ('town_or_facility' as const) : ('town' as const),
+      ...(selected.postal ? { postal_code: selected.postal } : {}),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function classifyTransportError(error: unknown): ProviderFailure['transport_kind'] {
+  const message = error instanceof Error ? error.message : '';
+  if (/illegal invocation|is not a function/i.test(message)) return 'runtime';
+  if (/tls|certificate|ssl/i.test(message)) return 'tls';
+  return 'network';
 }
 
 export const japaneseReverseGeocodeRoutes = new Hono<{ Bindings: Env; Variables: Vars }>();
@@ -235,11 +326,16 @@ japaneseReverseGeocodeRoutes.post(
 
     let result: Awaited<ReturnType<typeof lookupHeartrails>> = null;
     let status = 'ok';
+    let providerFailure: ProviderFailure | undefined;
     try {
       result = await lookupHeartrails(lat, lon);
       if (!result) status = 'not_found';
-    } catch {
+    } catch (error) {
       status = 'uncertain';
+      providerFailure =
+        error instanceof HeartrailsError
+          ? error.failure
+          : { reason: 'transport_error', transport_kind: classifyTransportError(error) };
     }
     await c.env.DB.prepare(
       "UPDATE japanese_reverse_geocode_requests SET status=?,updated_at_ms=? WHERE device_id=? AND owner_id=? AND request_id=? AND status='pending'",
@@ -252,7 +348,7 @@ japaneseReverseGeocodeRoutes.post(
       {
         status,
         request_id: requestId,
-        ...(status === 'uncertain' ? { code: 'provider_unavailable' } : {}),
+        ...(status === 'uncertain' ? { code: 'provider_unavailable', ...providerFailure } : {}),
       },
       status === 'uncertain' ? 503 : 200,
     );

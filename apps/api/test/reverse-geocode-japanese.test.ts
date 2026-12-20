@@ -165,4 +165,59 @@ describe('Japanese reverse geocoding', () => {
       code: 'provider_unavailable',
     });
   });
+
+  it('returns sanitized HTTP and redirect diagnostics without provider URL or coordinates', async () => {
+    const httpFake = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', httpFake);
+    const first = await fixture();
+    const http = await first.call({});
+    expect(await http.json()).toMatchObject({
+      status: 'uncertain',
+      code: 'provider_unavailable',
+      reason: 'provider_http_error',
+      http_status: 503,
+    });
+
+    vi.unstubAllGlobals();
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(
+          new Response(null, {
+            status: 302,
+            headers: { Location: 'https://other.example/private' },
+          }),
+        ),
+    );
+    const second = await fixture();
+    const redirect = await second.call({}, '00000000-0000-4000-8000-000000000103');
+    const body = await redirect.text();
+    expect(redirect.status).toBe(503);
+    expect(body).toContain('provider_redirect');
+    expect(body).not.toContain('139.767');
+    expect(body).not.toContain('other.example');
+  });
+
+  it('skips a malformed candidate when a valid candidate is also returned', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(
+        Response.json({
+          response: {
+            location: [
+              null,
+              { prefecture: '東京都', city: '千代田区', town: '丸の内', x: '139.767', y: '35.681' },
+            ],
+          },
+        }),
+      ),
+    );
+    const { call } = await fixture();
+    const result = await call({});
+    expect(await result.json()).toMatchObject({
+      status: 'ok',
+      address: { formatted: '東京都千代田区丸の内' },
+    });
+  });
 });
