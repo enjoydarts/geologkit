@@ -51,3 +51,27 @@ The current implementation deliberately loads bounded graphs. A nationwide PBF s
 The first production catalog was published on 2026-12-20 with the BBBike snapshot dated 2026-12-12. Tokyo Bay East coverage includes 1,374 nodes and 2,607 directed edges; the 358,954-byte graph and catalog were read back from R2 and matched exactly. A local API test using this real public graph and a synthetic gap passed. Full Japanese coverage is not yet published.
 
 Two more Tokyo regional graphs, one road-vehicle graph (1,588 nodes, 3,392 directed edges) and one walking graph (1,238 nodes, 2,684 directed edges), were published on 2026-12-20. Each immutable graph and the revised three-entry catalog were downloaded again and matched byte-for-byte. The national Geofabrik download is separate from the active catalog; only verified, bounded regions are selectable.
+
+## Spatial catalogues for wider coverage
+
+The existing catalogue stays available for explicit dataset selection. Automatic selection reads the public OSM manifests for both measured anchors’ spatial cells from `roads/osm/v2/cells/<longitude-index>_<latitude-index>.json`. Indices are floor(longitude × 20) and floor(latitude × 20). Each manifest is indexed into every cell touched by its bounds. The API validates graph bytes and chooses a covering dataset of the requested movement mode, preferring complete search and wider boundary clearance. Each automatically selected graph retains the existing coverage and ambiguity safeguards. A request is bounded to eight cell catalogues and eight loaded graphs.
+
+The national importer indexes the source once using an on-disk node-location index and a SQLite R-tree; region graph builds no longer reopen the national PBF. Both vehicle and walking graphs share the source index. Overlapping public rectangles are recursively subdivided when their graph exceeds the existing limits. The graph builder retains the original restrictions, access checks, provenance and SHA-256 verification. An oversized minimum-size rectangle is counted as excluded. A publisher `.poly` file is checked for full rectangle coverage; regions outside it remain incomplete. The catalogue builder rejects a spatial cell exceeding 256 manifests or 256 KiB.
+
+```sh
+.geologkit-osm/venv/bin/python scripts/osm/stage-national.py \
+  .geologkit-osm/japan-261218.osm.pbf \
+  --database .geologkit-osm/japan-spatial.sqlite \
+  --source-uri https://download.geofabrik.de/asia/japan-261218.osm.pbf \
+  --index sparse_file_array,.geologkit-osm/japan-nodes.idx
+.geologkit-osm/venv/bin/python scripts/osm/build-spatial-graphs.py \
+  --database .geologkit-osm/japan-spatial.sqlite \
+  --coverage-poly .geologkit-osm/japan.poly \
+  --output .geologkit-osm/r2-national
+python3 scripts/osm/publish-spatial-graphs.py .geologkit-osm/r2-national \
+  --bucket geologkit-prod-exports --jobs 4
+```
+
+Confirm the publisher checksum and matching extract boundary before staging. The local index may be restarted with the same source bytes; region builds keep completed grid-cell progress. The publisher checks local manifests, uses `cf` dry-run for each mutation, verifies immutable graph bytes, merges existing cell manifests, and then uploads and verifies the cells. Run one publisher at a time per target dataset.
+
+On 2026-12-20, the spatial pipeline indexed the public Tokyo extract (279,069 eligible ways and 1,645 restrictions). It emitted two bounded Tokyo Bay East graphs spanning two spatial cells; all four objects were added to the private production R2 and read back byte-for-byte. The national Geofabrik PBF download completed and matched its official MD5. Nationwide graph generation and publication are separate from source acquisition.

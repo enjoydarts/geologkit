@@ -10,7 +10,7 @@ const device = '00000000-0000-4000-8000-000000000001';
 const otherDevice = '00000000-0000-4000-8000-000000000002';
 const token = 'a'.repeat(43);
 
-async function fixture() {
+async function fixture(before: [number, number] = [139, 35]) {
   const sqlite = new DatabaseSync(':memory:');
   const migrations = resolve(import.meta.dirname, '../migrations');
   for (const file of readdirSync(migrations).sort())
@@ -100,7 +100,7 @@ async function fixture() {
         }),
       );
   };
-  record('before', 1000, 'boot-1', 'ok', [139, 35]);
+  record('before', 1000, 'boot-1', 'ok', before);
   record('fail', 150000, 'boot-1', 'timeout');
   record('after', 300000, 'boot-1', 'ok', [139.001, 35]);
   return { sqlite, request, objects };
@@ -162,6 +162,56 @@ const graph = {
 };
 
 describe('owner route recovery jobs', () => {
+  it('automatically selects a bounded sharded graph across a cell boundary and keeps provenance', async () => {
+    const { sqlite, request, objects } = await fixture([138.9999, 35]);
+    try {
+      const datasetId = seedDataset(objects, {
+        ...graph,
+        provenance: { ...graph.provenance, dataset_id: 'fixture-osm-v1' },
+      });
+      // The public 0.05-degree spatial index includes every intersecting rectangle.
+      objects.set('roads/osm/v2/cells/2780_700.json', objects.get('roads/osm/v1/catalog.json')!);
+      objects.delete('roads/osm/v1/catalog.json');
+      const response = await request(
+        `/api/devices/${device}/route-recovery/jobs`,
+        'owner-token',
+        'POST',
+        {
+          from_ms: 0,
+          to_ms: 500000,
+          mode: 'road_vehicle',
+          automatic: true,
+        },
+      );
+      expect(response.status).toBe(200);
+      const result = (await response.json()) as any;
+      expect(result.gaps[0].reconstruction_state).toBe('accepted');
+      expect(JSON.parse(result.gaps[0].provenance_json)).toMatchObject({
+        dataset_id: datasetId,
+        source_sha256: 'a'.repeat(64),
+      });
+      const unavailable = await request(
+        `/api/devices/${device}/route-recovery/jobs`,
+        'owner-token',
+        'POST',
+        {
+          from_ms: 0,
+          to_ms: 500000,
+          mode: 'walking',
+          automatic: true,
+        },
+      );
+      expect(unavailable.status).toBe(200);
+      const missing = (await unavailable.json()) as any;
+      expect(missing.gaps[0].reconstruction_state).toBe('unresolved');
+      expect(JSON.parse(missing.gaps[0].reconstruction_reason_codes)).toContain(
+        'dataset_coverage_incomplete',
+      );
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('loads a private catalog graph by content hash and returns its provenance to the owner', async () => {
     const { sqlite, request, objects } = await fixture();
     try {

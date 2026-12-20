@@ -9,7 +9,7 @@
   let recoveryStatus = $state('');
   let recoveryError = $state('');
   let recoveryMode = $state('road_vehicle');
-  let selectedDatasetId = $state('');
+  let selectedDatasetId = $state('auto');
   const compatibleDatasets = $derived(
     (data.datasets ?? []).filter((item: any) => item.mode === recoveryMode),
   );
@@ -62,10 +62,11 @@
             from_ms: data.from,
             to_ms: data.to,
             mode: recoveryMode,
-            ...(selectedDatasetId &&
-            compatibleDatasets.some((item: any) => item.dataset_id === selectedDatasetId)
-              ? { dataset_id: selectedDatasetId }
-              : {}),
+            ...(selectedDatasetId === 'auto'
+              ? { automatic: true }
+              : compatibleDatasets.some((item: any) => item.dataset_id === selectedDatasetId)
+                ? { dataset_id: selectedDatasetId }
+                : {}),
           }),
         },
       );
@@ -73,6 +74,9 @@
       if (!response.ok) throw new Error(result.message ?? '復旧評価を開始できませんでした。');
       recoveryGaps = result.gaps ?? [];
       recoveryStatus = `評価完了 · 欠測区間 ${result.job?.gap_count ?? 0} 件 · 推定距離は計測距離に含めていません。`;
+      if (String(result.job?.reason_codes ?? '').includes('automatic_search_limit')) {
+        recoveryStatus += ' 一部の区間は自動検索の処理上限に達しました。';
+      }
     } catch (error) {
       recoveryError = String(error).replace(/^Error: /, '');
     } finally {
@@ -87,6 +91,8 @@
         provider_unavailable: 'ローカル道路網が未指定',
         incomplete_candidate_search: '道路網の範囲が不完全',
         dataset_coverage_incomplete: '道路データの対象範囲外',
+        dataset_graph_unavailable: '道路データを取得できませんでした',
+        automatic_search_limit: '自動検索の処理上限',
         dataset_boundary_alternative: '道路データの範囲外に別経路の可能性があるため保留',
         no_candidates: '候補ルートなし',
         no_plausible_candidates: '妥当な候補なし',
@@ -170,7 +176,8 @@
       <label>
         ローカル道路データセット
         <select bind:value={selectedDatasetId}>
-          <option value="">自動選択なし（未解決のまま）</option>
+          <option value="auto">自動選択（登録済みの地域データ）</option>
+          <option value="">道路データを使用しない</option>
           {#each compatibleDatasets as dataset (dataset.dataset_id)}
             <option value={dataset.dataset_id}>
               {dataset.dataset_id} · {dataset.provenance.dataset_version}
@@ -186,6 +193,8 @@
             · 検索範囲に制限あり
           {/if}
         </p>
+      {:else if selectedDatasetId === 'auto'}
+        <p class="muted">公開OSM道路データから欠測区間ごとに対象地域を選択します。</p>
       {:else if compatibleDatasets.length === 0}
         <p class="muted">
           このモードに対応するローカル道路データセットはありません。外部サービスには問い合わせません。

@@ -16,6 +16,11 @@ const day = 86400000;
 const DATASET_CATALOG_KEY = 'roads/osm/v1/catalog.json';
 const MAX_CATALOG_BYTES = 256 * 1024;
 const MAX_GRAPH_BYTES = 2 * 1024 * 1024;
+const MAX_AUTO_CELLS = 8;
+const MAX_AUTO_GRAPHS = 8;
+// Twenty cells per degree. Catalogues are public geometry stored privately in R2.
+const autoCellKey = ([lon, lat]: [number, number]) =>
+  `roads/osm/v2/cells/${Math.floor(lon * 20)}_${Math.floor(lat * 20)}.json`;
 const datasetId = /^[a-z0-9][a-z0-9._-]{0,119}$/;
 const sha256Hex = /^[a-f0-9]{64}$/;
 const bad = (c: Context, status: 400 | 404 | 409 | 413 | 422 | 503, code: string) =>
@@ -194,10 +199,10 @@ async function readR2Bytes(
   return bytes;
 }
 
-async function loadDatasetCatalog(c: Context) {
+async function loadDatasetCatalog(c: Context, key = DATASET_CATALOG_KEY) {
   if (!c.env.EXPORTS) return null;
   try {
-    const object = await c.env.EXPORTS.get(DATASET_CATALOG_KEY);
+    const object = await c.env.EXPORTS.get(key);
     const bytes = await readR2Bytes(object, MAX_CATALOG_BYTES);
     if (!bytes) return null;
     const parsed = catalogSchema.safeParse(
@@ -276,9 +281,15 @@ const jobSchema = z
     mode: z.enum(['road_vehicle', 'walking', 'rail', 'ferry', 'unknown']),
     graph: graphSchema.optional(),
     dataset_id: z.string().regex(datasetId).optional(),
+    automatic: z.boolean().optional(),
   })
   .superRefine((input, context) => {
-    if (input.graph && input.dataset_id)
+    if (
+      Number(Boolean(input.graph)) +
+        Number(Boolean(input.dataset_id)) +
+        Number(Boolean(input.automatic)) >
+      1
+    )
       context.addIssue({
         code: 'custom',
         path: ['dataset_id'],
@@ -551,16 +562,16 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
     input.to_ms > Date.now() + day
   )
     return bad(c, 422, 'invalid_range');
-  let graph = input.graph;
-  let selectedDataset: RoadDataset | null = null;
+  let jobGraph = input.graph;
+  let jobDataset: RoadDataset | null = null;
   if (input.dataset_id) {
     const datasets = await loadDatasetCatalog(c);
     if (!datasets) return bad(c, 503, 'dataset_catalog_unavailable');
-    selectedDataset = datasets.find((item) => item.dataset_id === input.dataset_id) ?? null;
-    if (!selectedDataset) return bad(c, 404, 'dataset_not_found');
-    if (selectedDataset.mode !== input.mode) return bad(c, 422, 'dataset_mode_mismatch');
-    graph = (await loadRoadGraph(c, selectedDataset)) ?? undefined;
-    if (!graph) return bad(c, 503, 'dataset_graph_unavailable');
+    jobDataset = datasets.find((item) => item.dataset_id === input.dataset_id) ?? null;
+    if (!jobDataset) return bad(c, 404, 'dataset_not_found');
+    if (jobDataset.mode !== input.mode) return bad(c, 422, 'dataset_mode_mismatch');
+    jobGraph = (await loadRoadGraph(c, jobDataset)) ?? undefined;
+    if (!jobGraph) return bad(c, 503, 'dataset_graph_unavailable');
   }
   const rows = await c.env.DB.prepare(
     "SELECT record_id,observed_at_ms,boot_id,time_quality,payload_json FROM telemetry_records WHERE device_id=? AND kind='location' AND observed_at_ms>=? AND observed_at_ms<? ORDER BY observed_at_ms,record_id LIMIT 10001",
@@ -578,22 +589,23 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
       from: input.from_ms,
       to: input.to_ms,
       mode: input.mode,
-      graph: selectedDataset
+      ...(input.automatic ? { automatic: true } : {}),
+      graph: jobDataset
         ? {
-            graph_sha256: selectedDataset.graph_sha256,
-            source_sha256: selectedDataset.source_sha256,
-            bounds: selectedDataset.bounds,
-            incomplete_reasons: selectedDataset.incomplete_reasons ?? [],
+            graph_sha256: jobDataset.graph_sha256,
+            source_sha256: jobDataset.source_sha256,
+            bounds: jobDataset.bounds,
+            incomplete_reasons: jobDataset.incomplete_reasons ?? [],
           }
-        : graph
-          ? await digest(JSON.stringify(graph))
+        : jobGraph
+          ? await digest(JSON.stringify(jobGraph))
           : null,
       ids: rows.results.map((row) => row.record_id),
     }),
   );
-  const graphFingerprint =
-    selectedDataset?.graph_sha256 ?? (graph ? await digest(JSON.stringify(graph)) : 'none');
-  const jobId = `routejob-${fingerprint.slice(0, 40)}`;
+  const jobGraphFingerprint =
+    jobDataset?.graph_sha256 ?? (jobGraph ? await digest(JSON.stringify(jobGraph)) : 'none');
+
   const now = Date.now();
   const failed = records.filter(
     ({ data }) => data?.method === 'gnss' && ['no_fix', 'timeout', 'error'].includes(data?.status),
@@ -676,6 +688,10 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
   }
   const reasonCodes = failed.length ? [] : ['no_failed_gnss_records'];
   if (withoutAnchor) reasonCodes.push('failed_gnss_without_prior_anchor');
+  const autoCells = new Map<string, RoadDataset[]>();
+  const autoGraphs = new Map<string, Graph | null>();
+  const legacyDatasets = input.automatic ? ((await loadDatasetCatalog(c)) ?? []) : [];
+  const autoFingerprints: string[] = [];
   let reconstructionCount = 0;
   let acceptedCount = 0;
   for (const gapId of gapIds) {
@@ -699,6 +715,72 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
     if (!before || !after) continue;
     before.deviceId = id;
     after.deviceId = id;
+    let graph = jobGraph;
+    let selectedDataset = jobDataset;
+    let graphFingerprint = jobGraphFingerprint;
+    let autoReason: string | null = null;
+    if (input.automatic && (input.mode === 'road_vehicle' || input.mode === 'walking')) {
+      const cells: RoadDataset[] = [];
+      let cellLimitReached = false;
+      for (const key of new Set([autoCellKey(before.coordinate), autoCellKey(after.coordinate)])) {
+        let cell = autoCells.get(key);
+        if (!cell && autoCells.size < MAX_AUTO_CELLS) {
+          cell = (await loadDatasetCatalog(c, key)) ?? [];
+          autoCells.set(key, cell);
+        }
+        if (cell) cells.push(...cell);
+        else cellLimitReached = true;
+      }
+      const candidates = [...legacyDatasets, ...cells].filter(
+        (item) =>
+          item.mode === input.mode &&
+          anchorCovered(before, item.bounds) &&
+          anchorCovered(after, item.bounds),
+      );
+      // Prefer complete coverage, then the widest margin to the rectangle edge.
+      const margin = (item: RoadDataset) =>
+        Math.min(
+          ...[before, after].map(({ coordinate: [lon, lat] }) =>
+            Math.min(
+              lon - item.bounds[0],
+              lat - item.bounds[1],
+              item.bounds[2] - lon,
+              item.bounds[3] - lat,
+            ),
+          ),
+        );
+      candidates.sort(
+        (a, b) =>
+          Number(Boolean(a.incomplete_reasons?.length)) -
+            Number(Boolean(b.incomplete_reasons?.length)) ||
+          margin(b) - margin(a) ||
+          a.dataset_id.localeCompare(b.dataset_id),
+      );
+      selectedDataset = candidates[0] ?? null;
+      if (selectedDataset) {
+        graphFingerprint = selectedDataset.graph_sha256;
+        const graphKey = graphObjectKey(selectedDataset.dataset_id, selectedDataset.graph_sha256);
+        if (!autoGraphs.has(graphKey) && autoGraphs.size < MAX_AUTO_GRAPHS) {
+          autoGraphs.set(graphKey, await loadRoadGraph(c, selectedDataset));
+        }
+        graph = autoGraphs.get(graphKey) ?? undefined;
+        if (!graph)
+          autoReason = autoGraphs.has(graphKey)
+            ? 'dataset_graph_unavailable'
+            : 'automatic_search_limit';
+      } else {
+        autoReason = cellLimitReached ? 'automatic_search_limit' : 'dataset_coverage_incomplete';
+      }
+      // A selected graph, its coverage, and the unavailability reason all form
+      // part of the revision, so a newly published cell can resolve an old gap.
+      autoFingerprints.push(
+        JSON.stringify([gapId, graphFingerprint, selectedDataset ?? null, autoReason]),
+      );
+    }
+    if (autoReason === 'automatic_search_limit') {
+      if (!reasonCodes.includes(autoReason)) reasonCodes.push(autoReason);
+      continue;
+    }
     const provider = graph
       ? {
           findCandidates: () =>
@@ -711,13 +793,15 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
       !selectedDataset ||
       (anchorCovered(before, selectedDataset.bounds) &&
         anchorCovered(after, selectedDataset.bounds));
-    let evaluation = !datasetCoverageOkay
-      ? {
-          state: 'unresolved' as const,
-          reasonCodes: ['dataset_coverage_incomplete'],
-          candidateCount: 0,
-        }
-      : evaluateRouteGap({ before, after, mode: input.mode, provider });
+    let evaluation = autoReason
+      ? { state: 'unresolved' as const, reasonCodes: [autoReason], candidateCount: 0 }
+      : !datasetCoverageOkay
+        ? {
+            state: 'unresolved' as const,
+            reasonCodes: ['dataset_coverage_incomplete'],
+            candidateCount: 0,
+          }
+        : evaluateRouteGap({ before, after, mode: input.mode, provider });
     if (
       selectedDataset &&
       evaluation.state === 'accepted' &&
@@ -747,7 +831,10 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
               }
             : {}),
         }
-      : { provider: 'disabled' };
+      : {
+          provider: input.automatic ? 'automatic' : 'disabled',
+          ...(autoReason ? { reason: autoReason } : {}),
+        };
     const inputFingerprint = await digest(
       JSON.stringify({
         before: before.recordId,
@@ -809,6 +896,10 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
     reconstructionCount++;
     if (state === 'accepted') acceptedCount++;
   }
+  const finalFingerprint = input.automatic
+    ? await digest(JSON.stringify([fingerprint, autoFingerprints]))
+    : fingerprint;
+  const jobId = `routejob-${finalFingerprint.slice(0, 40)}`;
   await c.env.DB.prepare(
     `INSERT OR IGNORE INTO route_recovery_job(id,owner_id,device_id,from_ms,to_ms,mode,input_fingerprint,state,reason_codes,gap_count,reconstruction_count,created_at_ms)
      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -820,7 +911,7 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
       input.from_ms,
       input.to_ms,
       input.mode,
-      fingerprint,
+      finalFingerprint,
       acceptedCount === gapIds.length && gapIds.length
         ? 'complete'
         : acceptedCount
