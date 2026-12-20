@@ -160,7 +160,10 @@ export class SoracomProvider implements SoracomDailyProvider {
       try {
         response = await this.fetcher(`${BASES[endpoint]}${path}`, {
           ...init,
-          redirect: 'error',
+          // Workers before compatibility date 2026-12-22 reject "error"
+          // before sending the request. Manual mode prevents credential
+          // forwarding and the callers reject non-successful responses.
+          redirect: 'manual',
           signal: AbortSignal.timeout(15000),
         });
       } catch (error) {

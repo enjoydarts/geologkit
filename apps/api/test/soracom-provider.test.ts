@@ -37,6 +37,8 @@ describe('SoracomProvider', () => {
     expect(f.calls).toHaveLength(2);
     const [a, s] = f.calls;
     expect(a.init.method).toBe('POST');
+    expect(a.init.redirect).toBe('manual');
+    expect(s.init.redirect).toBe('manual');
     expect(a.init.body).toBe(
       JSON.stringify({ authKeyId: 'key-id', authKey: 'secret', tokenTimeoutSeconds: 86400 }),
     );
@@ -52,6 +54,15 @@ describe('SoracomProvider', () => {
       'X-Soracom-Token': 'returned-token',
     });
     expect(JSON.stringify(s.init)).not.toContain('secret');
+  });
+  it('does not follow authentication redirects or forward credentials', async () => {
+    const f = fixture(() => response({}, 302, { Location: 'https://untrusted.invalid' }));
+    await expect(f.provider.getDaily('sim', DAY, DAY * 2)).rejects.toMatchObject({
+      code: 'authentication_failed',
+      detail: 'auth_http_302',
+    });
+    expect(f.calls).toHaveLength(1);
+    expect(f.calls[0].init.redirect).toBe('manual');
   });
   it('calls the default Workers fetch with its global receiver', async () => {
     const calls: string[] = [];
