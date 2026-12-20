@@ -224,6 +224,21 @@ routes.post('/api/devices/:id/archives', async (c) => {
     verifiedObject.customMetadata?.sha256 !== sha256
   )
     return bad(c, 503, 'archive_object_verification_failed');
+  const storedObject = await c.env.EXPORTS.get(objectKey);
+  if (!storedObject || storedObject.size !== compressed.byteLength)
+    return bad(c, 503, 'archive_object_verification_failed');
+  let storedBytes: Uint8Array;
+  try {
+    storedBytes = new Uint8Array(await storedObject.arrayBuffer());
+  } catch {
+    return bad(c, 503, 'archive_object_verification_failed');
+  }
+  if (
+    storedBytes.byteLength !== compressed.byteLength ||
+    storedBytes.byteLength > MAX_ARCHIVE_BYTES ||
+    (await hashBytes(storedBytes)) !== sha256
+  )
+    return bad(c, 503, 'archive_object_verification_failed');
   const observedTimes = selected.map((row) => row.observed_at_ms ?? row.received_at_ms);
   const now = Date.now();
   const statements = [
@@ -395,14 +410,22 @@ routes.post('/api/archives/:id/restore', async (c) => {
   if (parsed.data.confirm !== true) return bad(c, 422, 'restore_confirmation_required');
   if (collisions) return bad(c, 409, 'restore_record_collision');
   const lastCheck = await c.env.DB.prepare(
-    'SELECT id,verified_sha256,collision_count FROM archive_restore_checks WHERE owner_id=? AND segment_id=? ORDER BY verified_at_ms DESC LIMIT 1',
+    'SELECT id,verified_sha256,collision_count,verified_at_ms FROM archive_restore_checks WHERE owner_id=? AND segment_id=? ORDER BY verified_at_ms DESC,rowid DESC LIMIT 1',
   )
     .bind(c.get('ownerId'), manifest.id)
-    .first<{ id: string; verified_sha256: string; collision_count: number }>();
+    .first<{
+      id: string;
+      verified_sha256: string;
+      collision_count: number;
+      verified_at_ms: number;
+    }>();
+  const restoreNow = Date.now();
   if (
     !lastCheck ||
     lastCheck.verified_sha256 !== manifest.sha256 ||
-    lastCheck.collision_count !== 0
+    lastCheck.collision_count !== 0 ||
+    lastCheck.verified_at_ms > restoreNow ||
+    lastCheck.verified_at_ms < restoreNow - 24 * 60 * 60 * 1000
   )
     return bad(c, 409, 'restore_dry_run_required');
   const missingEntries = [];
@@ -449,9 +472,32 @@ routes.post('/api/archives/:id/restore', async (c) => {
         ).bind(manifest.device_id, entry.record_id, manifest.id),
       );
     }
-    const restoreBatch = await c.env.DB.batch(statements);
+    let restoreBatch: D1Result[];
+    try {
+      restoreBatch = await c.env.DB.batch(statements);
+    } catch (error) {
+      const reason = String(error);
+      if (reason.includes('record_id_collision') || reason.includes('archived_record_tombstone'))
+        return bad(c, 409, 'restore_record_collision');
+      throw error;
+    }
     for (let index = 1; index < restoreBatch.length; index += 3)
       if ((restoreBatch[index]?.meta?.changes ?? 0) > 0) restoredCount++;
+  }
+  // Recheck the complete segment after all bounded batches. A row could race
+  // into D1 after the preflight reads; INSERT OR IGNORE must never make that
+  // look like a successful restore when its digest differs.
+  for (let offset = 0; offset < entries.length; offset += 50) {
+    const chunk = entries.slice(offset, offset + 50) as any[];
+    const slots = chunk.map(() => '?').join(',');
+    const raw = await c.env.DB.prepare(
+      `SELECT record_id,digest FROM telemetry_records WHERE device_id=? AND record_id IN (${slots})`,
+    )
+      .bind(manifest.device_id, ...chunk.map((entry) => entry.record_id))
+      .all<{ record_id: string; digest: string }>();
+    const rawById = new Map(raw.results.map((row) => [row.record_id, row.digest]));
+    if (chunk.some((entry) => rawById.get(entry.record_id) !== entry.source_digest))
+      return bad(c, 409, 'restore_postcondition_failed');
   }
   await c.env.DB.prepare(
     "INSERT OR IGNORE INTO archive_audit_events(id,owner_id,device_id,segment_id,action,created_at_ms) VALUES(?,?,?,?, 'restore_completed',?)",
@@ -520,7 +566,7 @@ routes.post('/api/archives/:id/prune', async (c) => {
     routeAnchors += Number(result?.count ?? 0);
   }
   const lastCheck = await c.env.DB.prepare(
-    'SELECT verified_sha256,collision_count,missing_count,verified_at_ms FROM archive_restore_checks WHERE owner_id=? AND segment_id=? ORDER BY verified_at_ms DESC LIMIT 1',
+    'SELECT verified_sha256,collision_count,missing_count,verified_at_ms FROM archive_restore_checks WHERE owner_id=? AND segment_id=? ORDER BY verified_at_ms DESC,rowid DESC LIMIT 1',
   )
     .bind(c.get('ownerId'), manifest.id)
     .first<{

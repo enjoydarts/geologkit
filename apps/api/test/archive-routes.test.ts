@@ -34,6 +34,7 @@ async function fixture() {
   sqlite
     .prepare('INSERT INTO devices(id,owner_id,name,token_hash,created_at_ms) VALUES (?,?,?,?,?)')
     .run(device, 'owner', 'archive-test', await digest(token), 0);
+  let beforeBatch: (() => void) | null = null;
   const DB = {
     prepare(sql: string) {
       return {
@@ -50,6 +51,8 @@ async function fixture() {
       };
     },
     async batch(statements: Array<{ execute: () => { meta: { changes: number | bigint } } }>) {
+      beforeBatch?.();
+      beforeBatch = null;
       sqlite.exec('BEGIN');
       try {
         const results = statements.map((statement) => statement.execute());
@@ -62,6 +65,7 @@ async function fixture() {
     },
   };
   const objects = new Map<string, { body: Uint8Array; customMetadata?: Record<string, string> }>();
+  const controls = { corruptRead: false };
   const EXPORTS = {
     async put(key: string, body: Uint8Array, options: { customMetadata?: Record<string, string> }) {
       objects.set(key, { body: new Uint8Array(body), customMetadata: options.customMetadata });
@@ -73,7 +77,14 @@ async function fixture() {
     async get(key: string) {
       const item = objects.get(key);
       return item
-        ? { size: item.body.byteLength, arrayBuffer: async () => item.body.slice().buffer }
+        ? {
+            size: item.body.byteLength,
+            arrayBuffer: async () => {
+              const body = item.body.slice();
+              if (controls.corruptRead && body.length) body[0] ^= 0xff;
+              return body.buffer;
+            },
+          }
         : null;
     },
   };
@@ -96,7 +107,15 @@ async function fixture() {
       },
       env,
     );
-  return { sqlite, request, objects };
+  return {
+    sqlite,
+    request,
+    objects,
+    controls,
+    setBeforeBatch(callback: () => void) {
+      beforeBatch = callback;
+    },
+  };
 }
 
 function archivedRecord(id: string, time: number, kind: 'location' | 'health') {
@@ -161,6 +180,27 @@ function createHashForTest(payload: string) {
 }
 
 describe('private raw archive segments', () => {
+  it('verifies actual stored R2 bytes before committing a D1 manifest', async () => {
+    const { sqlite, request, controls } = await fixture();
+    try {
+      insertRecord(sqlite, archivedRecord('corrupt-storage', DAY + 1000, 'location'));
+      controls.corruptRead = true;
+      const response = await request(`/api/devices/${device}/archives`, 'owner-token', 'POST', {
+        day_ms: DAY,
+      });
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ code: 'archive_object_verification_failed' });
+      expect(sqlite.prepare('SELECT count(*) AS n FROM archived_segments').get()).toMatchObject({
+        n: 0,
+      });
+      expect(
+        sqlite.prepare('SELECT count(*) AS n FROM archived_segment_records').get(),
+      ).toMatchObject({ n: 0 });
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('writes verified daily segments and creates a separate generation for late arrivals', async () => {
     const { sqlite, request, objects } = await fixture();
     try {
@@ -251,6 +291,17 @@ describe('private raw archive segments', () => {
         missing_count: 2,
         collision_count: 0,
       });
+      sqlite
+        .prepare('UPDATE archive_restore_checks SET verified_at_ms=? WHERE id=?')
+        .run(Date.now() - 24 * 60 * 60 * 1000 - 1, check.restore_check_id);
+      const staleCheck = await request(restorePath, 'owner-token', 'POST', {
+        dry_run: false,
+        confirm: true,
+      });
+      expect(staleCheck.status).toBe(409);
+      expect(await staleCheck.json()).toMatchObject({ code: 'restore_dry_run_required' });
+      const freshCheck = await request(restorePath, 'owner-token', 'POST', { dry_run: true });
+      expect((await freshCheck.json()).safe_to_restore).toBe(true);
       const restored = await request(restorePath, 'owner-token', 'POST', {
         dry_run: false,
         confirm: true,
@@ -390,6 +441,65 @@ describe('private raw archive segments', () => {
         await request(prunePath, 'owner-token', 'POST', { dry_run: true })
       ).json();
       expect(repeatDryRun).toMatchObject({ eligible: false, matching_raw_count: 0 });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('does not report a successful restore when a conflicting row races into D1', async () => {
+    const { sqlite, request, setBeforeBatch } = await fixture();
+    try {
+      const location = archivedRecord('restore-race', DAY + 1000, 'location');
+      insertRecord(sqlite, location);
+      const archive = await (
+        await request(`/api/devices/${device}/archives`, 'owner-token', 'POST', { day_ms: DAY })
+      ).json();
+      sqlite
+        .prepare('DELETE FROM telemetry_records WHERE device_id=? AND record_id=?')
+        .run(device, location.id);
+      const restorePath = `/api/archives/${archive.segment.id}/restore`;
+      await request(restorePath, 'owner-token', 'POST', { dry_run: true });
+      const conflict = canonical({ ...location, data: { ...location.data, lat: 36 } });
+      setBeforeBatch(() => {
+        sqlite
+          .prepare(
+            'INSERT INTO archive_restore_allowlist(owner_id,device_id,record_id,segment_id) VALUES(?,?,?,?)',
+          )
+          .run('owner', device, location.id, archive.segment.id);
+        sqlite
+          .prepare(
+            'INSERT INTO telemetry_records(device_id,record_id,kind,observed_at_ms,received_at_ms,boot_id,monotonic_ms,time_quality,digest,payload_json) VALUES(?,?,?,?,?,?,?,?,?,?)',
+          )
+          .run(
+            device,
+            location.id,
+            location.kind,
+            location.observed_at_ms,
+            location.observed_at_ms,
+            location.boot_id,
+            location.monotonic_ms,
+            location.time_quality,
+            createHashForTest(canonical(location)),
+            canonical(location),
+          );
+        sqlite
+          .prepare(
+            'UPDATE telemetry_records SET digest=?,payload_json=? WHERE device_id=? AND record_id=?',
+          )
+          .run(createHashForTest(conflict), conflict, device, location.id);
+      });
+      const response = await request(restorePath, 'owner-token', 'POST', {
+        dry_run: false,
+        confirm: true,
+      });
+      const responseBody = await response.text();
+      expect(response.status, responseBody).toBe(409);
+      expect(responseBody).toContain('restore_record_collision');
+      expect(
+        sqlite
+          .prepare('SELECT digest FROM telemetry_records WHERE device_id=? AND record_id=?')
+          .get(device, location.id),
+      ).toMatchObject({ digest: createHashForTest(conflict) });
     } finally {
       sqlite.close();
     }
