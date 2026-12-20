@@ -17,9 +17,16 @@ import { routeRecoveryRoutes } from './route-recovery-routes';
 import { archiveRoutes } from './archive-routes';
 import { firmwareReleaseRoutes } from './firmware-releases';
 import { japaneseReverseGeocodeRoutes } from './reverse-geocode-japanese';
+import { mcpAuthRoutes } from './mcp-auth';
+import type { OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 
 export type Env = {
   DB: D1Database;
+  OAUTH_KV?: KVNamespace;
+  OAUTH_PROVIDER?: OAuthHelpers;
+  MCP_ENABLED?: string;
+  MCP_PUBLIC_ORIGIN?: string;
+  MCP_APP_ORIGIN?: string;
   EXPORTS?: R2Bucket;
   ACCESS_JWKS?: string;
   ACCESS_ISSUER?: string;
@@ -451,4 +458,5 @@ app.route('/', invoiceRoutes);
 app.route('/', passkeyOwnerRoutes);
 app.route('/', firmwareReleaseRoutes);
 app.route('/', japaneseReverseGeocodeRoutes);
+app.route('/', mcpAuthRoutes);
 export default app;

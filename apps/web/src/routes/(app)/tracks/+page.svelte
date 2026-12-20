@@ -106,6 +106,14 @@
     <p class="muted">GNSS・Wi-Fi・cell の測位記録</p>
     <h2>移動履歴</h2>
   </div>
+  {#if data.device}
+    <a
+      class="globe-link"
+      href={`/tracks/3d?device=${encodeURIComponent(data.device)}&date=${encodeURIComponent(data.date)}`}
+    >
+      3Dで表示
+    </a>
+  {/if}
 </section>
 <form class="filter" method="GET">
   <input type="hidden" name="device" value={data.device ?? ''} /><label>
@@ -251,6 +259,12 @@
   }
   .dataset-attribution {
     overflow-wrap: anywhere;
+  }
+  .globe-link {
+    padding: 9px 12px;
+    border: 1px solid var(--glk-border);
+    border-radius: var(--glk-radius-sm);
+    text-decoration: none;
   }
   .recovery-gaps {
     display: grid;

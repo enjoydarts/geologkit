@@ -80,6 +80,21 @@ for (const item of configurations) {
     fail(`could not read tracked base config for ${item.app}`);
   }
   const production = parseSecret(item.secretName);
+  if (item.app === 'api' && process.env.GEOLOGKIT_MCP_KV_ID) {
+    const id = process.env.GEOLOGKIT_MCP_KV_ID;
+    required(/^[0-9a-f]{32}$/i.test(id), 'GEOLOGKIT_MCP_KV_ID must contain a KV namespace ID');
+    mask(id);
+    production.kv_namespaces = [
+      ...(production.kv_namespaces ?? []).filter((binding) => binding.binding !== 'OAUTH_KV'),
+      { binding: 'OAUTH_KV', id },
+    ];
+    production.vars = {
+      ...production.vars,
+      MCP_ENABLED: 'true',
+      MCP_PUBLIC_ORIGIN: 'https://api.geologkit.com',
+      MCP_APP_ORIGIN: 'https://app.geologkit.com',
+    };
+  }
   validate(item.app, production, item);
   results.push({ ...item, config: { ...base, env: { production } } });
 }

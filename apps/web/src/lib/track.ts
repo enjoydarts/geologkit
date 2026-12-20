@@ -9,11 +9,13 @@ export type LocationRecord = {
     accuracy_m?: number | null;
     speed_mps?: number | null;
     altitude_m?: number | null;
+    altitude_datum?: 'ellipsoid' | 'orthometric' | 'unknown';
+    altitude_accuracy_m?: number | null;
   };
 };
-export function segments(records: LocationRecord[]) {
-  const paths: [number, number][][] = [];
-  let path: [number, number][] = [];
+export function recordSegments(records: LocationRecord[]) {
+  const paths: LocationRecord[][] = [];
+  let path: LocationRecord[] = [];
   let prev: LocationRecord | undefined;
   const flush = () => {
     if (path.length > 1) paths.push(path);
@@ -42,11 +44,16 @@ export function segments(records: LocationRecord[]) {
         (prev.data.accuracy_m != null && prev.data.accuracy_m > 100))
     )
       flush();
-    path.push([lon, lat]);
+    path.push(r);
     prev = r;
   }
   flush();
   return paths;
+}
+export function segments(records: LocationRecord[]) {
+  return recordSegments(records).map((path) =>
+    path.map((r) => [r.data.lon!, r.data.lat!] as [number, number]),
+  );
 }
 /** Split valid paths by positioning method without joining across failures, stale gaps, or poor fixes. */
 export function segmentsByMethod(records: LocationRecord[]) {

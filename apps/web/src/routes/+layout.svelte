@@ -26,7 +26,11 @@
     selected ? `${href}?device=${encodeURIComponent(selected.id)}` : href;
   const heading = $derived(
     links.find((item) => item.href === page.url.pathname)?.label ??
-      (page.url.pathname.startsWith('/devices') ? 'デバイス' : 'ログイン'),
+      (page.url.pathname.startsWith('/tracks/')
+        ? '移動履歴'
+        : page.url.pathname.startsWith('/devices')
+          ? 'デバイス'
+          : 'ログイン'),
   );
 
   onMount(() => {

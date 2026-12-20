@@ -18,7 +18,7 @@
         body: JSON.stringify({ challenge_id, credential }),
       });
       if (!result.ok) throw Error('Passkeyを確認できませんでした。');
-      window.location.href = '/';
+      window.location.href = data.returnTo;
     } catch (e) {
       status = e instanceof Error ? e.message : 'ログインできませんでした。';
       busy = false;

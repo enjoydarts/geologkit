@@ -41,12 +41,12 @@ const proxy: RequestHandler = async (event) => {
   const local = localApi(event);
   const binding = platform?.env?.API as { fetch: typeof fetch } | undefined;
   let upstream: Response;
-  if (binding)
+  if (local)
+    upstream = await fetch(new URL(path, local.url), { method: request.method, headers, body });
+  else if (binding)
     upstream = await binding.fetch(
       new Request(`https://geologkit-api${path}`, { method: request.method, headers, body }),
     );
-  else if (local)
-    upstream = await fetch(new URL(path, local.url), { method: request.method, headers, body });
   else
     return new Response(
       JSON.stringify({
