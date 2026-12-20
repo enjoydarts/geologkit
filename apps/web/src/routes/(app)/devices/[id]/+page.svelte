@@ -2,7 +2,27 @@
   let { data } = $props();
   let s = $derived(data.summary);
   let health = $derived(s?.health?.data);
-  let settings = $derived(s?.config);
+  type DeviceConfig = {
+    version: number;
+    mode: string;
+    automatic_enabled: boolean;
+    gps_interval_s: number;
+    env_interval_s: number;
+    upload_interval_s: number;
+    fallback_cooldown_s: number;
+    daily_fallback_budget: number;
+    monthly_fallback_budget: number;
+    applied_version: number | null;
+    applied_at_ms: number | null;
+    ack_status: string | null;
+    ack_version: number | null;
+    ack_reason: string | null;
+  };
+  let configValue = $state<DeviceConfig | null>(null);
+  let configDeviceId = $state<string | null>(null);
+  let settings = $derived(
+    configDeviceId === s?.id && configValue ? configValue : (s?.config as DeviceConfig | undefined),
+  );
   let status = $state('');
   let busy = $state(false);
   let rotateBusy = $state(false);
@@ -27,6 +47,33 @@
     { value: 'silent', label: 'Silent', description: '消灯。ボタン短押しで状態確認' },
     { value: 'debug', label: 'Debug', description: '詳細な動作状態表示' },
   ];
+  const configPresets: Record<string, [number, number, number]> = {
+    normal_moving: [30, 60, 300],
+    stationary: [1800, 300, 1800],
+    high_accuracy: [5, 30, 60],
+    eco_moving: [300, 300, 900],
+    low_power: [3600, 900, 3600],
+    usb_power: [5, 30, 60],
+  };
+  const intervalFields = [
+    ['gps_interval_s', '測位間隔 (秒)', 5, 86400],
+    ['env_interval_s', '環境間隔 (秒)', 5, 86400],
+    ['upload_interval_s', '送信間隔 (秒)', 60, 3600],
+    ['fallback_cooldown_s', '測位支援クールダウン (秒)', 60, 86400],
+  ] as const;
+  function selectConfigMode(event: Event) {
+    const form = (event.currentTarget as HTMLSelectElement).form;
+    const preset = configPresets[(event.currentTarget as HTMLSelectElement).value];
+    if (!form || !preset) return;
+    for (const [name, value] of [
+      ['gps_interval_s', preset[0]],
+      ['env_interval_s', preset[1]],
+      ['upload_interval_s', preset[2]],
+    ] as const) {
+      const input = form.elements.namedItem(name);
+      if (input instanceof HTMLInputElement) input.value = String(value);
+    }
+  }
   const ledState = $derived(
     (ledDeviceId === s?.id ? led : null) ?? (data.led as LedSettings | null),
   );
@@ -74,6 +121,52 @@
         }
       } catch {
         // A transient read error should not interrupt the pending status check.
+      } finally {
+        inFlight = false;
+      }
+    };
+    const timer = window.setInterval(refresh, 15_000);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  });
+  $effect(() => {
+    const deviceId = s?.id;
+    const current = settings;
+    if (
+      !deviceId ||
+      !current ||
+      busy ||
+      current.applied_version === current.version ||
+      (current.ack_version === current.version && current.ack_status === 'failed')
+    )
+      return;
+    const version = current.version;
+    const controller = new AbortController();
+    let inFlight = false;
+    const refresh = async () => {
+      if (inFlight || document.visibilityState !== 'visible') return;
+      inFlight = true;
+      try {
+        const response = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/config`, {
+          signal: controller.signal,
+        });
+        if (!response.ok || controller.signal.aborted) return;
+        const latest = (await response.json()) as DeviceConfig;
+        if (controller.signal.aborted || s?.id !== deviceId || busy || latest.version < version)
+          return;
+        configDeviceId = deviceId;
+        configValue = latest;
+        if (latest.version > version) {
+          status = '設定が更新されました。最新の設定を表示しています。';
+        } else if (latest.ack_version === version && latest.ack_status === 'failed') {
+          status = `端末への反映に失敗しました${latest.ack_reason ? `：${latest.ack_reason}` : ''}。`;
+        } else if (latest.applied_version === version) {
+          status = '端末に反映されました。';
+        }
+      } catch {
+        // Keep the last known state during transient polling failures.
       } finally {
         inFlight = false;
       }
@@ -159,16 +252,18 @@
     if (!s || !settings) return;
     busy = true;
     status = '';
+    const settingsDeviceId = s.id;
     const form = new FormData(e.currentTarget as HTMLFormElement);
     try {
       const body = {
         mode: String(form.get('mode')),
+        automatic_enabled: form.get('automatic_enabled') === 'on',
         gps_interval_s: Number(form.get('gps_interval_s')),
         env_interval_s: Number(form.get('env_interval_s')),
         upload_interval_s: Number(form.get('upload_interval_s')),
         fallback_cooldown_s: Number(form.get('fallback_cooldown_s')),
-        daily_fallback_budget: Number(form.get('daily_fallback_budget')),
-        monthly_fallback_budget: Number(form.get('monthly_fallback_budget')),
+        daily_fallback_budget: settings.daily_fallback_budget,
+        monthly_fallback_budget: settings.monthly_fallback_budget,
       };
       const r = await fetch(`/api/devices/${s.id}/config`, {
         method: 'PUT',
@@ -181,6 +276,11 @@
             ? '設定が変更されました。再読み込みしてください。'
             : '設定値を確認してください。',
         );
+      const saved = (await r.json()) as DeviceConfig;
+      if (s?.id === settingsDeviceId) {
+        configDeviceId = settingsDeviceId;
+        configValue = saved;
+      }
       status = '保存しました。端末への反映待ちです。';
     } catch (e) {
       status = String(e).replace(/^Error: /, '');
@@ -224,6 +324,15 @@
       {settings?.version ?? '—'} / 反映 {settings?.applied_version ?? '—'}
     </b>
   </div>
+  {#if settings}<div class="status-row">
+      <span>端末設定の状態</span><b>
+        {settings.ack_version === settings.version && settings.ack_status === 'failed'
+          ? `適用失敗${settings.ack_reason ? `：${settings.ack_reason}` : ''}`
+          : settings.applied_version === settings.version
+            ? '反映済み'
+            : '反映待ち'}
+      </b>
+    </div>{/if}
   <div class="status-row"><span>未送信ログ</span><b>{health?.queue_pending ?? '—'} 件</b></div>
   <div class="status-row">
     <span>端末認証</span><b>
@@ -303,16 +412,35 @@
   </section>{/if}
 {#if settings}<form class="panel export-form" onsubmit={save}>
     <label>
-      モード<select name="mode" value={settings.mode}>
-        {#each ['normal_moving', 'stationary', 'high_accuracy', 'low_power', 'usb_power'] as m}<option
+      動作モード<select name="mode" value={settings.mode} onchange={selectConfigMode}>
+        {#each ['normal_moving', 'stationary', 'high_accuracy', 'eco_moving', 'low_power', 'usb_power'] as m}<option
             value={m}
           >
             {m}
           </option>{/each}
       </select>
-    </label>{#each [['gps_interval_s', '測位間隔 (秒)'], ['env_interval_s', '環境間隔 (秒)'], ['upload_interval_s', '送信間隔 (秒)'], ['fallback_cooldown_s', '測位支援クールダウン (秒)'], ['daily_fallback_budget', '日次上限'], ['monthly_fallback_budget', '月次上限']] as [key, label]}<label>
-        {label}<input name={key} type="number" min="0" value={settings[key]} required />
-      </label>{/each}<button class="primary" disabled={busy}>設定を保存</button>
+    </label>
+    <label class="automatic-setting">
+      <input name="automatic_enabled" type="checkbox" checked={settings.automatic_enabled} />
+      <span>
+        <b>自動省電力を有効にする</b><small>
+          電池状態に応じた節電を有効にします。端末側の安全制御は常に優先されます。
+        </small>
+      </span>
+    </label>
+    {#each intervalFields as [key, label, min, max]}<label>
+        {label}<input name={key} type="number" {min} {max} value={settings[key]} required />
+      </label>{/each}
+    <div class="legacy-budget">
+      <b>nRF Cloud予算の旧表示項目</b>
+      <p>
+        この端末設定値はクラウド利用を制限しません。実際の予算警告は
+        <a href="/settings/integrations/nrf-cloud">nRF Cloud連携設定</a>で管理します。
+      </p>
+      <div class="status-row"><span>旧日次値</span><b>{settings.daily_fallback_budget}</b></div>
+      <div class="status-row"><span>旧月次値</span><b>{settings.monthly_fallback_budget}</b></div>
+    </div>
+    <button class="primary" disabled={busy}>設定を保存</button>
     <p role="status" class="muted">{status}</p>
   </form>{/if}
 
@@ -368,5 +496,36 @@
   }
   .led-settings .status-row + .status-row {
     margin-top: 12px;
+  }
+  .automatic-setting {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 16px;
+    border: 1px solid var(--glk-border);
+    border-radius: var(--glk-radius-sm);
+  }
+  .automatic-setting input {
+    width: auto;
+    margin: 3px 0 0;
+  }
+  .automatic-setting span {
+    display: grid;
+    gap: 6px;
+  }
+  .automatic-setting small {
+    color: var(--glk-muted);
+  }
+  .legacy-budget {
+    padding: 14px 16px;
+    color: var(--glk-muted);
+    background: var(--glk-sunken);
+    border-radius: var(--glk-radius-sm);
+  }
+  .legacy-budget p {
+    margin: 8px 0 12px;
+  }
+  .legacy-budget .status-row + .status-row {
+    margin-top: 8px;
   }
 </style>

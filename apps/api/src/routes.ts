@@ -32,6 +32,7 @@ const deviceConfigRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }
 const day = 86400000;
 const defaults = {
   mode: 'normal_moving',
+  automatic_enabled: false,
   gps_interval_s: 30,
   env_interval_s: 60,
   upload_interval_s: 300,
@@ -41,10 +42,18 @@ const defaults = {
 };
 const configSchema = z
   .strictObject({
-    mode: z.enum(['normal_moving', 'stationary', 'high_accuracy', 'low_power', 'usb_power']),
+    mode: z.enum([
+      'normal_moving',
+      'stationary',
+      'high_accuracy',
+      'eco_moving',
+      'low_power',
+      'usb_power',
+    ]),
+    automatic_enabled: z.boolean().default(false),
     gps_interval_s: z.number().int().min(5).max(86400),
     env_interval_s: z.number().int().min(5).max(86400),
-    upload_interval_s: z.number().int().min(30).max(86400),
+    upload_interval_s: z.number().int().min(60).max(3600),
     fallback_cooldown_s: z.number().int().min(60).max(86400),
     daily_fallback_budget: z.number().int().min(0).max(40),
     monthly_fallback_budget: z.number().int().min(0).max(1200),
@@ -54,6 +63,7 @@ const configSchema = z
       v.daily_fallback_budget <= v.monthly_fallback_budget &&
       (v.gps_interval_s >= 10 || ['high_accuracy', 'usb_power'].includes(v.mode)),
   );
+const configPollSchema = z.strictObject({});
 const err = (c: Context, status: 400 | 404 | 409 | 412 | 422 | 503, code: string) =>
   c.json({ code, message: code, request_id: crypto.randomUUID() }, status);
 async function own(c: Context, id: string) {
@@ -77,7 +87,7 @@ async function config(c: Context, id: string) {
     }>();
   return {
     version: row?.version ?? 1,
-    ...(row ? JSON.parse(row.config_json) : defaults),
+    ...(row ? { ...defaults, ...JSON.parse(row.config_json) } : defaults),
     applied_version: row?.applied_version ?? null,
     applied_at_ms: row?.applied_at_ms ?? null,
     ack_status: row?.ack_status ?? null,
@@ -1224,6 +1234,13 @@ deviceConfigRoutes.get('/v1/devices/:id/config', async (c) => {
   c.header('ETag', etag(row.version));
   if (c.req.header('If-None-Match') === etag(row.version)) return c.body(null, 304);
   return c.json(row);
+});
+// Device JWTs bind the HTTP method and raw body. Keep GET above for legacy
+// clients, and offer the authenticated POST shape used by production firmware.
+deviceConfigRoutes.post('/v1/devices/:id/config', async (c) => {
+  const parsed = configPollSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return err(c, 422, 'invalid_config_poll');
+  return c.json(await config(c, c.req.param('id')));
 });
 const ackSchema = z.strictObject({
   version: z.number().int().positive(),

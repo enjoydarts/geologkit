@@ -37,7 +37,7 @@ int gl_device_identity_nonce(char out[33])
 }
 
 int gl_device_identity_http_token(const char *device_uuid, const char *api_suffix,
-				  const char *body, size_t body_len,
+				  const char *method, const char *body, size_t body_len,
 				  char token[GL_DEVICE_IDENTITY_JWT_MAX + 1])
 {
 	uint8_t digest[32];
@@ -47,7 +47,8 @@ int gl_device_identity_http_token(const char *device_uuid, const char *api_suffi
 	if (rc) return rc;
 	rc = gl_device_identity_nonce(nonce);
 	if (rc) return rc;
-	int len = snprintf(audience, sizeof(audience), "geologkit:POST:/%s:%s:%s", api_suffix, hash, nonce);
+	if (!method || (strcmp(method, "POST") && strcmp(method, "GET"))) return -EINVAL;
+	int len = snprintf(audience, sizeof(audience), "geologkit:%s:/%s:%s:%s", method, api_suffix, hash, nonce);
 	if (len < 0 || (size_t)len >= sizeof(audience)) return -EMSGSIZE;
 	return gl_device_identity_jwt_generate(device_uuid, audience, 120, token, GL_DEVICE_IDENTITY_JWT_MAX + 1);
 }

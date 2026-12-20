@@ -28,6 +28,8 @@ enum gl_lte_api_path {
 	GL_LTE_API_LED_CONFIG,
 	GL_LTE_API_LED_ACK,
 	GL_LTE_API_IDENTITY,
+	GL_LTE_API_DEVICE_CONFIG,
+	GL_LTE_API_DEVICE_CONFIG_ACK,
 };
 
 enum gl_lte_stage {

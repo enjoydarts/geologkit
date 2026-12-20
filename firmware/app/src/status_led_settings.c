@@ -12,6 +12,7 @@
 
 #define LED_RECORD_ID 0x4C45U
 #define LED_RECORD_MAGIC 0x474C4C31U
+#define DEVICE_CONFIG_RECORD_ID 0x4346U
 
 struct led_record { uint32_t magic, version, mode; };
 static struct nvs_fs led_fs;
@@ -106,6 +107,20 @@ int gl_led_settings_init(uint8_t partition_id)
 uint32_t gl_led_settings_version(void)
 {
 	return (uint32_t)atomic_get(&applied_version);
+}
+
+int gl_device_config_record_read(void *record, size_t size)
+{
+	if (!storage_ready || !record || !size) return -EINVAL;
+	ssize_t n = nvs_read(&led_fs, DEVICE_CONFIG_RECORD_ID, record, size);
+	return n < 0 ? (int)n : (n == (ssize_t)size ? 0 : -EILSEQ);
+}
+
+int gl_device_config_record_write(const void *record, size_t size)
+{
+	if (!storage_ready || !record || !size) return -EINVAL;
+	ssize_t n = nvs_write(&led_fs, DEVICE_CONFIG_RECORD_ID, record, size);
+	return n < 0 || (n != 0 && n != (ssize_t)size) ? -EIO : 0;
 }
 
 int gl_led_settings_apply(uint32_t version, enum gl_status_led_mode mode)

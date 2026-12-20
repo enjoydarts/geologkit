@@ -152,6 +152,23 @@ describe('modem device identity authentication', () => {
       expect((await request(`/v1/devices/${deviceId}${suffix}`, jwt)).status).toBe(200);
       expect((await request(`/v1/devices/${deviceId}${suffix}`, jwt)).status).toBe(401);
 
+      const pollBody = new TextEncoder().encode('{}');
+      const pollJwt = await tokenFor(
+        credential.privateKey,
+        'POST',
+        '/config',
+        pollBody,
+        'abababababababababababababababab',
+      );
+      const poll = await request(`/v1/devices/${deviceId}/config`, pollJwt, 'POST', {});
+      expect(poll.status).toBe(200);
+      expect(await poll.json()).toMatchObject({
+        version: 1,
+        mode: 'normal_moving',
+        automatic_enabled: false,
+        upload_interval_s: 300,
+      });
+
       const body = new TextEncoder().encode('{"mode":"low_power"}');
       const bodyJwt = await tokenFor(
         credential.privateKey,

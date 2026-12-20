@@ -24,6 +24,9 @@ extern void gl_motion_telemetry_start(const gl_batch_encoder *encoder);
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED)
 #include "status_led_settings.h"
 #include <pm_config.h>
+#if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+#include "device_config.h"
+#endif
 #endif
 
 #define SAMPLE_PERIOD_SECONDS 60
@@ -63,6 +66,12 @@ static gl_power_policy_result power_policy = {
     .gnss_allowed = true,
     .upload_allowed = true,
 };
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED) && defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+static struct gl_device_config active_remote_config = {
+    .mode = "normal_moving", .gps_interval_s = 30,
+    .env_interval_s = 60, .upload_interval_s = 300,
+};
+#endif
 static double power_current_sum_ma;
 static uint32_t power_current_sample_count;
 static int64_t power_window_start_ms;
@@ -130,19 +139,45 @@ static void power_record_source_sample(const gl_power_data *power, int64_t sampl
 
 static void power_apply_policy(gl_health *health)
 {
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED) && defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+    gl_device_config_get(&active_remote_config);
+#endif
     gl_power_policy_input input = {
 #if defined(CONFIG_GEOLOGKIT_ADAPTIVE_POWER)
         .automatic_enabled = true,
 #else
         .automatic_enabled = false,
 #endif
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED) && defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+        .requested_mode = active_remote_config.mode,
+#else
         .requested_mode = "normal_moving",
+#endif
         .soc_known = health->power.has_soc_pct,
         .soc_pct = health->power.soc_pct,
     };
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED) && defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+    input.automatic_enabled = active_remote_config.automatic_enabled;
+#endif
     gl_power_policy_result next;
     if (gl_power_policy_update(&power_policy_state, &input, &next) != 0) return;
     power_policy = next;
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED) && defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+    /* Keep manual schedules tied to the device config. The existing power
+     * policy still overrides these values for low and critical battery. */
+    if (!power_policy.automatic_override && strcmp(active_remote_config.mode, "usb_power") == 0 &&
+        !(health->power.enabled && strcmp(health->power.power_source, "usb") == 0)) {
+        power_policy.effective_mode = "normal_moving";
+        power_policy.mode_reason = "usb_power_unavailable";
+        power_policy.gnss_interval_s = 30;
+        power_policy.environment_interval_s = 60;
+        power_policy.upload_interval_s = 300;
+    } else if (!power_policy.automatic_override) {
+        power_policy.gnss_interval_s = active_remote_config.gps_interval_s;
+        power_policy.environment_interval_s = active_remote_config.env_interval_s;
+        power_policy.upload_interval_s = active_remote_config.upload_interval_s;
+    }
+#endif
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
     gl_autonomous_set_power_policy(power_policy.upload_interval_s, power_policy.upload_allowed,
         health->power.enabled && strcmp(health->power.power_source, "usb") == 0);
@@ -587,6 +622,9 @@ int main(void)
     printk("GEOLOGKIT_MOTION_PROBE {\"event\":\"main_started\"}\n");
 #endif
     const uint64_t boot_nonce = ((uint64_t)sys_rand32_get() << 32) | sys_rand32_get();
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED) && defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+    if (gl_device_config_init() != 0) printk("GEOLOGKIT_CONFIG {\"status\":\"storage_error\"}\n");
+#endif
     gl_batch_encoder encoder = {
         .boot_nonce = boot_nonce,
         .sequence = 0,
@@ -602,7 +640,7 @@ int main(void)
     fuel_gauge_ready = initialize_fuel_gauge();
     if (!fuel_gauge_ready) printk("Fuel gauge unavailable; battery percentage will be omitted\n");
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
-    (void)gl_autonomous_init();
+    (void)gl_autonomous_init(boot_nonce);
 #endif
 
     uint32_t seconds_until_report = 0;

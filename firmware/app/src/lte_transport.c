@@ -162,6 +162,8 @@ int gl_lte_transport_post(const struct gl_lte_request *request,
 	case GL_LTE_API_LED_CONFIG: api_suffix = "led-config"; break;
 	case GL_LTE_API_LED_ACK: api_suffix = "led-config-ack"; break;
 	case GL_LTE_API_IDENTITY: api_suffix = "identity"; break;
+	case GL_LTE_API_DEVICE_CONFIG: api_suffix = "config"; break;
+	case GL_LTE_API_DEVICE_CONFIG_ACK: api_suffix = "config-ack"; break;
 	default: return -EINVAL;
 	}
 	if (request->identity_auth && request->api_path == GL_LTE_API_IDENTITY) return -EPERM;
@@ -328,7 +330,7 @@ int gl_lte_transport_post(const struct gl_lte_request *request,
 #if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
 	char identity_token[GL_DEVICE_IDENTITY_JWT_MAX + 1] = {0};
 	if (request->identity_auth) {
-		err = gl_device_identity_http_token(request->device_uuid, api_suffix,
+		err = gl_device_identity_http_token(request->device_uuid, api_suffix, "POST",
 			request->batch_json, request->batch_len, identity_token);
 		/* LTE network time can arrive after attach, particularly after a cold boot. */
 		if (err == -ETIME) err = -EAGAIN;

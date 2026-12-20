@@ -26,6 +26,7 @@
 #endif
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED)
 #include "led_remote_sync.h"
+#include "device_config.h"
 #include "status_led.h"
 #endif
 #if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
@@ -87,10 +88,14 @@ static atomic_t gnss_needs_fallback;
 static bool location_fallback_ready;
 K_MSGQ_DEFINE(groundfix_results, sizeof(gl_location), 1, 4);
 static bool cloud_grant_ready;
+static int64_t device_config_fallback_ms;
 #endif
 static char active_trial[GL_TQ_ID_MAX + 1];
 static int64_t trial_deadline;
 static uint64_t server_time_ms;
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+static uint64_t active_boot_nonce;
+#endif
 static int64_t server_time_uptime_ms;
 static gl_network_data last_network;
 static uint32_t network_failures;
@@ -101,8 +106,13 @@ K_MUTEX_DEFINE(trial_lock);
 K_MUTEX_DEFINE(clock_lock);
 K_SEM_DEFINE(queue_initialized, 0, 1);
 
-int gl_autonomous_init(void)
+int gl_autonomous_init(uint64_t boot_nonce)
 {
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+    active_boot_nonce = boot_nonce;
+#else
+    ARG_UNUSED(boot_nonce);
+#endif
     int rc = gl_telemetry_queue_init(&queue, PM_GEOLOGKIT_QUEUE_ID);
     queue_ready = rc == 0;
     int trial_rc = gl_telemetry_queue_init(&trial_queue, PM_GEOLOGKIT_TRIAL_QUEUE_ID);
@@ -639,6 +649,13 @@ static void try_groundfix(const struct gl_provision_snapshot *provision)
         return;
     }
     if (!atomic_get(&gnss_needs_fallback) || !k_msgq_num_free_get(&groundfix_results)) return;
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+    struct gl_device_config local_config;
+    gl_device_config_get(&local_config);
+    int64_t now_ms = k_uptime_get();
+    if (device_config_fallback_ms && now_ms - device_config_fallback_ms <
+        (int64_t)local_config.fallback_cooldown_s * 1000) return;
+#endif
     if (meter && meter->last_groundfix_utc_s && utc_s >= meter->last_groundfix_utc_s &&
         utc_s - meter->last_groundfix_utc_s < GL_CUB_FALLBACK_COOLDOWN_S) return;
     if (!meter || !meter->grant_valid || utc_s >= meter->grant.expires_at_utc_s ||
@@ -653,6 +670,9 @@ static void try_groundfix(const struct gl_provision_snapshot *provision)
     char attempt_id[GL_CUB_ATTEMPT_ID_MAX + 1];
     int rc = gl_cloud_store_reserve(GL_CUB_METER_GROUNDFIX, utc_s, attempt_id);
     if (rc) return;
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+    device_config_fallback_ms = k_uptime_get();
+#endif
     meter = gl_cloud_store_meter(GL_CUB_METER_GROUNDFIX);
     /* Commit a device-scoped reservation to the organization ledger before SDK I/O. */
     rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id, "reserved");
@@ -814,6 +834,8 @@ static void uplink_worker(void *a, void *b, void *c)
         if (!rc && gl_provision_is_started() && atomic_get(&power_upload_allowed)) enroll_identity(&provision);
 #endif
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED)
+        if (!rc && !provision.trial_only && gl_provision_is_started() && atomic_get(&power_upload_allowed))
+            (void)gl_device_config_remote_sync(&provision, &response, active_boot_nonce);
         if (!rc && !provision.trial_only && gl_provision_is_started() && atomic_get(&power_upload_allowed))
             (void)gl_led_remote_sync(&provision, &response);
 #endif
