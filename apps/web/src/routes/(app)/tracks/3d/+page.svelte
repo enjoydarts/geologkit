@@ -30,7 +30,7 @@
     </label>
     <button class="primary">表示</button>
   </form>
-  {#if next}<p>表示上限1,000件です。<a href={next}>次の記録を表示</a></p>{/if}
+  {#if next}<p>表示上限に達しました。<a href={next}>次の記録を表示</a></p>{/if}
   {#if data.error}<p role="alert">{data.error}</p>{/if}
 </section>
 {#if data.device}

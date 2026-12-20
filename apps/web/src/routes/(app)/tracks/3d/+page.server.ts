@@ -25,6 +25,40 @@ async function page(
   return (await response.json()) as { records: SensorRecord[]; next_cursor: string | null };
 }
 
+// An entire normal-cadence day spans more than 1,000 raw records.
+// Keep every successful measured point up to the display limit and retain one
+// failure marker for each gap, so a later measurement cannot bridge it.
+async function locationPages(
+  fetcher: typeof fetch,
+  path: string,
+  from: number,
+  to: number,
+  cursor?: string,
+) {
+  const points: TrackPoint[] = [];
+  let nextCursor = cursor ?? null,
+    valid = 0;
+  for (let index = 0; index < 4; index++) {
+    const result = await page(fetcher, path, from, to, nextCursor ?? undefined);
+    const records = result.records as unknown as TrackPoint[];
+    const successful = (record: TrackPoint) =>
+      record.data.status === 'ok' &&
+      record.observed_at_ms !== null &&
+      Number.isFinite(record.data.lat) &&
+      Number.isFinite(record.data.lon);
+    const count = records.filter(successful).length;
+    if (index > 0 && valid + count > 1000) break;
+    for (const record of records) {
+      if (successful(record) || !points.length || successful(points[points.length - 1]))
+        points.push(record);
+    }
+    valid += count;
+    nextCursor = result.next_cursor;
+    if (!nextCursor || valid >= 1000) break;
+  }
+  return { records: points, next_cursor: nextCursor };
+}
+
 function associate(
   points: TrackPoint[],
   samples: SensorRecord[],
@@ -84,7 +118,7 @@ export const load: PageServerLoad = async ({ fetch, url, parent }) => {
   try {
     const cursor = url.searchParams.get('cursor') ?? undefined;
     const [locations, env, health, recovery] = await Promise.all([
-      page(fetch, path + '/locations', from, to, cursor),
+      locationPages(fetch, path + '/locations', from, to, cursor),
       page(fetch, path + '/environment', from, to).catch(() => null),
       page(fetch, path + '/health', from, to).catch(() => null),
       fetch(path + '/route-recovery/gaps?from=' + from + '&to=' + to)

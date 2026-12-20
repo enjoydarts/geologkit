@@ -35,6 +35,14 @@ const mountain = records.map((record, i) => ({
         }
       : record.data,
 }));
+const sparse = [0, 1, 2, 3, 4].map((n) => ({
+  id: `sparse-${n}`,
+  observed_at_ms: base + n * 60000,
+  data:
+    n === 2 || n === 4
+      ? { method: 'gnss', status: 'no_fix' }
+      : { method: 'gnss', status: 'ok', lat: 35.68 + n * 0.001, lon: 139.76 + n * 0.001 },
+}));
 const api = createServer((req, res) => {
   res.setHeader('content-type', 'application/json');
   if (req.url === '/api/devices')
@@ -43,13 +51,25 @@ const api = createServer((req, res) => {
         devices: [
           { id: 'synthetic-device', name: 'Synthetic city' },
           { id: 'synthetic-mountain', name: 'Synthetic mountain' },
+          { id: 'synthetic-sparse', name: 'Synthetic sparse' },
         ],
       }),
     );
+  if (req.url.includes('synthetic-sparse') && req.url.includes('/locations')) {
+    const second = new URL(req.url, 'http://127.0.0.1').searchParams.has('cursor');
+    return res.end(
+      JSON.stringify({
+        records: second ? sparse.slice(3) : sparse.slice(0, 3),
+        next_cursor: second ? null : 'synthetic-next',
+      }),
+    );
+  }
   const value = req.url.includes('/locations')
-    ? req.url.includes('synthetic-mountain')
-      ? mountain
-      : records
+    ? req.url.includes('synthetic-sparse')
+      ? sparse
+      : req.url.includes('synthetic-mountain')
+        ? mountain
+        : records
     : req.url.includes('/environment')
       ? records.map((r, i) => ({
           observed_at_ms: r.observed_at_ms,
@@ -176,6 +196,72 @@ try {
   assert.equal(await page.locator('.cesium-widget canvas').count(), 1);
   console.log('MOUNTAIN_STATUS', await page.locator('.map-wrap .status').innerText());
   assert.equal(liveTiles.ion, 0);
+  await page.goto('http://127.0.0.1:4178/tracks/3d?device=synthetic-sparse&date=2026-12-20', {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.locator('.route-overlay').waitFor();
+  await page.getByRole('button', { name: '全経路' }).click();
+  await page.getByText('● 有効測位 3件 · 連続区間 1件').waitFor();
+  assert.equal(
+    await page
+      .getByRole('combobox')
+      .filter({ has: page.locator('option[value="track"]') })
+      .inputValue(),
+    'track',
+  );
+  await page
+    .locator('.map-wrap .status')
+    .filter({ hasText: /^3D地図 · / })
+    .waitFor({ timeout: 45000 });
+  assert.equal(
+    await page
+      .getByRole('combobox')
+      .filter({ has: page.locator('option[value="ground"]') })
+      .inputValue(),
+    'ground',
+  );
+  const overlay = page.locator('.route-overlay');
+  await page.waitForFunction(
+    () => {
+      const c = document.querySelector('.route-overlay');
+      if (!c) return false;
+      const pixels = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      return pixels.some((v, i) => i % 4 === 3 && v > 0);
+    },
+    {},
+    { timeout: 10000 },
+  );
+  const hasColor = await overlay.evaluate((canvas) => {
+    const ctx = canvas.getContext('2d');
+    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    for (let i = 0; i < pixels.length; i += 4)
+      if (
+        pixels[i + 3] > 0 &&
+        (pixels[i] > pixels[i + 1] * 1.3 || pixels[i + 2] > pixels[i + 1] * 1.3)
+      )
+        return true;
+    return false;
+  });
+  assert.ok(hasColor, 'foreground route overlay should contain visible colored pixels');
+  await page.screenshot({ path: '/tmp/geologkit-3d-sparse-visible.png', fullPage: true });
+  await page.getByRole('checkbox', { name: '軌跡を前面表示' }).uncheck();
+  await page.waitForFunction(() => {
+    const c = document.querySelector('.route-overlay');
+    if (!c) return false;
+    return !c
+      .getContext('2d')
+      .getImageData(0, 0, c.width, c.height)
+      .data.some((v) => v > 0);
+  });
+  assert.equal(
+    await overlay.evaluate((canvas) =>
+      canvas
+        .getContext('2d')
+        .getImageData(0, 0, canvas.width, canvas.height)
+        .data.some((v) => v > 0),
+    ),
+    false,
+  );
 } finally {
   await browser?.close();
   child.kill('SIGTERM');

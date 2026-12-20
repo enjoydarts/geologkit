@@ -5,7 +5,7 @@
   import { geoidModelName, geoidModelSource, loadGeoidModel, type GeoidModel } from '$lib/geoid';
 
   type Point = LocationRecord & { temperature_c?: number; rsrp_dbm?: number };
-  type ColorMode = 'altitude' | 'speed' | 'temperature' | 'signal';
+  type ColorMode = 'track' | 'altitude' | 'speed' | 'temperature' | 'signal';
   type CesiumApi = typeof import('@cesium/engine');
   let {
     points,
@@ -14,6 +14,7 @@
     date,
   }: { points: Point[]; estimates: [number, number][][]; device: string; date: string } = $props();
   let host: HTMLDivElement;
+  let overlay: HTMLCanvasElement;
   let C: CesiumApi;
   let viewer: import('@cesium/engine').CesiumWidget;
   let terrain: import('@cesium/engine').CustomHeightmapTerrainProvider;
@@ -34,7 +35,9 @@
     playbackRate = $state(1),
     cursor = $state(0);
   let altitudeMode = $state<'ground' | 'raw' | 'comparison'>('ground');
-  let colorMode = $state<ColorMode>('altitude');
+  let colorMode = $state<ColorMode>('track');
+  let emphasize = $state(true);
+  const trackColor = '#ff2865';
   let exaggeration = $state(1);
   let terrainSample = $state<Awaited<ReturnType<typeof sampleGsiElevation>>>(null);
   let terrainLoading = $state(false);
@@ -56,6 +59,7 @@
   const hasAltitude = (p: LocationRecord) =>
     typeof p.data.altitude_m === 'number' && Number.isFinite(p.data.altitude_m);
   function value(p: Point, mode: ColorMode): number | null {
+    if (mode === 'track') return null;
     const raw =
       mode === 'altitude'
         ? p.data.altitude_m
@@ -72,6 +76,7 @@
   const minColor = $derived(colorValues.length ? Math.min(...colorValues) : 0);
   const maxColor = $derived(colorValues.length ? Math.max(...colorValues) : 1);
   const units: Record<ColorMode, string> = {
+    track: '',
     altitude: 'm',
     speed: 'm/s',
     temperature: '°C',
@@ -94,7 +99,139 @@
     const n = model?.height(p.data.lat!, p.data.lon!) ?? null;
     return n === null ? null : p.data.altitude_m! + n;
   }
+  function routeColor(point: Point, color = colorMode) {
+    if (color === 'track') return C.Color.fromCssColorString(trackColor);
+    const metric = value(point, color);
+    return metric === null
+      ? C.Color.fromCssColorString('#a8a8a8')
+      : C.Color.fromHsl(
+          0.65 *
+            (1 -
+              Math.max(0, Math.min(1, (metric - minColor) / Math.max(0.001, maxColor - minColor)))),
+          0.9,
+          0.53,
+        );
+  }
+
+  // The foreground guide reprojects only recorded locations and the existing
+  // quality-filtered segments. It does not create a connection across a gap.
+  // This separate canvas is deliberately visible through buildings and terrain.
+  function drawOverlay() {
+    if (!viewer || viewer.isDestroyed() || !overlay) return;
+    const width = host.clientWidth,
+      height = host.clientHeight;
+    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    if (
+      overlay.width !== Math.round(width * ratio) ||
+      overlay.height !== Math.round(height * ratio)
+    ) {
+      overlay.width = Math.round(width * ratio);
+      overlay.height = Math.round(height * ratio);
+    }
+    const context = overlay.getContext('2d');
+    if (!context) return;
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.clearRect(0, 0, width, height);
+    if (!emphasize || !fixes.length || width === 0 || height === 0) return;
+    const scene = viewer.scene;
+    const Cartesian3 = C.Cartesian3;
+    const Cartographic = C.Cartographic;
+    const projection = (point: LocationRecord, groundOnly = false) => {
+      const cartographic = Cartographic.fromDegrees(point.data.lon!, point.data.lat!);
+      const raw = altitudeMode === 'raw' && !groundOnly ? ellipsoid(point) : null;
+      if (altitudeMode === 'raw' && !groundOnly && raw === null) return null;
+      const ground = showTerrain ? (scene.globe.getHeight(cartographic) ?? 0) : 0;
+      const position = Cartesian3.fromDegrees(
+        point.data.lon!,
+        point.data.lat!,
+        raw ?? ground * exaggeration + 1,
+      );
+      const direction = Cartesian3.subtract(position, viewer.camera.positionWC, new Cartesian3());
+      if (Cartesian3.dot(direction, viewer.camera.directionWC) <= 0) return null;
+      // Suppress the far hemisphere, even if a high camera can project it
+      // into the same screen region as the near surface.
+      const surfaceNormal = C.Ellipsoid.WGS84.geodeticSurfaceNormalCartographic(cartographic);
+      if (Cartesian3.dot(direction, surfaceNormal) >= 0) return null;
+      const screen = C.SceneTransforms.worldToWindowCoordinates(scene, position);
+      if (!screen || !Number.isFinite(screen.x) || !Number.isFinite(screen.y)) return null;
+      return screen;
+    };
+    const projected = new Map<string, ReturnType<typeof projection>>();
+    for (const point of fixes) projected.set(point.id, projection(point));
+    context.lineJoin = 'round';
+    context.lineCap = 'round';
+    for (const path of paths) {
+      for (let index = 1; index < path.length; index++) {
+        const a = projected.get(path[index - 1].id),
+          b = projected.get(path[index].id);
+        if (!a || !b) continue;
+        context.beginPath();
+        context.moveTo(a.x, a.y);
+        context.lineTo(b.x, b.y);
+        context.lineWidth = 9;
+        context.strokeStyle = 'rgba(15,23,42,0.9)';
+        context.stroke();
+        context.lineWidth = 5;
+        context.strokeStyle = routeColor(path[index] as Point).toCssColorString();
+        context.stroke();
+      }
+    }
+    // Every successful observation remains visible, even if quality or timing
+    // prevents it from forming a continuous line.
+    for (const point of fixes) {
+      const rawMissing = altitudeMode === 'raw' && ellipsoid(point) === null;
+      const at = rawMissing ? projection(point, true) : projected.get(point.id);
+      if (!at) continue;
+      context.beginPath();
+      context.arc(at.x, at.y, rawMissing ? 3 : 3.5, 0, Math.PI * 2);
+      context.fillStyle = rawMissing ? '#a8a8a8' : routeColor(point).toCssColorString();
+      context.fill();
+      context.lineWidth = 1.5;
+      context.strokeStyle = '#fff';
+      context.stroke();
+    }
+    const endpoint = (point: Point, label: string, color: string, offset: number) => {
+      const at = projected.get(point.id) ?? projection(point, true);
+      if (!at) return;
+      context.beginPath();
+      context.arc(at.x, at.y, 7, 0, Math.PI * 2);
+      context.fillStyle = color;
+      context.fill();
+      context.lineWidth = 2.5;
+      context.strokeStyle = '#fff';
+      context.stroke();
+      context.font = 'bold 12px system-ui,sans-serif';
+      context.textAlign = 'center';
+      context.textBaseline = 'middle';
+      const textWidth = context.measureText(label).width + 14;
+      const x = at.x - textWidth / 2,
+        y = at.y + offset - 10;
+      context.fillStyle = '#17263a';
+      context.fillRect(x, y, textWidth, 20);
+      context.fillStyle = '#fff';
+      context.fillText(label, at.x, at.y + offset);
+    };
+    if (fixes.length === 1) endpoint(fixes[0], '測位点', trackColor, -20);
+    else {
+      endpoint(fixes[0], '開始', '#0a8a73', -22);
+      endpoint(fixes[fixes.length - 1], '終了', trackColor, 22);
+    }
+    if (current) {
+      const at = projected.get(current.id) ?? projection(current, true);
+      if (at) {
+        context.beginPath();
+        context.arc(at.x, at.y, 10, 0, Math.PI * 2);
+        context.lineWidth = 3;
+        context.strokeStyle = '#fff';
+        context.stroke();
+        context.lineWidth = 1.5;
+        context.strokeStyle = '#0f2638';
+        context.stroke();
+      }
+    }
+  }
   let fitGeneration = 0;
+  let cachedAnchorHeight: number | null = null;
   let previousExaggeration = 1;
   async function fit() {
     if (!ready || !fixes.length) return;
@@ -111,9 +248,13 @@
       sphere.radius = Math.max(100, sphere.radius);
       viewer.camera.flyToBoundingSphere(sphere, {
         duration,
-        offset: new C.HeadingPitchRange(0, -Math.PI / 4, Math.max(600, sphere.radius * 3)),
+        offset: new C.HeadingPitchRange(0, -Math.PI / 3, Math.max(800, sphere.radius * 4.5)),
       });
     };
+    if (cachedAnchorHeight !== null) {
+      orient(cachedAnchorHeight * exaggeration, 0.6);
+      return;
+    }
     orient(Math.max(4500, ...measured) * exaggeration, 0);
     // Ground height is needed to keep the camera above mountainous terrain.
     // Requests contain only the public DEM tile index, never the raw coordinate.
@@ -126,9 +267,8 @@
     );
     if (generation !== fitGeneration || !viewer || viewer.isDestroyed()) return;
     const ground = terrainHeights.filter((height): height is number => height !== null);
-    const anchorHeight =
-      Math.max(0, ...measured, ...(ground.length ? ground : [9000])) * exaggeration;
-    orient(anchorHeight, 0.6);
+    cachedAnchorHeight = Math.max(0, ...measured, ...(ground.length ? ground : [9000]));
+    orient(cachedAnchorHeight * exaggeration, 0.6);
   }
   function coverage() {
     if (!regions.length || !viewer || !C) return;
@@ -164,10 +304,15 @@
             }),
           ),
           terrainProvider: terrain,
+          skyBox: false,
+          skyAtmosphere: false,
           requestRenderMode: true,
           maximumRenderTimeChange: Infinity,
         });
+        viewer.scene.backgroundColor = C.Color.fromCssColorString('#e5e9ed');
+        viewer.scene.globe.baseColor = C.Color.fromCssColorString('#e5e9ed');
         viewer.scene.globe.depthTestAgainstTerrain = true;
+        viewer.scene.postRender.addEventListener(drawOverlay);
         viewer.scene.globe.tileCacheSize = 64;
         viewer.resolutionScale = Math.min(1, 1 / (window.devicePixelRatio || 1));
         viewer.camera.setView({ destination: C.Cartesian3.fromDegrees(138.7, 35.7, 250000) });
@@ -213,28 +358,23 @@
   $effect(() => {
     if (!ready) return;
     const mode = altitudeMode,
-      color = colorMode,
-      min = minColor,
-      max = maxColor;
+      color = colorMode;
     for (const line of lines) viewer.entities.remove(line);
     lines = [];
     for (const path of paths) {
       for (let i = 1; i < path.length; i++) {
         const a = path[i - 1],
-          b = path[i],
-          v = value(b as Point, color);
+          b = path[i];
         const raw = mode === 'raw';
         const h1 = raw ? ellipsoid(a) : 0,
           h2 = raw ? ellipsoid(b) : 0;
         if (h1 === null || h2 === null) continue;
-        const material =
-          v === null
-            ? C.Color.GRAY
-            : C.Color.fromHsl(
-                0.65 * (1 - Math.max(0, Math.min(1, (v - min) / Math.max(0.001, max - min)))),
-                0.9,
-                0.53,
-              );
+        const lineColor = routeColor(b as Point, color);
+        const material = new C.PolylineOutlineMaterialProperty({
+          color: lineColor,
+          outlineColor: C.Color.fromCssColorString('#17263a'),
+          outlineWidth: 2,
+        });
         lines.push(
           viewer.entities.add({
             polyline: {
@@ -246,9 +386,10 @@
                 b.data.lat!,
                 h2,
               ]),
-              width: 5,
+              width: 8,
               clampToGround: !raw,
               material,
+              ...(raw ? { depthFailMaterial: material } : {}),
             },
           }),
         );
@@ -277,6 +418,13 @@
 
   $effect(() => {
     if (!ready) return;
+    // These are also read by the render event handler when camera / tiles move.
+    drawOverlay();
+    viewer.scene.requestRender();
+  });
+
+  $effect(() => {
+    if (!ready) return;
     viewer.terrainProvider = showTerrain ? terrain : new C.EllipsoidTerrainProvider();
     viewer.scene.verticalExaggeration = exaggeration;
     if (exaggeration > previousExaggeration) void fit();
@@ -297,6 +445,7 @@
       position: C.Cartesian3.fromDegrees(current.data.lon!, current.data.lat!, raw ?? 0),
       point: {
         pixelSize: 12,
+        show: !emphasize,
         color: C.Color.WHITE,
         outlineColor: C.Color.fromCssColorString('#e74475'),
         outlineWidth: 3,
@@ -378,7 +527,11 @@
     </label>
     <label>
       色 <select bind:value={colorMode}>
-        <option value="altitude">高度</option><option value="speed">速度</option>
+        <option value="track">軌跡（強調色）</option><option value="altitude">高度</option><option
+          value="speed"
+        >
+          速度
+        </option>
         <option value="temperature">気温</option><option value="signal">RSRP</option>
       </select>
     </label>
@@ -386,6 +539,7 @@
       全画面
     </button>
     <button class="outline" onclick={fit} disabled={!ready}>全経路</button>
+    <label><input type="checkbox" bind:checked={emphasize} /> 軌跡を前面表示</label>
     <label><input type="checkbox" bind:checked={showTerrain} /> 地形</label>
     <label><input type="checkbox" bind:checked={showBuildings} /> 建物</label>
     {#if estimates.length}<label>
@@ -398,15 +552,29 @@
     </label>
   </div>
   <div class="map-wrap">
-    <div class="map" bind:this={host}></div>
+    <div class="map" bind:this={host}>
+      <canvas class="route-overlay" bind:this={overlay} aria-label="強調軌跡"></canvas>
+    </div>
     <p class="status" role="status">{error || status} · {demStatus} · {buildingStatus}</p>
   </div>
   <div class="legend">
-    <span>{minColor.toFixed(1)} {units[colorMode]}</span><span class="gradient"></span><span>
-      {maxColor.toFixed(1)}
-      {units[colorMode]}
-    </span>
-    <span class="missing">■ 欠損</span>
+    {#if colorMode === 'track'}
+      <span class="track-swatch"></span><span>記録軌跡</span>
+    {:else if colorValues.length}
+      <span>{minColor.toFixed(1)} {units[colorMode]}</span><span class="gradient"></span>
+      <span>{maxColor.toFixed(1)} {units[colorMode]}</span>
+      <span class="missing">■ 欠損</span>
+    {:else}
+      <span class="missing">■ 選択した測定項目の記録なし</span>
+    {/if}
+    <span>● 有効測位 {fixes.length}件 · 連続区間 {paths.length}件</span>
+    {#if fixes.length && !paths.length}<span class="muted">
+        連続軌跡がなく、記録地点を表示しています。
+      </span>{/if}
+    {#if emphasize}<span class="muted">前面表示中（建物・地形による遮蔽を無視）</span>{/if}
+    {#if emphasize && altitudeMode === 'raw' && altitudeValues.length < fixes.length}
+      <span class="muted">高度未取得の測位点は地表に灰色で表示</span>
+    {/if}
   </div>
   <section class="panel timeline">
     <div class="row">
@@ -467,9 +635,10 @@
         />{/if}
     </svg>
     <p>
-      実測高度 {altitudeValues.length}/{fixes.length}点 · {chartMin.toFixed(1)}〜{chartMax.toFixed(
-        1,
-      )} m
+      実測高度 {altitudeValues.length}/{fixes.length}点
+      {#if altitudeValues.length}
+        · {chartMin.toFixed(1)}〜{chartMax.toFixed(1)} m{:else}
+        · 高度記録なし{/if}
     </p>
     {#if current}
       <p>
@@ -540,8 +709,26 @@
     position: absolute;
     inset: 0;
   }
+  .route-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 2;
+  }
+  .track-swatch {
+    display: inline-block;
+    width: 42px;
+    height: 8px;
+    border-radius: 8px;
+    background: #ff2865;
+    border: 1px solid #17263a;
+  }
+
   .status {
     position: absolute;
+    z-index: 3;
     left: 12px;
     top: 12px;
     margin: 0;
