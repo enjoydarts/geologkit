@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs';
 const current = new Date().toISOString().slice(0, 7);
 const now = Date.now();
 const device = 'synthetic-logger';
+const secondDevice = 'synthetic-logger-2';
 let disabled = false;
 let requestedMonths = [];
 function fixture(month) {
@@ -92,7 +93,14 @@ const api = createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   res.setHeader('Content-Type', 'application/json');
   if (url.pathname === '/api/devices')
-    return res.end(JSON.stringify({ devices: [{ id: device, name: 'Synthetic logger' }] }));
+    return res.end(
+      JSON.stringify({
+        devices: [
+          { id: device, name: 'Synthetic logger' },
+          { id: secondDevice, name: 'Synthetic logger 2' },
+        ],
+      }),
+    );
   if (url.pathname.endsWith('/sim-usage')) {
     const month = url.searchParams.get('month') ?? current;
     requestedMonths.push(month);
@@ -101,8 +109,9 @@ const api = createServer((req, res) => {
   if (url.pathname.endsWith('/summary'))
     return res.end(
       JSON.stringify({
-        id: device,
-        name: 'Synthetic logger',
+        id: url.pathname.split('/')[3],
+        name:
+          url.pathname.split('/')[3] === secondDevice ? 'Synthetic logger 2' : 'Synthetic logger',
         health: { data: { battery_pct: 98, cellular_profile_id: 'soracom_air_jp' } },
       }),
     );
@@ -151,6 +160,21 @@ try {
     if (req.url().includes('api.soracom.io')) external.push(req.url());
   });
   await page.goto(`http://127.0.0.1:4189/devices/${device}`);
+  await page.getByRole('heading', { name: '端末情報' }).waitFor();
+  assert.equal(
+    await page.locator('section.sim-usage').count(),
+    0,
+    'SIM panel moved off device details',
+  );
+  await page.getByRole('link', { name: 'SIM通信量' }).click();
+  await page.waitForURL(/\/sim-usage\?device=synthetic-logger$/);
+  const devices = await page.locator('#device-select option').allTextContents();
+  assert.deepEqual(devices, ['Synthetic logger', 'Synthetic logger 2']);
+  await page.waitForLoadState('networkidle');
+  await Promise.all([
+    page.waitForURL(/device=synthetic-logger-2/, { waitUntil: 'load' }),
+    page.getByLabel('表示するデバイス').selectOption(secondDevice),
+  ]);
   const panel = page.locator('section.sim-usage');
   await panel.getByRole('heading', { name: 'SIM通信量' }).waitFor();
   const body = await panel.innerText();
@@ -173,7 +197,10 @@ try {
   );
   await panel.screenshot({ path: '/tmp/geologkit-soracom-mobile.png' });
   await panel.getByRole('link', { name: '前月' }).click();
-  await page.waitForURL(/sim_month=/);
+  await page.waitForURL(
+    /sim_month=.*device=synthetic-logger-2|device=synthetic-logger-2.*sim_month=/,
+  );
+  assert.equal(new URL(page.url()).searchParams.get('device'), secondDevice);
   await panel.getByRole('heading', { name: 'SIM通信量' }).waitFor();
   assert.notEqual(requestedMonths.at(-1), current);
   assert.equal(
@@ -185,7 +212,7 @@ try {
   );
   disabled = true;
   await page.reload();
-  await page.getByRole('heading', { name: '端末情報' }).waitFor();
+  await page.getByText('SIM通信量の同期は無効です。').waitFor();
   assert.equal(await panel.count(), 0);
   assert.equal(external.length, 0);
   console.log('SORACOM desktop/mobile, month navigation and disabled SSR verification passed');

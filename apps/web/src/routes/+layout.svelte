@@ -20,6 +20,7 @@
     { href: '/motion', label: 'モーション', short: '動' },
     { href: '/network', label: '通信', short: '通' },
     { href: '/usage', label: 'クラウド使用量', short: '課' },
+    { href: '/sim-usage', label: 'SIM通信量', short: 'SIM' },
     { href: '/exports', label: 'エクスポート', short: '出' },
     { href: '/archives', label: 'アーカイブ', short: '庫' },
     { href: '/settings/security', label: '認証設定', short: '鍵' },

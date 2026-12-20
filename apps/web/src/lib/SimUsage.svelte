@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { page } from '$app/state';
   type Missing = { field: string; reason: string };
   type Day = {
     day: string;
@@ -66,6 +67,13 @@
     d.setUTCMonth(d.getUTCMonth() + offset);
     return d.toISOString().slice(0, 7);
   };
+  const monthHref = (month: string | null) => {
+    const params = new URLSearchParams(page.url.searchParams);
+    if (month === null) params.delete('sim_month');
+    else params.set('sim_month', month);
+    const query = params.toString();
+    return `${page.url.pathname}${query ? `?${query}` : ''}`;
+  };
   const stateLabel = (status: string) =>
     ({
       ok: '取得済み',
@@ -119,12 +127,12 @@
         <h3>SIM通信量</h3>
       </div>
       <nav class="month-nav" aria-label="通信量の対象月">
-        <a class="outline" href={`?sim_month=${monthOffset(-1)}`} aria-label="前月">‹</a>
+        <a class="outline" href={monthHref(monthOffset(-1))} aria-label="前月">‹</a>
         <strong>{usage.month.replace('-', '年')}月</strong>
-        {#if !isCurrent}<a class="outline" href={`?sim_month=${monthOffset(1)}`} aria-label="翌月">
+        {#if !isCurrent}<a class="outline" href={monthHref(monthOffset(1))} aria-label="翌月">
             ›
           </a>{:else}<span class="disabled-arrow" aria-hidden="true">›</span>{/if}
-        {#if !isCurrent}<a href="?" class="outline">当月</a>{/if}
+        {#if !isCurrent}<a href={monthHref(null)} class="outline">当月</a>{/if}
       </nav>
     </header>
     <p class="muted cutoff">
