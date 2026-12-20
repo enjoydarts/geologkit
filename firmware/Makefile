@@ -11,7 +11,7 @@ test: core_test motion_stats_test motion_capture_test telemetry_ack_test lte_htt
 	./cloud_usage_budget_test
 	./status_led_priority_test
 core_test: src/geologkit_core.c src/host_queue.c src/telemetry.c tests/core_test.c include/geologkit_core.h
-	$(CC) $(CFLAGS) -Iinclude src/geologkit_core.c src/host_queue.c src/telemetry.c tests/core_test.c -o $@
+	$(CC) $(CFLAGS) -Iinclude src/geologkit_core.c src/host_queue.c src/telemetry.c tests/core_test.c -lm -o $@
 motion_stats_test: src/motion_stats.c tests/motion_stats_test.c include/geologkit_motion.h
 	$(CC) $(CFLAGS) -Iinclude src/motion_stats.c tests/motion_stats_test.c -lm -o $@
 motion_capture_test: src/motion_capture.c tests/motion_capture_test.c include/geologkit_capture.h
