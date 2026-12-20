@@ -11,16 +11,18 @@ export const load: PageServerLoad = async ({ fetch, url, parent }) => {
   const to = raw ? from + 86400000 : Date.now();
   if (!device || !Number.isFinite(from)) return { locations: [], date: raw ?? '', device: null };
   try {
-    const [r, recoveryResponse] = await Promise.all([
+    const [r, recoveryResponse, datasetsResponse] = await Promise.all([
       fetch(
         `/api/devices/${encodeURIComponent(device.id)}/locations?from=${from}&to=${to}&limit=1000`,
       ),
       fetch(
         `/api/devices/${encodeURIComponent(device.id)}/route-recovery/gaps?from=${from}&to=${to}`,
       ).catch(() => null),
+      fetch('/api/route-recovery/datasets').catch(() => null),
     ]);
     const result = r.ok ? await r.json() : {};
     const recovery = recoveryResponse?.ok ? await recoveryResponse.json() : null;
+    const catalog = datasetsResponse?.ok ? await datasetsResponse.json() : null;
     return {
       locations: result.records ?? [],
       date: raw ?? '',
@@ -30,6 +32,7 @@ export const load: PageServerLoad = async ({ fetch, url, parent }) => {
       to,
       gaps: recovery?.gaps ?? [],
       recoveryAvailable: recoveryResponse?.ok === true,
+      datasets: catalog?.datasets ?? [],
     };
   } catch {
     return {
@@ -40,6 +43,7 @@ export const load: PageServerLoad = async ({ fetch, url, parent }) => {
       to,
       gaps: [],
       recoveryAvailable: false,
+      datasets: [],
     };
   }
 };

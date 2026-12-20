@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import app from '../src/index';
 import { digest } from '../src/digest';
@@ -34,8 +35,22 @@ async function fixture() {
       };
     },
   };
+  const objects = new Map<string, Uint8Array>();
+  const EXPORTS = {
+    async get(key: string) {
+      const bytes = objects.get(key);
+      if (!bytes) return null;
+      const copy = bytes.slice();
+      return {
+        size: copy.byteLength,
+        body: new Response(copy).body,
+        arrayBuffer: async () => copy.slice().buffer,
+      };
+    },
+  };
   const env = {
     DB: DB as unknown as D1Database,
+    EXPORTS: EXPORTS as unknown as R2Bucket,
     LOCAL_MODE: 'true',
     LOCAL_OWNER_ID: 'owner',
     LOCAL_OWNER_TOKEN: 'owner-token',
@@ -88,7 +103,42 @@ async function fixture() {
   record('before', 1000, 'boot-1', 'ok', [139, 35]);
   record('fail', 150000, 'boot-1', 'timeout');
   record('after', 300000, 'boot-1', 'ok', [139.001, 35]);
-  return { sqlite, request };
+  return { sqlite, request, objects };
+}
+
+function seedDataset(
+  objects: Map<string, Uint8Array>,
+  graph: Record<string, unknown>,
+  extra: Record<string, unknown> = {},
+) {
+  const graphBytes = new TextEncoder().encode(JSON.stringify(graph));
+  const graphSha = createHash('sha256').update(graphBytes).digest('hex');
+  const datasetId = 'fixture-osm-v1';
+  objects.set(`roads/osm/v1/${datasetId}/${graphSha}.json`, graphBytes);
+  objects.set(
+    'roads/osm/v1/catalog.json',
+    new TextEncoder().encode(
+      JSON.stringify({
+        schema_version: 1,
+        datasets: [
+          {
+            schema_version: 1,
+            dataset_id: datasetId,
+            mode: 'road_vehicle',
+            bounds: [138, 34, 140, 36],
+            graph_sha256: graphSha,
+            graph_bytes: graphBytes.byteLength,
+            source_sha256: 'a'.repeat(64),
+            provenance: graph.provenance,
+            node_count: Array.isArray(graph.nodes) ? graph.nodes.length : undefined,
+            edge_count: Array.isArray(graph.edges) ? graph.edges.length : undefined,
+            ...extra,
+          },
+        ],
+      }),
+    ),
+  );
+  return datasetId;
 }
 
 const graph = {
@@ -112,6 +162,136 @@ const graph = {
 };
 
 describe('owner route recovery jobs', () => {
+  it('loads a private catalog graph by content hash and returns its provenance to the owner', async () => {
+    const { sqlite, request, objects } = await fixture();
+    try {
+      const graph = {
+        complete_search: true,
+        provenance: {
+          dataset_id: 'fixture-osm-v1',
+          dataset_version: '2026-12-20',
+          source_uri: 'https://download.example.invalid/region.osm.pbf',
+          license: 'ODbL-1.0',
+          attribution: '© OpenStreetMap contributors',
+        },
+        nodes: [
+          { id: 'a', coordinate: [139, 35] },
+          { id: 'b', coordinate: [139.0005, 35] },
+          { id: 'c', coordinate: [139.001, 35] },
+        ],
+        edges: [
+          { id: 'ab', from: 'a', to: 'b', distance_m: 45.5, direction: 'both' },
+          { id: 'bc', from: 'b', to: 'c', distance_m: 45.5, direction: 'both' },
+        ],
+      };
+      const datasetId = seedDataset(objects, graph);
+      const catalogResponse = await request('/api/route-recovery/datasets');
+      expect(await catalogResponse.json()).toMatchObject({
+        datasets: [{ dataset_id: datasetId, mode: 'road_vehicle', source_sha256: 'a'.repeat(64) }],
+      });
+      const job = await request(
+        `/api/devices/${device}/route-recovery/jobs`,
+        'owner-token',
+        'POST',
+        {
+          from_ms: 0,
+          to_ms: 500000,
+          mode: 'road_vehicle',
+          dataset_id: datasetId,
+        },
+      );
+      expect(job.status).toBe(200);
+      expect(await job.json()).toMatchObject({
+        job: { reconstruction_count: 1, state: 'complete' },
+        gaps: [{ reconstruction_state: 'accepted' }],
+      });
+      const provenance = sqlite
+        .prepare('SELECT provenance_json,graph_version FROM route_reconstruction')
+        .get() as { provenance_json: string; graph_version: string };
+      expect(provenance.graph_version).toMatch(/^2026-12-20:/);
+      expect(JSON.parse(provenance.provenance_json)).toMatchObject({
+        dataset_id: datasetId,
+        graph_sha256: expect.any(String),
+        source_sha256: 'a'.repeat(64),
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('enforces stored OSM no-turn restrictions and fails closed for incomplete coverage', async () => {
+    const { sqlite, request, objects } = await fixture();
+    try {
+      const graph = {
+        complete_search: true,
+        provenance: {
+          dataset_id: 'fixture-osm-v1',
+          dataset_version: 'fixture-v1',
+          source_uri: 'https://download.example.invalid/region.osm.pbf',
+          license: 'ODbL-1.0',
+          attribution: '© OpenStreetMap contributors',
+        },
+        nodes: [
+          { id: 'a', coordinate: [139, 35] },
+          { id: 'b', coordinate: [139.0005, 35] },
+          { id: 'c', coordinate: [139.001, 35] },
+        ],
+        edges: [
+          { id: 'ab', from: 'a', to: 'b', distance_m: 45.5, direction: 'forward' },
+          { id: 'bc', from: 'b', to: 'c', distance_m: 45.5, direction: 'forward' },
+        ],
+        turn_restrictions: [{ via_node: 'b', from_edges: ['ab'], to_edges: ['bc'], kind: 'no' }],
+      };
+      const datasetId = seedDataset(objects, graph);
+      const result = await request(
+        `/api/devices/${device}/route-recovery/jobs`,
+        'owner-token',
+        'POST',
+        {
+          from_ms: 0,
+          to_ms: 500000,
+          mode: 'road_vehicle',
+          dataset_id: datasetId,
+        },
+      );
+      expect(await result.json()).toMatchObject({
+        gaps: [
+          { reconstruction_state: 'unresolved', reconstruction_reason_codes: '["no_candidates"]' },
+        ],
+      });
+      const rawCatalog = JSON.parse(
+        new TextDecoder().decode(objects.get('roads/osm/v1/catalog.json')!),
+      );
+      rawCatalog.datasets[0].bounds = [139, 34.99, 139.02, 35.02];
+      objects.set(
+        'roads/osm/v1/catalog.json',
+        new TextEncoder().encode(JSON.stringify(rawCatalog)),
+      );
+      const outside = {
+        from_ms: 0,
+        to_ms: 500000,
+        mode: 'road_vehicle',
+        dataset_id: datasetId,
+      };
+      const outsideResult = await request(
+        `/api/devices/${device}/route-recovery/jobs`,
+        'owner-token',
+        'POST',
+        outside,
+      );
+      expect(await outsideResult.json()).toMatchObject({
+        gaps: [
+          {
+            reconstruction_state: 'unresolved',
+            reconstruction_reason_codes: '["dataset_coverage_incomplete"]',
+          },
+        ],
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('detects explicit same-boot GNSS failures and keeps them unresolved until an owner graph is supplied', async () => {
     const { sqlite, request } = await fixture();
     try {

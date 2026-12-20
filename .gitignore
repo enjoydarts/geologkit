@@ -28,3 +28,6 @@ firmware/status_led_priority_test
 firmware/secure_fota_manifest_test
 firmware/core
 .cloudflare/
+
+.geologkit-osm/
+__pycache__/

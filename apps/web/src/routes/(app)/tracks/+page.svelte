@@ -9,9 +9,13 @@
   let recoveryStatus = $state('');
   let recoveryError = $state('');
   let recoveryMode = $state('road_vehicle');
-  let localGraphJson = $state('');
-  const graphPlaceholder =
-    '{"complete_search":true,"provenance":{"dataset_id":"...","dataset_version":"...","source_uri":"https://...","license":"...","attribution":"..."},"nodes":[{"id":"a","coordinate":[139.7,35.6]}],"edges":[{"id":"e1","from":"a","to":"b","distance_m":100,"direction":"both"}]}';
+  let selectedDatasetId = $state('');
+  const compatibleDatasets = $derived(
+    (data.datasets ?? []).filter((item: any) => item.mode === recoveryMode),
+  );
+  const selectedDataset = $derived(
+    (data.datasets ?? []).find((item: any) => item.dataset_id === selectedDatasetId) ?? null,
+  );
   const gaps = $derived(recoveryGaps ?? data.gaps ?? []);
   const estimatedRoutes = $derived(
     includeEstimates
@@ -49,8 +53,6 @@
     recoveryStatus = '';
     recoveryError = '';
     try {
-      let graph: unknown;
-      if (localGraphJson.trim()) graph = JSON.parse(localGraphJson);
       const response = await fetch(
         `/api/devices/${encodeURIComponent(data.device)}/route-recovery/jobs`,
         {
@@ -60,7 +62,10 @@
             from_ms: data.from,
             to_ms: data.to,
             mode: recoveryMode,
-            ...(graph ? { graph } : {}),
+            ...(selectedDatasetId &&
+            compatibleDatasets.some((item: any) => item.dataset_id === selectedDatasetId)
+              ? { dataset_id: selectedDatasetId }
+              : {}),
           }),
         },
       );
@@ -81,6 +86,8 @@
       const names: Record<string, string> = {
         provider_unavailable: 'ローカル道路網が未指定',
         incomplete_candidate_search: '道路網の範囲が不完全',
+        dataset_coverage_incomplete: '道路データの対象範囲外',
+        dataset_boundary_alternative: '道路データの範囲外に別経路の可能性があるため保留',
         no_candidates: '候補ルートなし',
         no_plausible_candidates: '妥当な候補なし',
         multiple_plausible_candidates: '候補が複数あり判定保留',
@@ -152,18 +159,30 @@
           <option value="rail">鉄道（補間禁止）</option><option value="unknown">不明</option>
         </select>
       </label>
-      <details>
-        <summary>ローカル道路グラフ（任意・所有者が明示指定）</summary>
-        <p>
-          source_uri、dataset_id/version、ライセンス、帰属と完全検索の宣言が必要です。このデータは当サービス内でのみ処理し、外部ルート提供者へ送信しません。未指定・不足・曖昧な場合は未解決のままにします。
+      <label>
+        ローカル道路データセット
+        <select bind:value={selectedDatasetId}>
+          <option value="">自動選択なし（未解決のまま）</option>
+          {#each compatibleDatasets as dataset (dataset.dataset_id)}
+            <option value={dataset.dataset_id}>
+              {dataset.dataset_id} · {dataset.provenance.dataset_version}
+            </option>
+          {/each}
+        </select>
+      </label>
+      {#if selectedDataset}
+        <p class="dataset-attribution">
+          {selectedDataset.provenance.attribution} · {selectedDataset.provenance.license}
+          · {selectedDataset.provenance.source_uri}
+          {#if selectedDataset.incomplete_reasons?.length}
+            · 検索範囲に制限あり
+          {/if}
         </p>
-        <label>
-          道路グラフJSON<textarea
-            bind:value={localGraphJson}
-            rows="8"
-            placeholder={graphPlaceholder}></textarea>
-        </label>
-      </details>
+      {:else if compatibleDatasets.length === 0}
+        <p class="muted">
+          このモードに対応するローカル道路データセットはありません。外部サービスには問い合わせません。
+        </p>
+      {/if}
       <button class="primary" type="submit" disabled={recoveryBusy || !data.device}>
         {recoveryBusy ? '欠測を評価中…' : 'この日の欠測を評価'}
       </button>
@@ -230,13 +249,8 @@
     display: grid;
     gap: 14px;
   }
-  .recovery-panel textarea {
-    min-height: 140px;
-    font:
-      12px/1.5 ui-monospace,
-      SFMono-Regular,
-      Menlo,
-      monospace;
+  .dataset-attribution {
+    overflow-wrap: anywhere;
   }
   .recovery-gaps {
     display: grid;

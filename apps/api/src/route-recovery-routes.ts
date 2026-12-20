@@ -8,12 +8,17 @@ import {
 } from './route-recovery';
 import { digest } from './digest';
 
-type Bindings = { DB: D1Database };
+type Bindings = { DB: D1Database; EXPORTS?: R2Bucket };
 type Variables = { ownerId: string };
 type Context = import('hono').Context<{ Bindings: Bindings; Variables: Variables }>;
 const routes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 const day = 86400000;
-const bad = (c: Context, status: 400 | 404 | 409 | 413 | 422, code: string) =>
+const DATASET_CATALOG_KEY = 'roads/osm/v1/catalog.json';
+const MAX_CATALOG_BYTES = 256 * 1024;
+const MAX_GRAPH_BYTES = 2 * 1024 * 1024;
+const datasetId = /^[a-z0-9][a-z0-9._-]{0,119}$/;
+const sha256Hex = /^[a-f0-9]{64}$/;
+const bad = (c: Context, status: 400 | 404 | 409 | 413 | 422 | 503, code: string) =>
   c.json({ code, message: code, request_id: crypto.randomUUID() }, status);
 
 const graphSchema = z
@@ -54,6 +59,17 @@ const graphSchema = z
       )
       .min(1)
       .max(5000),
+    turn_restrictions: z
+      .array(
+        z.strictObject({
+          via_node: z.string().min(1).max(128),
+          from_edges: z.array(z.string().min(1).max(128)).min(1).max(32),
+          to_edges: z.array(z.string().min(1).max(128)).min(1).max(32),
+          kind: z.enum(['no', 'only']),
+        }),
+      )
+      .max(10000)
+      .optional(),
   })
   .superRefine((graph, context) => {
     const nodeIds = new Set<string>();
@@ -67,18 +83,208 @@ const graphSchema = z
       nodeIds.add(node.id);
     }
     const edgeIds = new Set<string>();
+    const edgesById = new Map<string, Edge>();
     for (const [index, edge] of graph.edges.entries()) {
       if (edgeIds.has(edge.id) || !nodeIds.has(edge.from) || !nodeIds.has(edge.to))
         context.addIssue({ code: 'custom', path: ['edges', index], message: 'invalid graph edge' });
       edgeIds.add(edge.id);
+      edgesById.set(edge.id, edge);
+    }
+    for (const [index, restriction] of (graph.turn_restrictions ?? []).entries()) {
+      if (!nodeIds.has(restriction.via_node))
+        context.addIssue({
+          code: 'custom',
+          path: ['turn_restrictions', index, 'via_node'],
+          message: 'unknown via node',
+        });
+      if (
+        restriction.from_edges.some((id) => !edgeIds.has(id)) ||
+        restriction.to_edges.some((id) => !edgeIds.has(id))
+      )
+        context.addIssue({
+          code: 'custom',
+          path: ['turn_restrictions', index],
+          message: 'unknown restriction edge',
+        });
+      for (const id of restriction.from_edges) {
+        const edge = edgesById.get(id);
+        if (edge && (edge.direction !== 'forward' || edge.to !== restriction.via_node))
+          context.addIssue({
+            code: 'custom',
+            path: ['turn_restrictions', index],
+            message: 'restriction needs a directed incoming edge',
+          });
+      }
+      for (const id of restriction.to_edges) {
+        const edge = edgesById.get(id);
+        if (edge && (edge.direction !== 'forward' || edge.from !== restriction.via_node))
+          context.addIssue({
+            code: 'custom',
+            path: ['turn_restrictions', index],
+            message: 'restriction needs a directed outgoing edge',
+          });
+      }
     }
   });
-const jobSchema = z.strictObject({
-  from_ms: z.number().int().nonnegative(),
-  to_ms: z.number().int().positive(),
-  mode: z.enum(['road_vehicle', 'walking', 'rail', 'ferry', 'unknown']),
-  graph: graphSchema.optional(),
+
+const provenanceSchema = z.strictObject({
+  dataset_id: z.string().regex(datasetId),
+  dataset_version: z.string().min(1).max(120),
+  source_uri: z
+    .string()
+    .url()
+    .max(2048)
+    .refine((value) => new URL(value).protocol === 'https:'),
+  license: z.string().min(1).max(200),
+  attribution: z.string().min(1).max(500),
 });
+const datasetSchema = z.strictObject({
+  schema_version: z.literal(1),
+  dataset_id: z.string().regex(datasetId),
+  mode: z.enum(['road_vehicle', 'walking']),
+  bounds: z.tuple([
+    z.number().finite().min(-180).max(180),
+    z.number().finite().min(-90).max(90),
+    z.number().finite().min(-180).max(180),
+    z.number().finite().min(-90).max(90),
+  ]),
+  graph_sha256: z.string().regex(sha256Hex),
+  graph_bytes: z.number().int().positive().max(MAX_GRAPH_BYTES),
+  source_sha256: z.string().regex(sha256Hex),
+  provenance: provenanceSchema,
+  incomplete_reasons: z.array(z.string().min(1).max(80)).max(64).optional(),
+  node_count: z.number().int().nonnegative().max(2000).optional(),
+  edge_count: z.number().int().nonnegative().max(5000).optional(),
+});
+type RoadDataset = z.infer<typeof datasetSchema>;
+const catalogSchema = z.strictObject({
+  schema_version: z.literal(1),
+  datasets: z.array(datasetSchema).max(256),
+});
+
+async function readR2Bytes(
+  object: R2ObjectBody | null,
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  if (!object || object.size > maxBytes || !object.body) return null;
+  const reader = object.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (length !== object.size) return null;
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+async function loadDatasetCatalog(c: Context) {
+  if (!c.env.EXPORTS) return null;
+  try {
+    const object = await c.env.EXPORTS.get(DATASET_CATALOG_KEY);
+    const bytes = await readR2Bytes(object, MAX_CATALOG_BYTES);
+    if (!bytes) return null;
+    const parsed = catalogSchema.safeParse(
+      JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)),
+    );
+    if (!parsed.success) return null;
+    const ids = new Set<string>();
+    if (
+      parsed.data.datasets.some((entry) => {
+        if (ids.has(entry.dataset_id) || entry.provenance.dataset_id !== entry.dataset_id)
+          return true;
+        const [minLon, minLat, maxLon, maxLat] = entry.bounds;
+        if (minLon >= maxLon || minLat >= maxLat) return true;
+        ids.add(entry.dataset_id);
+        return false;
+      })
+    )
+      return null;
+    return parsed.data.datasets;
+  } catch {
+    return null;
+  }
+}
+
+const graphObjectKey = (id: string, sha: string) => `roads/osm/v1/${id}/${sha}.json`;
+
+async function loadRoadGraph(c: Context, manifest: RoadDataset) {
+  if (!c.env.EXPORTS) return null;
+  try {
+    const bytes = await readR2Bytes(
+      await c.env.EXPORTS.get(graphObjectKey(manifest.dataset_id, manifest.graph_sha256)),
+      MAX_GRAPH_BYTES,
+    );
+    if (
+      !bytes ||
+      bytes.byteLength !== manifest.graph_bytes ||
+      (await digestBytes(bytes)) !== manifest.graph_sha256
+    )
+      return null;
+    const graph = graphSchema.safeParse(
+      JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)),
+    );
+    if (
+      !graph.success ||
+      graph.data.provenance.dataset_id !== manifest.dataset_id ||
+      graph.data.provenance.dataset_version !== manifest.provenance.dataset_version ||
+      graph.data.provenance.source_uri !== manifest.provenance.source_uri ||
+      graph.data.provenance.license !== manifest.provenance.license ||
+      graph.data.provenance.attribution !== manifest.provenance.attribution ||
+      (manifest.node_count !== undefined && graph.data.nodes.length !== manifest.node_count) ||
+      (manifest.edge_count !== undefined && graph.data.edges.length !== manifest.edge_count) ||
+      graph.data.nodes.some(
+        ({ coordinate: [lon, lat] }) =>
+          lon < manifest.bounds[0] ||
+          lat < manifest.bounds[1] ||
+          lon > manifest.bounds[2] ||
+          lat > manifest.bounds[3],
+      )
+    )
+      return null;
+    return graph.data;
+  } catch {
+    return null;
+  }
+}
+
+async function digestBytes(bytes: Uint8Array) {
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('');
+}
+const jobSchema = z
+  .strictObject({
+    from_ms: z.number().int().nonnegative(),
+    to_ms: z.number().int().positive(),
+    mode: z.enum(['road_vehicle', 'walking', 'rail', 'ferry', 'unknown']),
+    graph: graphSchema.optional(),
+    dataset_id: z.string().regex(datasetId).optional(),
+  })
+  .superRefine((input, context) => {
+    if (input.graph && input.dataset_id)
+      context.addIssue({
+        code: 'custom',
+        path: ['dataset_id'],
+        message: 'choose a single graph source',
+      });
+  });
 
 type Graph = z.infer<typeof graphSchema>;
 type Node = Graph['nodes'][number];
@@ -155,6 +361,18 @@ function localCandidates(graph: Graph, before: RouteAnchor, after: RouteAnchor, 
     }
     for (const next of adjacency.get(at) ?? []) {
       if (visited.has(next.next)) continue;
+      const incoming = edgePath.at(-1)?.id;
+      if (
+        incoming &&
+        (graph.turn_restrictions ?? []).some((restriction) => {
+          if (restriction.via_node !== at || !restriction.from_edges.includes(incoming))
+            return false;
+          return restriction.kind === 'no'
+            ? restriction.to_edges.includes(next.edge.id)
+            : !restriction.to_edges.includes(next.edge.id);
+        })
+      )
+        continue;
       visited.add(next.next);
       nodePath.push(next.next);
       edgePath.push(next.edge);
@@ -215,6 +433,56 @@ function asAnchor(record: StoredRecord, data: any): RouteAnchor | null {
   };
 }
 
+function anchorCovered(anchor: RouteAnchor, bounds: RoadDataset['bounds']) {
+  const [minLon, minLat, maxLon, maxLat] = bounds;
+  const latMargin = anchor.accuracyM / 111_320;
+  const lonMargin =
+    anchor.accuracyM / Math.max(1000, 111_320 * Math.cos((anchor.coordinate[1] * Math.PI) / 180));
+  const [lon, lat] = anchor.coordinate;
+  return (
+    lon - lonMargin >= minLon &&
+    lon + lonMargin <= maxLon &&
+    lat - latMargin >= minLat &&
+    lat + latMargin <= maxLat
+  );
+}
+
+/** If a plausible competing path could leave the imported rectangle, its
+ * absence from the bounded graph is not evidence of route uniqueness. */
+function boundaryCanCompete(
+  before: RouteAnchor,
+  after: RouteAnchor,
+  bounds: RoadDataset['bounds'],
+  candidate: RouteCandidate,
+  mode: string,
+) {
+  const [west, south, east, north] = bounds;
+  const lonMeters =
+    110_000 * Math.cos((Math.max(Math.abs(south), Math.abs(north)) * Math.PI) / 180);
+  const edgeDistance = (anchor: RouteAnchor) => {
+    const [lon, lat] = anchor.coordinate;
+    return Math.max(
+      0,
+      Math.min(
+        (lon - west) * lonMeters,
+        (east - lon) * lonMeters,
+        (lat - south) * 110_000,
+        (north - lat) * 110_000,
+      ) - anchor.accuracyM,
+    );
+  };
+  const outsideLowerBound = edgeDistance(before) + edgeDistance(after);
+  const elapsedSeconds = (after.observedAtMs! - before.observedAtMs!) / 1000;
+  const targetSpeed = mode === 'walking' ? 1.4 : 8;
+  const comparableDistance =
+    elapsedSeconds *
+    Math.min(
+      ROUTE_LIMITS.maxSpeedMps,
+      targetSpeed * Math.exp(candidate.score + ROUTE_LIMITS.minScoreMargin),
+    );
+  return outsideLowerBound <= comparableDistance;
+}
+
 async function getGaps(c: Context, deviceId: string, from: number, to: number) {
   return c.env.DB.prepare(
     `SELECT g.*,r.id AS reconstruction_id,r.state AS reconstruction_state,
@@ -229,6 +497,12 @@ async function getGaps(c: Context, deviceId: string, from: number, to: number) {
     .bind(deviceId, c.get('ownerId'), to, from)
     .all<Record<string, any>>();
 }
+
+routes.get('/api/route-recovery/datasets', async (c) => {
+  const datasets = await loadDatasetCatalog(c);
+  if (!datasets) return bad(c, 503, 'dataset_catalog_unavailable');
+  return c.json({ datasets });
+});
 
 routes.get('/api/devices/:id/route-recovery/gaps', async (c) => {
   const id = c.req.param('id');
@@ -277,6 +551,17 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
     input.to_ms > Date.now() + day
   )
     return bad(c, 422, 'invalid_range');
+  let graph = input.graph;
+  let selectedDataset: RoadDataset | null = null;
+  if (input.dataset_id) {
+    const datasets = await loadDatasetCatalog(c);
+    if (!datasets) return bad(c, 503, 'dataset_catalog_unavailable');
+    selectedDataset = datasets.find((item) => item.dataset_id === input.dataset_id) ?? null;
+    if (!selectedDataset) return bad(c, 404, 'dataset_not_found');
+    if (selectedDataset.mode !== input.mode) return bad(c, 422, 'dataset_mode_mismatch');
+    graph = (await loadRoadGraph(c, selectedDataset)) ?? undefined;
+    if (!graph) return bad(c, 503, 'dataset_graph_unavailable');
+  }
   const rows = await c.env.DB.prepare(
     "SELECT record_id,observed_at_ms,boot_id,time_quality,payload_json FROM telemetry_records WHERE device_id=? AND kind='location' AND observed_at_ms>=? AND observed_at_ms<? ORDER BY observed_at_ms,record_id LIMIT 10001",
   )
@@ -293,11 +578,21 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
       from: input.from_ms,
       to: input.to_ms,
       mode: input.mode,
-      graph: input.graph ?? null,
+      graph: selectedDataset
+        ? {
+            graph_sha256: selectedDataset.graph_sha256,
+            source_sha256: selectedDataset.source_sha256,
+            bounds: selectedDataset.bounds,
+            incomplete_reasons: selectedDataset.incomplete_reasons ?? [],
+          }
+        : graph
+          ? await digest(JSON.stringify(graph))
+          : null,
       ids: rows.results.map((row) => row.record_id),
     }),
   );
-  const graphFingerprint = input.graph ? await digest(JSON.stringify(input.graph)) : 'none';
+  const graphFingerprint =
+    selectedDataset?.graph_sha256 ?? (graph ? await digest(JSON.stringify(graph)) : 'none');
   const jobId = `routejob-${fingerprint.slice(0, 40)}`;
   const now = Date.now();
   const failed = records.filter(
@@ -404,17 +699,55 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
     if (!before || !after) continue;
     before.deviceId = id;
     after.deviceId = id;
-    const provider = input.graph
+    const provider = graph
       ? {
-          findCandidates: () => localCandidates(input.graph!, before, after, input.mode),
+          findCandidates: () =>
+            selectedDataset?.incomplete_reasons?.length
+              ? { candidates: [], searchComplete: false }
+              : localCandidates(graph!, before, after, input.mode),
         }
       : undefined;
-    const evaluation = evaluateRouteGap({ before, after, mode: input.mode, provider });
+    const datasetCoverageOkay =
+      !selectedDataset ||
+      (anchorCovered(before, selectedDataset.bounds) &&
+        anchorCovered(after, selectedDataset.bounds));
+    let evaluation = !datasetCoverageOkay
+      ? {
+          state: 'unresolved' as const,
+          reasonCodes: ['dataset_coverage_incomplete'],
+          candidateCount: 0,
+        }
+      : evaluateRouteGap({ before, after, mode: input.mode, provider });
+    if (
+      selectedDataset &&
+      evaluation.state === 'accepted' &&
+      boundaryCanCompete(before, after, selectedDataset.bounds, evaluation.candidate, input.mode)
+    ) {
+      evaluation = {
+        state: 'unresolved',
+        reasonCodes: ['dataset_boundary_alternative'],
+        candidateCount: 1,
+      };
+    }
     const state = evaluation.state;
     const reasons = evaluation.reasonCodes;
     const candidate = state === 'accepted' ? evaluation.candidate : null;
-    const graphVersion = input.graph?.provenance.dataset_version ?? 'none';
-    const provenance = input.graph?.provenance ?? { provider: 'disabled' };
+    const graphVersion = graph
+      ? `${graph.provenance.dataset_version}${selectedDataset ? `:${selectedDataset.graph_sha256.slice(0, 12)}` : ''}`
+      : 'none';
+    const provenance = graph
+      ? {
+          ...graph.provenance,
+          ...(selectedDataset
+            ? {
+                graph_sha256: selectedDataset.graph_sha256,
+                source_sha256: selectedDataset.source_sha256,
+                bounds: selectedDataset.bounds,
+                incomplete_reasons: selectedDataset.incomplete_reasons ?? [],
+              }
+            : {}),
+        }
+      : { provider: 'disabled' };
     const inputFingerprint = await digest(
       JSON.stringify({
         before: before.recordId,
