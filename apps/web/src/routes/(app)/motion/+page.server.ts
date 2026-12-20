@@ -40,7 +40,7 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
     const unsynced = unknownResponse.ok
       ? ((await unknownResponse.json()).records ?? []).sort(
           (a: { received_at_ms: number }, b: { received_at_ms: number }) =>
-            a.received_at_ms - b.received_at_ms,
+            b.received_at_ms - a.received_at_ms,
         )
       : [];
     return {
@@ -51,6 +51,8 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
       events,
       days,
       unsynced,
+      motionHistoryAvailable: summaryResponse.ok,
+      unknownTimeAvailable: unknownResponse.ok,
     };
   } catch {
     return { device: null, enabled: false, latest: null, summaries: [], events: [], days: 7 };

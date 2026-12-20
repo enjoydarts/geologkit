@@ -6,12 +6,25 @@
   const formatTime = (value: number | null | undefined) =>
     value == null
       ? '時刻未取得'
-      : new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' }).format(value);
+      : new Intl.DateTimeFormat('ja-JP', {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+          timeZone: 'Asia/Tokyo',
+        }).format(value) + ' JST';
   const axis = (value: number | null | undefined, scale = 1) =>
     value == null || !Number.isFinite(value) ? '—' : (value * scale).toFixed(2);
   const summaryRows = $derived(motionChartRows(data.summaries));
   const latestRms = $derived(data.latest ? dynamicRms(data.latest) : null);
   const events = $derived(data.events);
+  const recentTimed = $derived(
+    data.summaries.filter((record: any) => typeof record.observed_at_ms === 'number').slice(0, 20),
+  );
+  const timeQuality: Record<string, string> = {
+    gnss: 'GNSS',
+    network: 'ネットワーク',
+    estimated: '推定',
+    unknown: '未同期',
+  };
   const motionStates: Record<string, string> = {
     moving: '移動中',
     stationary: '静止中',
@@ -145,6 +158,19 @@
       </a>
       <small>{data.summaries.length}件</small>
     </div>
+    <div class="time-counts" aria-label="記録時刻の内訳">
+      <span>
+        <strong>{data.motionHistoryAvailable ? summaryRows.length : '—'}</strong>件
+        観測時刻あり（選択期間・最大1,000件）
+      </span>
+      <span>
+        <strong>{data.unknownTimeAvailable ? (data.unsynced?.length ?? 0) : '—'}</strong>件
+        観測時刻なし（全期間・最大500件）
+      </span>
+    </div>
+    <p class="chart-note">
+      観測時刻ありの記録はグラフと履歴表で確認できます。未同期の記録は受信時刻と起動後の経過時間を表示します。
+    </p>
     <div class="panel-head">
       <div>
         <h3>加速度・振動の推移</h3>
@@ -184,19 +210,64 @@
       <p class="chart-note">
         動的RMSの端末記録がない場合は各軸の実測分散から算出しています（√(X分散 + Y分散 + Z分散)）。
       </p>
-    {:else}<p class="empty">モーション集計はまだありません。</p>{/if}
+      <h4>最近のモーション記録（最大20件）</h4>
+      <div class="table-wrap">
+        <table class="recent-records">
+          <thead>
+            <tr>
+              <th>端末観測時刻</th><th>時刻品質</th><th>X / Y / Z 平均 (m/s²)</th><th>
+                動的RMS
+              </th><th> 最大ノルム </th><th>サンプル</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each recentTimed as record (record.id)}
+              <tr>
+                <td>{formatTime(record.observed_at_ms)}</td>
+                <td>{timeQuality[record.time_quality] ?? '未取得'}</td>
+                <td>
+                  {axis(record.data?.accel_mps2?.mean?.[0])} / {axis(
+                    record.data?.accel_mps2?.mean?.[1],
+                  )} / {axis(record.data?.accel_mps2?.mean?.[2])}
+                </td>
+                <td>{axis(dynamicRms(record))}</td>
+                <td>{axis(record.data?.accel_mps2?.norm_peak)}</td>
+                <td>
+                  {record.data?.sample_counts?.accel ?? '—'}
+                </td>
+              </tr>
+            {:else}<tr><td colspan="6">観測時刻つきの記録はありません。</td></tr>{/each}
+          </tbody>
+        </table>
+      </div>
+    {:else}<p class="empty">
+        {data.motionHistoryAvailable
+          ? 'モーション集計はまだありません。'
+          : 'モーション履歴を取得できませんでした。'}
+      </p>{/if}
     {#if data.unsynced?.length}
-      <h4>受信済み・観測時刻未同期</h4>
-      <p>受信時刻順に表示します。観測時刻は不明のまま保持します。</p>
-      <ol class="motion-events">
-        {#each data.unsynced as record (record.id)}<li>
-            <strong>{record.data?.motion_state ?? '集計記録'}</strong>
-            <span>受信 {formatTime(record.received_at_ms)} · 観測時刻未同期</span>
-            <small>
-              frame {record.data?.frame_id ?? '—'} · {record.data?.sample_counts?.accel ?? '—'} samples
-            </small>
-          </li>{/each}
-      </ol>
+      <details class="unsynced-details">
+        <summary>観測時刻なしの記録 {data.unsynced.length}件（受信時刻順・最大500件取得）</summary>
+        <p>これらは受信時刻のみ分かっています。記録時刻を推定してグラフや表には混ぜていません。</p>
+        <ol class="motion-events">
+          {#each data.unsynced as record (record.id)}<li>
+              <strong>{record.data?.motion_state ?? '集計記録'}</strong>
+              <span>受信 {formatTime(record.received_at_ms)}</span>
+              <small>
+                frame {record.data?.frame_id ?? '—'} · 起動後 {typeof record.monotonic_ms ===
+                'number'
+                  ? `${Math.floor(record.monotonic_ms / 1000)}秒`
+                  : '—'} · {record.data?.sample_counts?.accel ?? '—'} samples
+              </small>
+            </li>{/each}
+        </ol>
+      </details>
+    {:else}
+      <p class="chart-note">
+        {data.unknownTimeAvailable
+          ? '観測時刻なしの記録はありません。'
+          : '観測時刻なしの記録を取得できませんでした。'}
+      </p>
     {/if}
   </section>
   <section class="panel motion-history">
@@ -255,6 +326,44 @@
   }
   .secondary-charts h4 {
     margin: 8px 0;
+  }
+  .time-counts {
+    display: flex;
+    gap: 20px;
+    flex-wrap: wrap;
+    margin: 8px 0;
+  }
+  .time-counts span {
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: var(--glk-sunken);
+    color: var(--glk-muted);
+    font-size: 13px;
+  }
+  .time-counts strong {
+    color: var(--glk-text);
+    font-size: 18px;
+    margin-right: 4px;
+  }
+  .chart-note {
+    color: var(--glk-muted);
+    font-size: 12px;
+  }
+  .unsynced-details {
+    margin-top: 18px;
+    border-top: 1px solid var(--glk-border);
+    padding-top: 12px;
+  }
+  .unsynced-details summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .unsynced-details > p {
+    color: var(--glk-muted);
+    font-size: 13px;
+  }
+  .recent-records td:nth-child(n + 3) {
+    font-variant-numeric: tabular-nums;
   }
   .motion-notice p,
   .motion-state p,
