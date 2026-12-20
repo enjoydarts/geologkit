@@ -66,8 +66,8 @@
     busy = true;
     try {
       const r = await fetch('/api/owner/passkeys/logout', { method: 'POST' });
-      if (!r.ok) throw Error();
-      window.location.href = '/login';
+      if (!r.ok && r.status !== 401) throw Error();
+      window.location.replace('/login');
     } catch {
       status = 'セッションの終了に失敗しました。';
       busy = false;
@@ -81,7 +81,11 @@
     <p class="muted">オーナー認証</p>
     <h2>Passkey</h2>
   </div>
-  <a href="/login" class="outline">ログイン画面</a>
+  {#if data.hasPasskeySession}
+    <button class="outline" disabled={busy} onclick={logout}>ログアウト</button>
+  {:else}
+    <a href="/login" class="outline">ログイン画面</a>
+  {/if}
 </section>
 <section class="panel passkey-panel">
   <div class="panel-head">
@@ -118,8 +122,7 @@
         />
       </label>
       <button class="primary" disabled={busy || !label.trim()}>Passkeyを登録</button>
-    </form>
-    <button class="outline" disabled={busy} onclick={logout}>Passkeyセッションを終了</button>{/if}
+    </form>{/if}
   <p role="status" class="muted">{status}</p>
 </section>
 

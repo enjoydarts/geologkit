@@ -6,6 +6,8 @@
   let { children, data } = $props();
   let theme = $state<'light' | 'dark'>('light');
   let moreOpen = $state(false);
+  let loggingOut = $state(false);
+  let logoutError = $state('');
   const devices = $derived((data.devices ?? []) as Array<{ id: string; name?: string }>);
   const selected = $derived(
     devices.find((d) => d.id === page.url.searchParams.get('device')) ?? devices[0],
@@ -52,6 +54,27 @@
     target.searchParams.set('device', deviceId);
     if (target.pathname.startsWith('/devices/')) target.pathname = `/devices/${deviceId}`;
     window.location.href = target.pathname + target.search;
+  }
+
+  async function logout() {
+    if (loggingOut) return;
+    loggingOut = true;
+    logoutError = '';
+    try {
+      const response = await fetch('/api/owner/passkeys/logout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      if (response.ok || response.status === 401) {
+        window.location.replace('/login');
+        return;
+      }
+      logoutError = 'ログアウトできませんでした。接続を確認して再度お試しください。';
+    } catch {
+      logoutError = 'ログアウトできませんでした。接続を確認して再度お試しください。';
+    }
+    loggingOut = false;
   }
 </script>
 
@@ -104,7 +127,13 @@
         {/if}
       </nav>
       <div class="side-bottom">
-        {#if data.apiError}<a href="/login">ログイン</a>{/if}
+        {#if !data.hasPasskeySession}
+          <a href="/login">ログイン</a>
+        {:else}
+          <button class="logout-button" type="button" disabled={loggingOut} onclick={logout}>
+            {loggingOut ? 'ログアウト中…' : 'ログアウト'}
+          </button>
+        {/if}
       </div>
     </aside>
 
@@ -113,6 +142,16 @@
         <h1>{heading}</h1>
         <div class="header-right">
           <span class="privacy"><i aria-hidden="true"></i>非公開</span>
+          {#if data.hasPasskeySession}
+            <button
+              class="logout-button tablet-logout"
+              type="button"
+              disabled={loggingOut}
+              onclick={logout}
+            >
+              {loggingOut ? 'ログアウト中…' : 'ログアウト'}
+            </button>
+          {/if}
           <button
             class="theme-toggle"
             type="button"
@@ -127,6 +166,7 @@
       {#if data.apiError}
         <div class="notice" role="status">{data.apiError}。認証後に最新データを表示します。</div>
       {/if}
+      {#if logoutError}<p class="logout-error" role="alert">{logoutError}</p>{/if}
       {@render children()}
     </main>
 
@@ -150,6 +190,11 @@
           <button type="button" onclick={toggleTheme}>
             テーマ: {theme === 'dark' ? 'Dark' : 'Light'}
           </button>
+          {#if data.hasPasskeySession}
+            <button class="logout-button" type="button" disabled={loggingOut} onclick={logout}>
+              {loggingOut ? 'ログアウト中…' : 'ログアウト'}
+            </button>
+          {/if}
         </div>
       </details>
     </nav>

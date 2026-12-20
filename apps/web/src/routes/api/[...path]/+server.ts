@@ -42,6 +42,18 @@ const proxy: RequestHandler = async (event) => {
     headers: request.headers,
     body,
   });
+  if (
+    params.path === 'owner/passkeys/logout' &&
+    request.method === 'POST' &&
+    upstream.status === 401
+  ) {
+    event.cookies.delete('__Host-geologkit_session', {
+      path: '/',
+      secure: true,
+      httpOnly: true,
+      sameSite: 'strict',
+    });
+  }
   const responseHeaders = new Headers(upstream.headers);
   responseHeaders.set('cache-control', 'private, no-store');
   return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
