@@ -162,11 +162,17 @@ describe('modem device identity authentication', () => {
       );
       const poll = await request(`/v1/devices/${deviceId}/config`, pollJwt, 'POST', {});
       expect(poll.status).toBe(200);
-      expect(await poll.json()).toMatchObject({
+      expect(await poll.json()).toEqual({
         version: 1,
         mode: 'normal_moving',
         automatic_enabled: false,
+        gps_interval_s: 30,
+        env_interval_s: 60,
         upload_interval_s: 300,
+        fallback_cooldown_s: 900,
+        daily_fallback_budget: 40,
+        monthly_fallback_budget: 1200,
+        high_accuracy_until_ms: 0,
       });
 
       const body = new TextEncoder().encode('{"mode":"low_power"}');

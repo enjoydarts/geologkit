@@ -1251,7 +1251,21 @@ deviceConfigRoutes.get('/v1/devices/:id/config', async (c) => {
 deviceConfigRoutes.post('/v1/devices/:id/config', async (c) => {
   const parsed = configPollSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return err(c, 422, 'invalid_config_poll');
-  return c.json(await config(c, c.req.param('id')));
+  // Zephyr's pinned JSON decoder rejects null tokens even in unknown fields.
+  // Return only the settings the device consumes; owner/legacy GET retains ACK metadata.
+  const row = await config(c, c.req.param('id'));
+  return c.json({
+    version: row.version,
+    mode: row.mode,
+    automatic_enabled: row.automatic_enabled,
+    gps_interval_s: row.gps_interval_s,
+    env_interval_s: row.env_interval_s,
+    upload_interval_s: row.upload_interval_s,
+    fallback_cooldown_s: row.fallback_cooldown_s,
+    daily_fallback_budget: row.daily_fallback_budget,
+    monthly_fallback_budget: row.monthly_fallback_budget,
+    high_accuracy_until_ms: row.high_accuracy_until_ms,
+  });
 });
 const ackSchema = z.strictObject({
   version: z.number().int().positive(),
