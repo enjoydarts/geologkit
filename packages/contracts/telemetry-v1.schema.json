@@ -193,6 +193,25 @@
                           "null"
                         ]
                       },
+                      "altitude_datum": {
+                        "type": "string",
+                        "enum": [
+                          "ellipsoid",
+                          "orthometric",
+                          "unknown"
+                        ]
+                      },
+                      "altitude_accuracy_m": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
                       "speed_mps": {
                         "anyOf": [
                           {
@@ -286,6 +305,25 @@
                         "type": [
                           "number",
                           "null"
+                        ]
+                      },
+                      "altitude_datum": {
+                        "type": "string",
+                        "enum": [
+                          "ellipsoid",
+                          "orthometric",
+                          "unknown"
+                        ]
+                      },
+                      "altitude_accuracy_m": {
+                        "anyOf": [
+                          {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          {
+                            "type": "null"
+                          }
                         ]
                       },
                       "speed_mps": {
