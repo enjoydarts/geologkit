@@ -311,6 +311,8 @@ int gl_encode_motion_batch_with_events(gl_batch_encoder *encoder, const gl_obser
     if (!encoder || !time || !summary || !output || capacity < 128 || !summary->has_samples ||
         !summary->sample_count || summary->window_start_monotonic_ms > summary->window_end_monotonic_ms ||
         summary->window_end_monotonic_ms > time->monotonic_ms || event_count > 2u ||
+        (summary->gyro_has_samples && (!summary->gyro_supported || !summary->gyro_sample_count ||
+         !in_range(summary->gyro_actual_odr_hz, 0.0, 1000.0))) ||
         (event_count && !events) || (summary->motion_state &&
         !one_of(summary->motion_state, states, sizeof states / sizeof states[0])) ||
         event_count + 1u > UINT32_MAX - encoder->sequence) return -1;
@@ -321,6 +323,14 @@ int gl_encode_motion_batch_with_events(gl_batch_encoder *encoder, const gl_obser
             (events[i].has_peak_accel && !in_range(events[i].peak_accel_mps2, 0.0, 400.0)) ||
             (events[i].has_threshold && !in_range(events[i].threshold_mps2, 0.0, 400.0))) return -1;
     }
+    if (summary->gyro_has_samples) {
+        for (size_t axis = 0; axis < 3u; ++axis) {
+            if (!in_range(summary->gyro_mean[axis], -100.0, 100.0) ||
+                !in_range(summary->gyro_min[axis], -100.0, 100.0) ||
+                !in_range(summary->gyro_max[axis], -100.0, 100.0) ||
+                !in_range(summary->gyro_variance[axis], 0.0, 10000.0)) return -1;
+        }
+    }
     json_writer w = { output, capacity, 0, false };
     uint32_t sequence = encoder->sequence;
     append(&w, "{\"schema_version\":1,\"batch_id\":\"%016" PRIx64 "-%" PRIu32 "\",\"firmware_version\":", encoder->boot_nonce, sequence);
@@ -328,7 +338,10 @@ int gl_encode_motion_batch_with_events(gl_batch_encoder *encoder, const gl_obser
     append(&w, ",\"records\":[{\"id\":\"%016" PRIx64 "-%" PRIu32 "\",\"kind\":\"motion_summary\",\"observed_at_ms\":", encoder->boot_nonce, sequence);
     if (time->timestamp_known) append(&w, "%" PRIu64, time->observed_at_ms); else append(&w, "null");
     append(&w, ",\"boot_id\":\"%016" PRIx64 "\",\"monotonic_ms\":%" PRIu64 ",\"time_quality\":\"%s\",\"data\":{", encoder->boot_nonce, time->monotonic_ms, time->time_quality);
-    append(&w, "\"status\":\"%s\",\"window_start_monotonic_ms\":%" PRIu64 ",\"window_end_monotonic_ms\":%" PRIu64 ",\"frame_id\":\"adxl367-normal-v1\",\"sample_counts\":{\"accel\":%u,\"gyro\":0,\"mag\":0},\"actual_odr_hz\":{\"accel\":%.3f,\"gyro\":null,\"mag\":null},\"drop_count\":%u,\"sensor_ids\":{\"accel\":\"adxl367\",\"gyro\":\"unsupported\",\"mag\":\"unsupported\"},\"quality_flags\":[],\"algorithm_version\":\"welford-v1\",\"accel_mps2\":{\"norm_peak\":%.3f,\"dynamic_rms\":", summary->partial ? "partial" : "ok", summary->window_start_monotonic_ms, summary->window_end_monotonic_ms, summary->sample_count, summary->actual_odr_hz, summary->drop_count, summary->norm_peak);
+    bool partial = summary->partial || (summary->gyro_supported && !summary->gyro_has_samples);
+    append(&w, "\"status\":\"%s\",\"window_start_monotonic_ms\":%" PRIu64 ",\"window_end_monotonic_ms\":%" PRIu64 ",\"frame_id\":\"adxl367-normal-v1\",\"sample_counts\":{\"accel\":%u,\"gyro\":%u,\"mag\":0},\"actual_odr_hz\":{\"accel\":%.3f,\"gyro\":", partial ? "partial" : "ok", summary->window_start_monotonic_ms, summary->window_end_monotonic_ms, summary->sample_count, summary->gyro_sample_count, summary->actual_odr_hz);
+    number(&w, summary->gyro_actual_odr_hz, summary->gyro_has_samples, 3);
+    append(&w, ",\"mag\":null},\"drop_count\":%u,\"sensor_ids\":{\"accel\":\"adxl367\",\"gyro\":\"%s\",\"mag\":\"unsupported\"},\"quality_flags\":[],\"algorithm_version\":\"welford-v1\",\"accel_mps2\":{\"norm_peak\":%.3f,\"dynamic_rms\":", summary->drop_count, summary->gyro_supported ? "bmi270" : "unsupported", summary->norm_peak);
     double sum = 0.0;
     bool variance_valid = true;
     for (size_t i = 0; i < 3u; ++i) {
@@ -347,6 +360,17 @@ int gl_encode_motion_batch_with_events(gl_batch_encoder *encoder, const gl_obser
     append(&w, "],\"variance\":[");
     for (int i = 0; i < 3; ++i) append(&w, "%s%.5f", i ? "," : "", summary->variance[i]);
     append(&w, "]}");
+    if (summary->gyro_has_samples) {
+        append(&w, ",\"gyro_rad_s\":{\"mean\":[");
+        for (int i = 0; i < 3; ++i) append(&w, "%s%.5f", i ? "," : "", summary->gyro_mean[i]);
+        append(&w, "],\"min\":[");
+        for (int i = 0; i < 3; ++i) append(&w, "%s%.5f", i ? "," : "", summary->gyro_min[i]);
+        append(&w, "],\"max\":[");
+        for (int i = 0; i < 3; ++i) append(&w, "%s%.5f", i ? "," : "", summary->gyro_max[i]);
+        append(&w, "],\"variance\":[");
+        for (int i = 0; i < 3; ++i) append(&w, "%s%.6f", i ? "," : "", summary->gyro_variance[i]);
+        append(&w, "]}");
+    }
     if (summary->motion_state) { append(&w, ",\"motion_state\":"); json_string(&w, summary->motion_state); }
     append(&w, "}}");
     for (size_t i = 0; i < event_count; ++i) {

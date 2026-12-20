@@ -102,11 +102,21 @@ static void test_motion_telemetry(void) {
   { .event_type = "motion_started", .start_monotonic_ms = 64000, .end_monotonic_ms = 65000 }
  };
  summary.motion_state = "moving";
+ summary.gyro_supported = true; summary.gyro_has_samples = true;
+ summary.gyro_sample_count = 24; summary.gyro_actual_odr_hz = 4.8;
+ summary.gyro_mean[0] = 0.001; summary.gyro_mean[1] = -0.002; summary.gyro_mean[2] = 0.003;
+ summary.gyro_min[0] = -0.01; summary.gyro_min[1] = -0.02; summary.gyro_min[2] = -0.03;
+ summary.gyro_max[0] = 0.01; summary.gyro_max[1] = 0.02; summary.gyro_max[2] = 0.03;
+ summary.gyro_variance[0] = 0.0001; summary.gyro_variance[1] = 0.0002; summary.gyro_variance[2] = 0.0003;
  assert(gl_encode_motion_batch_with_events(&encoder, &time, &summary, events, 2, json, sizeof json, &length) == 0);
  assert(length <= sizeof json && encoder.sequence == UINT32_C(0x80000004));
  assert(strstr(json, "\"motion_state\":\"moving\"") && strstr(json, "\"dynamic_rms\":0.1732"));
  assert(strstr(json, "\"kind\":\"motion_event\"") && strstr(json, "\"event_type\":\"high_accel\""));
  assert(strstr(json, "\"quality_flags\":[\"partial\",\"uncalibrated\"]"));
+ assert(strstr(json, "\"sample_counts\":{\"accel\":23,\"gyro\":24,\"mag\":0}"));
+ assert(strstr(json, "\"actual_odr_hz\":{\"accel\":4.600,\"gyro\":4.800,\"mag\":null}"));
+ assert(strstr(json, "\"sensor_ids\":{\"accel\":\"adxl367\",\"gyro\":\"bmi270\""));
+ assert(strstr(json, "\"gyro_rad_s\":{\"mean\":[0.00100,-0.00200,0.00300]"));
  if (getenv("GL_TEST_EMIT_MOTION_JSON")) puts(json);
  summary.has_samples = false;
  assert(gl_encode_motion_batch(&encoder, &time, &summary, json, sizeof json, &length) != 0);

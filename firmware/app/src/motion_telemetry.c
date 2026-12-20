@@ -21,6 +21,9 @@
 #define MOTION_JSON_CAPACITY 2048
 
 static const struct device *const accel = DEVICE_DT_GET_OR_NULL(DT_NODELABEL(accelerometer_lp));
+#if defined(CONFIG_BMI270)
+static const struct device *const bmi = DEVICE_DT_GET_OR_NULL(DT_NODELABEL(accelerometer_hp));
+#endif
 static char motion_payload[MOTION_JSON_CAPACITY];
 static gl_motion_classifier motion_classifier;
 static bool motion_classifier_initialized;
@@ -29,8 +32,35 @@ static gl_motion_state published_motion_state = GL_MOTION_UNKNOWN;
 static uint64_t published_motion_ms;
 static bool motion_status_available;
 
+#if defined(CONFIG_BMI270)
+static int bmi_set_gyro_odr(int hz)
+{
+    struct sensor_value odr = { .val1 = hz, .val2 = 0 };
+    if (!device_is_ready(bmi)) return -ENODEV;
+    return sensor_attr_set(bmi, SENSOR_CHAN_GYRO_XYZ,
+                           SENSOR_ATTR_SAMPLING_FREQUENCY, &odr);
+}
+
+static int bmi_disable_unused_accel(void)
+{
+    struct sensor_value off = { .val1 = 0, .val2 = 0 };
+    if (!device_is_ready(bmi)) return -ENODEV;
+    return sensor_attr_set(bmi, SENSOR_CHAN_ACCEL_XYZ,
+                           SENSOR_ATTR_SAMPLING_FREQUENCY, &off);
+}
+#endif
+
 void gl_motion_telemetry_run(gl_batch_encoder *encoder)
 {
+#if defined(CONFIG_BMI270)
+    if (device_is_ready(bmi)) {
+        int accel_off_rc = bmi_disable_unused_accel();
+        int gyro_off_rc = bmi_set_gyro_odr(0);
+        if (accel_off_rc != 0 || gyro_off_rc != 0)
+            printk("GEOLOGKIT_MOTION {\"status\":\"bmi_idle_config_error\",\"accel_rc\":%d,\"gyro_rc\":%d}\n",
+                   accel_off_rc, gyro_off_rc);
+    }
+#endif
     int64_t next_window = k_uptime_get() + MOTION_PERIOD_MS;
     for (;;) {
         int64_t now = k_uptime_get();
@@ -40,10 +70,22 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
         }
         next_window += MOTION_PERIOD_MS;
         if (next_window < now) next_window = now + MOTION_PERIOD_MS;
+#if defined(CONFIG_BMI270)
+        bool bmi_ready = device_is_ready(bmi);
+        int bmi_enable_rc = bmi_ready ? bmi_set_gyro_odr(25) : -ENODEV;
+        if (bmi_enable_rc == 0) k_msleep(100);
+#endif
         uint64_t start = (uint64_t)k_uptime_get();
         gl_motion_stats stats;
+#if defined(CONFIG_BMI270)
+        gl_motion_stats gyro_stats;
+#endif
         (void)gl_motion_init(&stats, MOTION_SAMPLES, MOTION_WINDOW_MS, 5.0);
+#if defined(CONFIG_BMI270)
+        (void)gl_motion_init(&gyro_stats, MOTION_SAMPLES, MOTION_WINDOW_MS, 5.0);
+#endif
         uint32_t errors = 0;
+        uint32_t gyro_errors = 0;
         int64_t deadline = (int64_t)start + MOTION_WINDOW_MS;
         if (!device_is_ready(accel)) errors = MOTION_SAMPLES;
         while (device_is_ready(accel) && k_uptime_get() < deadline) {
@@ -55,31 +97,72 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
                 for (int axis = 0; axis < 3; ++axis) xyz[axis] = sensor_value_to_double(&values[axis]);
                 if (gl_motion_add_xyz(&stats, (uint64_t)k_uptime_get(), xyz) != 0) errors++;
             } else errors++;
+#if defined(CONFIG_BMI270)
+            if (bmi_enable_rc == 0) {
+                struct sensor_value gyro_values[3];
+                int gyro_rc = sensor_sample_fetch(bmi);
+                if (gyro_rc == 0) gyro_rc = sensor_channel_get(bmi, SENSOR_CHAN_GYRO_XYZ, gyro_values);
+                if (gyro_rc == 0) {
+                    double gyro_xyz[3];
+                    for (int axis = 0; axis < 3; ++axis)
+                        gyro_xyz[axis] = sensor_value_to_double(&gyro_values[axis]);
+                    if (gl_motion_add_xyz(&gyro_stats, (uint64_t)k_uptime_get(), gyro_xyz) != 0) gyro_errors++;
+                } else gyro_errors++;
+            } else if (bmi_ready) gyro_errors++;
+#endif
             k_sleep(K_MSEC(MOTION_SAMPLE_MS));
         }
+#if defined(CONFIG_BMI270)
+        int bmi_disable_rc = bmi_ready ? bmi_set_gyro_odr(0) : -ENODEV;
+        if (bmi_disable_rc != 0 && bmi_ready) gyro_errors++;
+#endif
         uint64_t end = (uint64_t)k_uptime_get();
         gl_motion_summary result;
+#if defined(CONFIG_BMI270)
+        gl_motion_summary gyro_result;
+#endif
         (void)gl_motion_finish(&stats, &result);
+#if defined(CONFIG_BMI270)
+        (void)gl_motion_finish(&gyro_stats, &gyro_result);
+#endif
         if (!result.has_samples) {
             printk("GEOLOGKIT_MOTION {\"status\":\"no_samples\",\"errors\":%u}\n", errors);
             continue;
         }
+        uint32_t all_errors = errors > UINT32_MAX - gyro_errors ? UINT32_MAX : errors + gyro_errors;
         gl_motion_telemetry_summary summary = {
             .window_start_monotonic_ms = start,
             .window_end_monotonic_ms = end,
             .sample_count = result.sample_count,
-            .drop_count = result.drop_count + errors,
+            .drop_count = result.drop_count > UINT32_MAX - all_errors ? UINT32_MAX : result.drop_count + all_errors,
             .actual_odr_hz = result.actual_odr_hz,
             .norm_peak = result.norm_peak,
+#if defined(CONFIG_BMI270)
+            .gyro_sample_count = gyro_result.sample_count,
+            .gyro_actual_odr_hz = gyro_result.actual_odr_hz,
+            .gyro_supported = true,
+            .gyro_has_samples = gyro_result.has_samples,
+#endif
             .has_samples = true,
-            .partial = errors != 0 || result.sample_count < MOTION_SAMPLES / 2,
+            .partial = errors != 0 || result.sample_count < MOTION_SAMPLES / 2 ||
+#if defined(CONFIG_BMI270)
+                       bmi_enable_rc != 0 || bmi_disable_rc != 0 || gyro_errors != 0 || gyro_result.sample_count < MOTION_SAMPLES / 2,
+#else
+                       false,
+#endif
         };
-        result.drop_count = result.drop_count > UINT32_MAX - errors ? UINT32_MAX : result.drop_count + errors;
+        result.drop_count = summary.drop_count;
         for (int axis = 0; axis < 3; ++axis) {
             summary.mean[axis] = result.mean[axis];
             summary.min[axis] = result.min[axis];
             summary.max[axis] = result.max[axis];
             summary.variance[axis] = result.population_variance[axis];
+#if defined(CONFIG_BMI270)
+            summary.gyro_mean[axis] = gyro_result.mean[axis];
+            summary.gyro_min[axis] = gyro_result.min[axis];
+            summary.gyro_max[axis] = gyro_result.max[axis];
+            summary.gyro_variance[axis] = gyro_result.population_variance[axis];
+#endif
         }
         gl_observation_time time = {
             .monotonic_ms = end,

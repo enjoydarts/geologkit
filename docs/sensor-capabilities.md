@@ -43,7 +43,9 @@ nrfutil sdk-manager toolchain launch --ncs-version v3.2.0 --chdir "$PWD/west-wor
 
 The probe waits 15 seconds after boot and then emits a five-second window of `GEOLOGKIT_MOTION_PROBE` JSON lines at the nRF91 USB console. XYZ values are milli-units of the indicated sensor unit; timestamps are monotonic. Polling rates are measured from fetch timestamps and do not establish sensor ODR or FIFO throughput. The probe preserves normal battery and environment reporting and does not send telemetry independently.
 
-BMM350 initialization blocked both the combined and single-sensor diagnostic images. Deferring initialization allowed the application to start, but the driver call still did not return. The BMM-only configuration and overlay are retained solely for isolated diagnosis; the normal and combined probe configurations leave BMM350 disabled. No magnetic values have been verified.
+BMM350 initialization blocked both the combined and single-sensor diagnostic images. Deferring initialization allowed the application to start, but the driver call still did not return. Pinned Zephyr source showed an unbounded OTP status poll and an OTP dump that could hide an earlier word-read error. `firmware/patches/ncs-v3.2.0-bmm350-bounded-otp.patch` adds a 20-poll, 1 ms limit per OTP word and stops at the first failed word. Its apply script checks the pinned Zephyr revision and exact original/patched source hashes. The working SDK copy is patched; the repository patch preserves the change for clean SDK installs.
+
+The BMM-only config and overlay remain isolated at `firmware/app/app_motion_probe_bmm.conf` and `firmware/app/boards/thingy91x_nrf9151_ns_motion_bmm.overlay`. The diagnostic probe waits 15 seconds, then gathers at most five seconds of real magnetometer samples, converts the driver's Gauss values to µT, and emits measured counts and population statistics. Production configurations still leave BMM350 disabled. Initialization and readings on the physical unit are pending the isolated diagnostic build.
 
 The local waveform decoder can inspect a captured binary stream and validate it against a device manifest when available:
 

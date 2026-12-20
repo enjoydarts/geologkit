@@ -49,6 +49,10 @@ typedef struct {
     double mean[3], min[3], max[3], variance[3];
     double actual_odr_hz;
     double norm_peak;
+    uint32_t gyro_sample_count;
+    double gyro_mean[3], gyro_min[3], gyro_max[3], gyro_variance[3];
+    double gyro_actual_odr_hz;
+    bool gyro_supported, gyro_has_samples;
     bool has_samples;
     bool partial;
     const char *motion_state; /* optional: moving, stationary, unknown */

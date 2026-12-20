@@ -1,0 +1,62 @@
+--- a/zephyr/drivers/sensor/bosch/bmm350/bmm350.c
++++ b/zephyr/drivers/sensor/bosch/bmm350/bmm350.c
+@@ -14,6 +14,7 @@
+ #include <zephyr/logging/log.h>
+ #include <zephyr/sys/util.h>
+ #include <zephyr/sys/check.h>
++#include <zephyr/kernel.h>
+ 
+ #include "bmm350.h"
+ #include "bmm350_decoder.h"
+@@ -21,6 +22,9 @@
+ 
+ LOG_MODULE_REGISTER(BMM350, CONFIG_SENSOR_LOG_LEVEL);
+ 
++#define BMM350_OTP_MAX_POLLS 20u
++#define BMM350_OTP_POLL_DELAY_US 1000u
++
+ static int bmm350_read_otp_word(const struct device *dev, uint8_t addr, uint16_t *lsb_msb)
+ {
+ 	int ret;
+@@ -40,7 +44,7 @@
+ 		return ret;
+ 	}
+ 
+-	do {
++	for (uint8_t attempt = 0; attempt < BMM350_OTP_MAX_POLLS; ++attempt) {
+ 		/* Get OTP status */
+ 		ret = bmm350_reg_read(dev, BMM350_REG_OTP_STATUS_REG, &rx_buf[0], sizeof(rx_buf));
+ 		if (ret != 0) {
+@@ -52,12 +56,20 @@
+ 		if (otp_err != BMM350_OTP_STATUS_NO_ERROR) {
+ 			break;
+ 		}
+-	} while ((!(otp_status & BMM350_OTP_STATUS_CMD_DONE)) && (ret == BMM350_OK));
++		if (otp_status & BMM350_OTP_STATUS_CMD_DONE) {
++			break;
++		}
++		k_usleep(BMM350_OTP_POLL_DELAY_US);
++	}
+ 
+ 	if (otp_err != BMM350_OTP_STATUS_NO_ERROR) {
+ 		LOG_ERR("OTP error code: 0x%02x", otp_err);
+ 		return -EIO;
+ 	}
++	if (!(otp_status & BMM350_OTP_STATUS_CMD_DONE)) {
++		LOG_ERR("OTP read timed out for word address 0x%02x", addr);
++		return -ETIMEDOUT;
++	}
+ 
+ 	/* Get OTP L/MSB data */
+ 	ret = bmm350_reg_read(dev, BMM350_REG_OTP_DATA_MSB_REG, &rx_buf[0], sizeof(rx_buf));
+@@ -179,6 +191,10 @@
+ 
+ 	for (uint8_t idx = 0; idx < BMM350_OTP_DATA_LENGTH; idx++) {
+ 		ret = bmm350_read_otp_word(dev, idx, &otp_word);
++		if (ret != BMM350_OK) {
++			LOG_ERR("OTP dump failed at word address 0x%02x, ret = %d", idx, ret);
++			return ret;
++		}
+ 		data->otp_data[idx] = otp_word;
+ 	}
+ 
