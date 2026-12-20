@@ -1,0 +1,13 @@
+/* Full motion overlay plus opt-in BMM350 deferred initialization. */
+&i2c2 {
+	status = "okay";
+};
+
+&accelerometer_lp {
+	status = "okay";
+};
+
+&magnetometer {
+	status = "okay";
+	zephyr,deferred-init;
+};

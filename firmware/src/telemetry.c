@@ -313,6 +313,8 @@ int gl_encode_motion_batch_with_events(gl_batch_encoder *encoder, const gl_obser
         summary->window_end_monotonic_ms > time->monotonic_ms || event_count > 2u ||
         (summary->gyro_has_samples && (!summary->gyro_supported || !summary->gyro_sample_count ||
          !in_range(summary->gyro_actual_odr_hz, 0.0, 1000.0))) ||
+        (summary->mag_has_samples && (!summary->mag_supported || !summary->mag_sample_count ||
+         !in_range(summary->mag_actual_odr_hz, 0.0, 1000.0))) ||
         (event_count && !events) || (summary->motion_state &&
         !one_of(summary->motion_state, states, sizeof states / sizeof states[0])) ||
         event_count + 1u > UINT32_MAX - encoder->sequence) return -1;
@@ -331,6 +333,16 @@ int gl_encode_motion_batch_with_events(gl_batch_encoder *encoder, const gl_obser
                 !in_range(summary->gyro_variance[axis], 0.0, 10000.0)) return -1;
         }
     }
+    if (summary->mag_has_samples) {
+        if (!in_range(summary->mag_norm_mean, 0.0, 4000.0) ||
+            !in_range(summary->mag_norm_peak, 0.0, 4000.0)) return -1;
+        for (size_t axis = 0; axis < 3u; ++axis) {
+            if (!in_range(summary->mag_mean[axis], -2000.0, 2000.0) ||
+                !in_range(summary->mag_min[axis], -2000.0, 2000.0) ||
+                !in_range(summary->mag_max[axis], -2000.0, 2000.0) ||
+                !in_range(summary->mag_variance[axis], 0.0, 4000000.0)) return -1;
+        }
+    }
     json_writer w = { output, capacity, 0, false };
     uint32_t sequence = encoder->sequence;
     append(&w, "{\"schema_version\":1,\"batch_id\":\"%016" PRIx64 "-%" PRIu32 "\",\"firmware_version\":", encoder->boot_nonce, sequence);
@@ -338,10 +350,19 @@ int gl_encode_motion_batch_with_events(gl_batch_encoder *encoder, const gl_obser
     append(&w, ",\"records\":[{\"id\":\"%016" PRIx64 "-%" PRIu32 "\",\"kind\":\"motion_summary\",\"observed_at_ms\":", encoder->boot_nonce, sequence);
     if (time->timestamp_known) append(&w, "%" PRIu64, time->observed_at_ms); else append(&w, "null");
     append(&w, ",\"boot_id\":\"%016" PRIx64 "\",\"monotonic_ms\":%" PRIu64 ",\"time_quality\":\"%s\",\"data\":{", encoder->boot_nonce, time->monotonic_ms, time->time_quality);
-    bool partial = summary->partial || (summary->gyro_supported && !summary->gyro_has_samples);
-    append(&w, "\"status\":\"%s\",\"window_start_monotonic_ms\":%" PRIu64 ",\"window_end_monotonic_ms\":%" PRIu64 ",\"frame_id\":\"adxl367-normal-v1\",\"sample_counts\":{\"accel\":%u,\"gyro\":%u,\"mag\":0},\"actual_odr_hz\":{\"accel\":%.3f,\"gyro\":", partial ? "partial" : "ok", summary->window_start_monotonic_ms, summary->window_end_monotonic_ms, summary->sample_count, summary->gyro_sample_count, summary->actual_odr_hz);
+    bool partial = summary->partial || (summary->gyro_supported && !summary->gyro_has_samples) ||
+                   (summary->mag_supported && !summary->mag_has_samples);
+    append(&w, "\"status\":\"%s\",\"window_start_monotonic_ms\":%" PRIu64 ",\"window_end_monotonic_ms\":%" PRIu64 ",\"frame_id\":\"adxl367-normal-v1\",\"sample_counts\":{\"accel\":%u,\"gyro\":%u,\"mag\":%u},\"actual_odr_hz\":{\"accel\":%.3f,\"gyro\":", partial ? "partial" : "ok", summary->window_start_monotonic_ms, summary->window_end_monotonic_ms, summary->sample_count, summary->gyro_sample_count, summary->mag_sample_count, summary->actual_odr_hz);
     number(&w, summary->gyro_actual_odr_hz, summary->gyro_has_samples, 3);
-    append(&w, ",\"mag\":null},\"drop_count\":%u,\"sensor_ids\":{\"accel\":\"adxl367\",\"gyro\":\"%s\",\"mag\":\"unsupported\"},\"quality_flags\":[],\"algorithm_version\":\"welford-v1\",\"accel_mps2\":{\"norm_peak\":%.3f,\"dynamic_rms\":", summary->drop_count, summary->gyro_supported ? "bmi270" : "unsupported", summary->norm_peak);
+    append(&w, ",\"mag\":"); number(&w, summary->mag_actual_odr_hz, summary->mag_has_samples, 3);
+    append(&w, "},\"drop_count\":%u,\"sensor_ids\":{\"accel\":\"adxl367\",\"gyro\":\"%s\",\"mag\":\"%s\"},\"quality_flags\":[", summary->drop_count, summary->gyro_supported ? "bmi270" : "unsupported", summary->mag_supported ? "bmm350" : "unsupported");
+    bool has_quality_flag = summary->mag_supported && !summary->mag_has_samples;
+    if (has_quality_flag) json_string(&w, "partial");
+    if (summary->mag_has_samples) {
+        if (has_quality_flag) append(&w, ",");
+        json_string(&w, "uncalibrated");
+    }
+    append(&w, "],\"algorithm_version\":\"welford-v1\",\"accel_mps2\":{\"norm_peak\":%.3f,\"dynamic_rms\":", summary->norm_peak);
     double sum = 0.0;
     bool variance_valid = true;
     for (size_t i = 0; i < 3u; ++i) {
@@ -370,6 +391,17 @@ int gl_encode_motion_batch_with_events(gl_batch_encoder *encoder, const gl_obser
         append(&w, "],\"variance\":[");
         for (int i = 0; i < 3; ++i) append(&w, "%s%.6f", i ? "," : "", summary->gyro_variance[i]);
         append(&w, "]}");
+    }
+    if (summary->mag_has_samples) {
+        append(&w, ",\"mag_ut\":{\"mean\":[");
+        for (int i = 0; i < 3; ++i) append(&w, "%s%.4f", i ? "," : "", summary->mag_mean[i]);
+        append(&w, "],\"min\":[");
+        for (int i = 0; i < 3; ++i) append(&w, "%s%.4f", i ? "," : "", summary->mag_min[i]);
+        append(&w, "],\"max\":[");
+        for (int i = 0; i < 3; ++i) append(&w, "%s%.4f", i ? "," : "", summary->mag_max[i]);
+        append(&w, "],\"variance\":[");
+        for (int i = 0; i < 3; ++i) append(&w, "%s%.4f", i ? "," : "", summary->mag_variance[i]);
+        append(&w, "],\"norm_mean\":%.4f,\"norm_peak\":%.4f}", summary->mag_norm_mean, summary->mag_norm_peak);
     }
     if (summary->motion_state) { append(&w, ",\"motion_state\":"); json_string(&w, summary->motion_state); }
     append(&w, "}}");

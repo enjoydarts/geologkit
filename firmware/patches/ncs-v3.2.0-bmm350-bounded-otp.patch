@@ -1,3 +1,5 @@
+diff --git a/zephyr/drivers/sensor/bosch/bmm350/bmm350.c b/zephyr/drivers/sensor/bosch/bmm350/bmm350.c
+index 337f4f4e2cc..6335b0f5a94 100644
 --- a/zephyr/drivers/sensor/bosch/bmm350/bmm350.c
 +++ b/zephyr/drivers/sensor/bosch/bmm350/bmm350.c
 @@ -14,6 +14,7 @@
@@ -18,7 +20,7 @@
  static int bmm350_read_otp_word(const struct device *dev, uint8_t addr, uint16_t *lsb_msb)
  {
  	int ret;
-@@ -40,7 +44,7 @@
+@@ -40,7 +44,7 @@ static int bmm350_read_otp_word(const struct device *dev, uint8_t addr, uint16_t
  		return ret;
  	}
  
@@ -27,7 +29,7 @@
  		/* Get OTP status */
  		ret = bmm350_reg_read(dev, BMM350_REG_OTP_STATUS_REG, &rx_buf[0], sizeof(rx_buf));
  		if (ret != 0) {
-@@ -52,12 +56,20 @@
+@@ -52,12 +56,20 @@ static int bmm350_read_otp_word(const struct device *dev, uint8_t addr, uint16_t
  		if (otp_err != BMM350_OTP_STATUS_NO_ERROR) {
  			break;
  		}
@@ -49,7 +51,7 @@
  
  	/* Get OTP L/MSB data */
  	ret = bmm350_reg_read(dev, BMM350_REG_OTP_DATA_MSB_REG, &rx_buf[0], sizeof(rx_buf));
-@@ -179,6 +191,10 @@
+@@ -179,6 +191,10 @@ static int bmm350_otp_dump_after_boot(const struct device *dev)
  
  	for (uint8_t idx = 0; idx < BMM350_OTP_DATA_LENGTH; idx++) {
  		ret = bmm350_read_otp_word(dev, idx, &otp_word);
@@ -60,3 +62,56 @@
  		data->otp_data[idx] = otp_word;
  	}
  
+@@ -891,6 +907,10 @@ static int bmm350_init_chip(const struct device *dev)
+ 
+ 	ret = bmm350_otp_dump_after_boot(dev);
+ 	LOG_DBG("bmm350 chip_id 0x%x otp dump after boot %d", chip_id[2], ret);
++	if (ret != 0) {
++		LOG_ERR("failed to read BMM350 OTP calibration: %d", ret);
++		goto err_poweroff;
++	}
+ 
+ 	if (bmm350_reg_write(dev, BMM350_REG_OTP_CMD_REG, BMM350_OTP_CMD_PWR_OFF_OTP) < 0) {
+ 		LOG_ERR("failed to set REP");
+diff --git a/zephyr/drivers/sensor/bosch/bmm350/bmm350_bus.c b/zephyr/drivers/sensor/bosch/bmm350/bmm350_bus.c
+index e82455e66dd..26398149e5a 100644
+--- a/zephyr/drivers/sensor/bosch/bmm350/bmm350_bus.c
++++ b/zephyr/drivers/sensor/bosch/bmm350/bmm350_bus.c
+@@ -52,27 +52,27 @@ static int bmm350_prep_reg_write_rtio_async(const struct bmm350_bus *bus,
+ {
+ 	struct rtio *ctx = bus->rtio.ctx;
+ 	struct rtio_iodev *iodev = bus->rtio.iodev;
+-	struct rtio_sqe *write_reg_sqe = rtio_sqe_acquire(ctx);
+-	struct rtio_sqe *write_buf_sqe = rtio_sqe_acquire(ctx);
++	struct rtio_sqe *write_sqe = rtio_sqe_acquire(ctx);
++	uint8_t write_buf[2] = {reg, val};
+ 
+-	if (!write_reg_sqe || !write_buf_sqe) {
++	if (!write_sqe) {
+ 		rtio_sqe_drop_all(ctx);
+ 		return -ENOMEM;
+ 	}
+ 
+-	rtio_sqe_prep_tiny_write(write_reg_sqe, iodev, RTIO_PRIO_NORM, &reg, 1, NULL);
+-	write_reg_sqe->flags |= RTIO_SQE_TRANSACTION;
+-	rtio_sqe_prep_tiny_write(write_buf_sqe, iodev, RTIO_PRIO_NORM, &val, 1, NULL);
++	/* Keep register address and value in one I2C write transaction. */
++	rtio_sqe_prep_tiny_write(write_sqe, iodev, RTIO_PRIO_NORM,
++				 write_buf, sizeof(write_buf), NULL);
+ 	if (bus->rtio.type == BMM350_BUS_TYPE_I2C) {
+-		write_buf_sqe->iodev_flags |= RTIO_IODEV_I2C_STOP;
++		write_sqe->iodev_flags |= RTIO_IODEV_I2C_STOP;
+ 	}
+ 
+-	/** Send back last SQE so it can be concatenated later. */
++	/** Send back the SQE so it can be concatenated later. */
+ 	if (out) {
+-		*out = write_buf_sqe;
++		*out = write_sqe;
+ 	}
+ 
+-	return 2;
++	return 1;
+ }
+ 
+ static int bmm350_reg_read_rtio(const struct bmm350_bus *bus, uint8_t start, uint8_t *buf, int size)

@@ -53,6 +53,10 @@ typedef struct {
     double gyro_mean[3], gyro_min[3], gyro_max[3], gyro_variance[3];
     double gyro_actual_odr_hz;
     bool gyro_supported, gyro_has_samples;
+    uint32_t mag_sample_count;
+    double mag_mean[3], mag_min[3], mag_max[3], mag_variance[3];
+    double mag_actual_odr_hz, mag_norm_mean, mag_norm_peak;
+    bool mag_supported, mag_has_samples;
     bool has_samples;
     bool partial;
     const char *motion_state; /* optional: moving, stationary, unknown */

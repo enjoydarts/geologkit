@@ -22,6 +22,10 @@
 #define MOTION_JSON_CAPACITY 2048
 
 static const struct device *const accel = DEVICE_DT_GET_OR_NULL(DT_NODELABEL(accelerometer_lp));
+#if defined(CONFIG_GEOLOGKIT_MOTION_BMM350)
+static const struct device *const magnetometer = DEVICE_DT_GET_OR_NULL(DT_NODELABEL(magnetometer));
+#define MOTION_MAG_ODR_HZ 6.25
+#endif
 #if defined(CONFIG_BMI270)
 static const struct device *const bmi = DEVICE_DT_GET_OR_NULL(DT_NODELABEL(accelerometer_hp));
 #endif
@@ -87,6 +91,23 @@ static int bmi_disable_unused_accel(void)
 
 void gl_motion_telemetry_run(gl_batch_encoder *encoder)
 {
+#if defined(CONFIG_GEOLOGKIT_MOTION_BMM350)
+    int mag_init_rc = 0;
+    if (magnetometer && !device_is_ready(magnetometer)) {
+#if DT_NODE_HAS_PROP(DT_NODELABEL(magnetometer), zephyr_deferred_init)
+        mag_init_rc = device_init(magnetometer);
+#else
+        mag_init_rc = -ENODEV;
+#endif
+    }
+    bool mag_ready = magnetometer && device_is_ready(magnetometer);
+    struct sensor_value mag_odr = { .val1 = 6, .val2 = 250000 };
+    int mag_enable_rc = mag_ready ? sensor_attr_set(magnetometer, SENSOR_CHAN_MAGN_XYZ,
+                                     SENSOR_ATTR_SAMPLING_FREQUENCY, &mag_odr) : -ENODEV;
+    printk("GEOLOGKIT_MOTION {\"status\":\"bmm350_%s\",\"init_rc\":%d}\n",
+           mag_ready && mag_enable_rc == 0 ? "ready" : "unavailable",
+           mag_enable_rc != 0 ? mag_enable_rc : mag_init_rc);
+#endif
 #if defined(CONFIG_BMI270)
     if (device_is_ready(bmi)) {
         int accel_off_rc = bmi_disable_unused_accel();
@@ -119,10 +140,17 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
 #endif
         uint64_t start = (uint64_t)k_uptime_get();
         gl_motion_stats stats;
+#if defined(CONFIG_GEOLOGKIT_MOTION_BMM350)
+        gl_motion_stats mag_stats;
+#endif
 #if defined(CONFIG_BMI270)
         gl_motion_stats gyro_stats;
 #endif
         (void)gl_motion_init(&stats, MOTION_SAMPLES, MOTION_WINDOW_MS, 5.0);
+#if defined(CONFIG_GEOLOGKIT_MOTION_BMM350)
+        (void)gl_motion_init(&mag_stats, MOTION_SAMPLES, MOTION_WINDOW_MS, MOTION_MAG_ODR_HZ);
+        uint32_t mag_errors = mag_enable_rc == 0 ? 0u : 1u;
+#endif
 #if defined(CONFIG_BMI270)
         (void)gl_motion_init(&gyro_stats, MOTION_SAMPLES, MOTION_WINDOW_MS, 5.0);
 #endif
@@ -139,6 +167,21 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
                 for (int axis = 0; axis < 3; ++axis) xyz[axis] = sensor_value_to_double(&values[axis]);
                 if (gl_motion_add_xyz(&stats, (uint64_t)k_uptime_get(), xyz) != 0) errors++;
             } else errors++;
+#if defined(CONFIG_GEOLOGKIT_MOTION_BMM350)
+            if (mag_enable_rc == 0) {
+                struct sensor_value mag_values[3];
+                int mag_rc = sensor_sample_fetch(magnetometer);
+                if (mag_rc == 0) mag_rc = sensor_channel_get(magnetometer, SENSOR_CHAN_MAGN_XYZ, mag_values);
+                if (mag_rc == 0) {
+                    double mag_xyz[3];
+                    for (int axis = 0; axis < 3; ++axis) {
+                        /* The pinned Zephyr BMM350 driver returns Gauss. */
+                        mag_xyz[axis] = sensor_value_to_double(&mag_values[axis]) * 100.0;
+                    }
+                    if (gl_motion_add_xyz(&mag_stats, (uint64_t)k_uptime_get(), mag_xyz) != 0) mag_errors++;
+                } else mag_errors++;
+            }
+#endif
 #if defined(CONFIG_BMI270)
             if (bmi_enable_rc == 0) {
                 struct sensor_value gyro_values[3];
@@ -162,10 +205,16 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
         if (activity_wake && (int64_t)end >= next_window)
             next_window = (int64_t)end + MOTION_PERIOD_MS;
         gl_motion_summary result;
+#if defined(CONFIG_GEOLOGKIT_MOTION_BMM350)
+        gl_motion_summary mag_result;
+#endif
 #if defined(CONFIG_BMI270)
         gl_motion_summary gyro_result;
 #endif
         (void)gl_motion_finish(&stats, &result);
+#if defined(CONFIG_GEOLOGKIT_MOTION_BMM350)
+        (void)gl_motion_finish(&mag_stats, &mag_result);
+#endif
 #if defined(CONFIG_BMI270)
         (void)gl_motion_finish(&gyro_stats, &gyro_result);
 #endif
@@ -174,6 +223,10 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
             continue;
         }
         uint32_t all_errors = errors > UINT32_MAX - gyro_errors ? UINT32_MAX : errors + gyro_errors;
+#if defined(CONFIG_GEOLOGKIT_MOTION_BMM350)
+        if (mag_errors > UINT32_MAX - all_errors) all_errors = UINT32_MAX;
+        else all_errors += mag_errors;
+#endif
         gl_motion_telemetry_summary summary = {
             .window_start_monotonic_ms = start,
             .window_end_monotonic_ms = end,
@@ -187,6 +240,14 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
             .gyro_supported = true,
             .gyro_has_samples = gyro_result.has_samples,
 #endif
+#if defined(CONFIG_GEOLOGKIT_MOTION_BMM350)
+            .mag_sample_count = mag_result.sample_count,
+            .mag_actual_odr_hz = mag_result.actual_odr_hz,
+            .mag_norm_mean = mag_result.norm_mean,
+            .mag_norm_peak = mag_result.norm_peak,
+            .mag_supported = true,
+            .mag_has_samples = mag_result.has_samples,
+#endif
             .has_samples = true,
             .partial = errors != 0 || result.sample_count < MOTION_SAMPLES / 2 ||
 #if defined(CONFIG_BMI270)
@@ -195,6 +256,9 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
                        false,
 #endif
         };
+#if defined(CONFIG_GEOLOGKIT_MOTION_BMM350)
+        summary.partial = summary.partial || mag_errors != 0 || mag_result.sample_count == 0;
+#endif
         result.drop_count = summary.drop_count;
         for (int axis = 0; axis < 3; ++axis) {
             summary.mean[axis] = result.mean[axis];
@@ -206,6 +270,12 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
             summary.gyro_min[axis] = gyro_result.min[axis];
             summary.gyro_max[axis] = gyro_result.max[axis];
             summary.gyro_variance[axis] = gyro_result.population_variance[axis];
+#endif
+#if defined(CONFIG_GEOLOGKIT_MOTION_BMM350)
+            summary.mag_mean[axis] = mag_result.mean[axis];
+            summary.mag_min[axis] = mag_result.min[axis];
+            summary.mag_max[axis] = mag_result.max[axis];
+            summary.mag_variance[axis] = mag_result.population_variance[axis];
 #endif
         }
         gl_observation_time time = {
@@ -266,10 +336,18 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
                     encoder->sequence - (uint32_t)event_count - 1u,
                     (uint8_t)(event_count + 1u), motion_payload, length, NULL);
         memset(motion_payload, 0, sizeof(motion_payload));
-        printk("GEOLOGKIT_MOTION {\"status\":\"%s\",\"wake_reason\":\"%s\",\"activity_irq_available\":%s,\"samples\":%u,\"errors\":%u,\"events\":%u,\"odr_hz_milli\":%u}\n",
+        printk("GEOLOGKIT_MOTION {\"status\":\"%s\",\"wake_reason\":\"%s\",\"activity_irq_available\":%s,\"samples\":%u,\"errors\":%u,\"events\":%u,\"odr_hz_milli\":%u"
+#if defined(CONFIG_GEOLOGKIT_MOTION_BMM350)
+               ",\"mag_samples\":%u,\"mag_errors\":%u,\"mag_odr_hz_milli\":%u"
+#endif
+               "}\n",
                rc ? "queue_error" : "queued", activity_wake ? "adxl367_activity" : "periodic_fallback",
                motion_activity_irq_available ? "true" : "false", result.sample_count, errors, (unsigned int)event_count,
-               (unsigned int)(result.actual_odr_hz * 1000.0));
+               (unsigned int)(result.actual_odr_hz * 1000.0)
+#if defined(CONFIG_GEOLOGKIT_MOTION_BMM350)
+               , mag_result.sample_count, mag_errors, (unsigned int)(mag_result.actual_odr_hz * 1000.0)
+#endif
+               );
     }
 }
 

@@ -27,6 +27,15 @@ config GEOLOGKIT_MOTION_TELEMETRY
 	  Sample the Thingy:91 X ADXL367 in bounded five-second windows and queue
 	  validated motion summary records for the normal LTE telemetry uplink.
 
+config GEOLOGKIT_MOTION_BMM350
+	bool "Opt-in BMM350 magnetic summary telemetry"
+	depends on GEOLOGKIT_MOTION_TELEMETRY && BMM350
+	default n
+	help
+	  Enable the deferred Thingy:91 X BMM350 only after its initialization and
+	  real sensor output are verified on the target board. When disabled, the
+	  existing ADXL367/BMI270 motion and LTE paths remain unchanged.
+
 config GEOLOGKIT_GNSS_PROBE
 	bool "Experimental GNSS USB diagnostic probe"
 	depends on GEOLOGKIT_GNSS && LTE_LINK_CONTROL
