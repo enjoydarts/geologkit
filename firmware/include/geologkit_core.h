@@ -119,8 +119,9 @@ typedef struct {
     bool cache_ready;
     uint32_t fill_started, fill_stored, fill_failed, inject_applied, inject_failed;
     int http_status;
+    int ledger_http_status;
     uint32_t response_bytes;
-    bool has_http_status, has_response_bytes;
+    bool has_http_status, has_response_bytes, has_ledger_http_status;
 } gl_pgps_health;
 typedef struct {
     bool agnss_enabled, pgps_enabled;

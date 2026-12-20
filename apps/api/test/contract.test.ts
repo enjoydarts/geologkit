@@ -110,6 +110,17 @@ describe('generated Telemetry v1 JSON Schema', () => {
     };
     for (const validator of [telemetrySchema, jsonSchemaValidator])
       expect(validator.safeParse(batch).success).toBe(true);
+    const ledgerError = structuredClone(batch);
+    const ledgerPgps = ledgerError.records.find((record) => record.kind === 'health').data
+      .gnss_assistance.pgps;
+    ledgerPgps.stage = 'ledger_report';
+    ledgerPgps.code = -13;
+    ledgerPgps.ledger_http_status = 409;
+    for (const validator of [telemetrySchema, jsonSchemaValidator])
+      expect(validator.safeParse(ledgerError).success).toBe(true);
+    ledgerPgps.ledger_http_status = 600;
+    for (const validator of [telemetrySchema, jsonSchemaValidator])
+      expect(validator.safeParse(ledgerError).success).toBe(false);
     const bad = structuredClone(batch);
     bad.records.find((record) => record.kind === 'health').data.gnss_assistance.secret = 'x';
     expect(telemetrySchema.safeParse(bad).success).toBe(false);

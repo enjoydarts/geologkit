@@ -26,18 +26,22 @@ struct gl_nrf_cloud_pgps_scratch {
 
 enum gl_pgps_stage { GL_PGPS_IDLE, GL_PGPS_INIT, GL_PGPS_REQUEST, GL_PGPS_JWT,
 	GL_PGPS_REST, GL_PGPS_PROCESS, GL_PGPS_READY, GL_PGPS_STORED,
-	GL_PGPS_INJECT, GL_PGPS_GRANT, GL_PGPS_LEDGER };
+	GL_PGPS_INJECT, GL_PGPS_GRANT, GL_PGPS_LEDGER,
+	GL_PGPS_LEDGER_RESERVE, GL_PGPS_LEDGER_REPORT, GL_PGPS_LEDGER_RECONCILE,
+	GL_PGPS_LEDGER_ACK };
 struct gl_nrf_cloud_pgps_stats {
 	enum gl_pgps_stage stage;
 	int32_t code;
 	bool cache_ready;
 	uint32_t fill_started, fill_stored, fill_failed, inject_applied, inject_failed;
 	int http_status;
+	int ledger_http_status;
 	uint32_t response_bytes;
-	bool has_http_status, has_response_bytes;
+	bool has_http_status, has_response_bytes, has_ledger_http_status;
 };
 void gl_nrf_cloud_pgps_stats_get(struct gl_nrf_cloud_pgps_stats *stats);
 void gl_nrf_cloud_pgps_note_stage(enum gl_pgps_stage stage, int code);
+void gl_nrf_cloud_pgps_note_ledger_http(int status);
 
 /* One bounded cold-cache fill. Returns only after the SDK reports that the
  * prediction set is fully stored, or a bounded timeout/error occurs. */

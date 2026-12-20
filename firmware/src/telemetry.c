@@ -282,9 +282,14 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
                    gnss->provider_started, gnss->assistance_applied, gnss->provider_uncertain);
             if (gnss->has_pgps) {
                 const gl_pgps_health *pgps = &gnss->pgps;
-                static const char *const pgps_stages[] = { "idle", "init", "request", "jwt", "rest", "process", "ready", "stored", "inject", "grant", "ledger" };
+                static const char *const pgps_stages[] = {
+                    "idle", "init", "request", "jwt", "rest", "process", "ready", "stored",
+                    "inject", "grant", "ledger", "ledger_reserve", "ledger_report",
+                    "ledger_reconcile", "ledger_ack"
+                };
                 const bool valid_stage = one_of(pgps->stage, pgps_stages, sizeof pgps_stages / sizeof pgps_stages[0]);
-                if (!valid_stage || (pgps->has_http_status && (pgps->http_status < 0 || pgps->http_status > 599))) writer.failed = true;
+                if (!valid_stage || (pgps->has_http_status && (pgps->http_status < 0 || pgps->http_status > 599)) ||
+                    (pgps->has_ledger_http_status && (pgps->ledger_http_status < 0 || pgps->ledger_http_status > 599))) writer.failed = true;
                 append(&writer, ",\"pgps\":{\"stage\":");
                 json_string(&writer, valid_stage ? pgps->stage : "idle");
                 append(&writer, ",\"code\":%" PRId32
@@ -294,6 +299,9 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
                        pgps->code, pgps->cache_ready ? "true" : "false", pgps->fill_started,
                        pgps->fill_stored, pgps->fill_failed, pgps->inject_applied, pgps->inject_failed);
                 if (pgps->has_http_status) append(&writer, "%d", pgps->http_status);
+                else append(&writer, "null");
+                append(&writer, ",\"ledger_http_status\":");
+                if (pgps->has_ledger_http_status) append(&writer, "%d", pgps->ledger_http_status);
                 else append(&writer, "null");
                 append(&writer, ",\"response_bytes\":");
                 if (pgps->has_response_bytes) append(&writer, "%" PRIu32, pgps->response_bytes);

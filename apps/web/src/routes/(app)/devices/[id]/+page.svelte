@@ -14,6 +14,10 @@
     inject: 'モデム適用',
     grant: '利用枠確認',
     ledger: '状態記録',
+    ledger_reserve: '利用枠予約',
+    ledger_report: '利用台帳への報告',
+    ledger_reconcile: '未確定台帳の精算',
+    ledger_ack: '端末内台帳の確定',
   };
   type DeviceConfig = {
     version: number;
@@ -439,6 +443,9 @@
     </div>
     {#if pgps.http_status !== null}
       <div class="status-row"><span>P-GPS HTTP応答</span><b>{pgps.http_status}</b></div>
+    {/if}
+    {#if pgps.ledger_http_status != null}
+      <div class="status-row"><span>利用台帳 HTTP応答</span><b>{pgps.ledger_http_status}</b></div>
     {/if}
     {#if pgps.response_bytes !== null}
       <div class="status-row"><span>P-GPS応答サイズ</span><b>{pgps.response_bytes} bytes</b></div>

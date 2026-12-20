@@ -236,6 +236,10 @@ const healthData = z.strictObject({
             'inject',
             'grant',
             'ledger',
+            'ledger_reserve',
+            'ledger_report',
+            'ledger_reconcile',
+            'ledger_ack',
           ]),
           code: z.number().int().min(-2147483648).max(2147483647),
           cache_ready: z.boolean(),
@@ -245,6 +249,7 @@ const healthData = z.strictObject({
           inject_applied: counter,
           inject_failed: counter,
           http_status: z.number().int().min(0).max(599).nullable(),
+          ledger_http_status: z.number().int().min(0).max(599).nullable().optional(),
           response_bytes: counter.nullable(),
         })
         .optional(),

@@ -102,6 +102,17 @@ static void test_telemetry(bool fixture_only) {
  assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, health_json, sizeof health_json, &length) == 0);
  assert(length <= sizeof health_json && strstr(health_json, "\"stage\":\"rest\"") &&
         strstr(health_json, "\"http_status\":200") && strstr(health_json, "\"response_bytes\":4096"));
+ health.gnss_assistance.pgps.stage = "ledger_report";
+ health.gnss_assistance.pgps.code = -13;
+ health.gnss_assistance.pgps.has_http_status = false;
+ health.gnss_assistance.pgps.has_ledger_http_status = true;
+ health.gnss_assistance.pgps.ledger_http_status = 409;
+ assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, health_json, sizeof health_json, &length) == 0);
+ assert(strstr(health_json, "\"stage\":\"ledger_report\"") &&
+        strstr(health_json, "\"ledger_http_status\":409") &&
+        strstr(health_json, "\"http_status\":null"));
+ health.gnss_assistance.pgps.ledger_http_status = 600;
+ assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, health_json, sizeof health_json, &length) != 0);
  gl_batch_encoder envelope_encoder = { .boot_nonce = UINT64_C(0xdecade1234567890), .sequence = 1, .firmware_version = "0.1.9" };
  gl_environment full_environment = { .temperature_c = 25.125, .humidity_pct = 99.9, .pressure_hpa = 1100.0,
    .has_temperature = true, .has_humidity = true, .has_pressure = true, .status = "ok" };

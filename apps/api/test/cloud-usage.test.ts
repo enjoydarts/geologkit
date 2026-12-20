@@ -266,6 +266,106 @@ describe('nRF Cloud usage controls', () => {
     }
   });
 
+  it('limits ground-fix frequency while allowing distinct assistance requests within their quota', async () => {
+    const { sqlite, db } = dbFixture();
+    try {
+      const now = Date.UTC(2026, 11, 19, 12);
+      const settings = await updateNrfCloudSettings(
+        db,
+        'owner',
+        {
+          plan: 'pro',
+          period_start_ms: Date.UTC(2026, 11, 1),
+          period_end_ms: Date.UTC(2027, 0, 1),
+          org_scope: 'org',
+          project_ref: 'project',
+          policy_version: 1,
+          rate_card_version: 1,
+          rates_confirmed: true,
+          budget_usd: 5,
+          enforcement: 'warn_only',
+          overage_consent: true,
+          c2c_enabled: false,
+          c2c_consent: false,
+        },
+        0,
+        now,
+      );
+      expect(settings.ok).toBe(true);
+      const ground = await issueNrfCloudGrant(db, 'owner', 'device', 'groundfix', now);
+      const assistance = await issueNrfCloudGrant(db, 'owner', 'device', 'agnss_pgnss', now);
+      if (!ground.ok || !assistance.ok) throw new Error('grant missing');
+
+      const reserve = (grantId: string, meter: string, requestId: string, time: number) =>
+        reserveNrfCloudAttempt(
+          db,
+          'owner',
+          'device',
+          { grant_id: grantId, meter, request_id: requestId, result: 'reserved' },
+          time,
+        );
+
+      expect(
+        await reserve(ground.grant.grant_id, 'groundfix', 'ground-1', now + 1000),
+      ).toMatchObject({
+        ok: true,
+      });
+      expect(
+        await reserve(ground.grant.grant_id, 'groundfix', 'ground-2', now + 12 * 60000),
+      ).toMatchObject({
+        ok: false,
+        code: 'attempt_denied',
+      });
+      expect(
+        await reserve(ground.grant.grant_id, 'groundfix', 'ground-2', now + 901000),
+      ).toMatchObject({
+        ok: true,
+      });
+
+      expect(
+        await reserve(assistance.grant.grant_id, 'agnss_pgnss', 'assist-1', now + 1000),
+      ).toMatchObject({
+        ok: true,
+      });
+      expect(
+        await reserve(assistance.grant.grant_id, 'agnss_pgnss', 'assist-2', now + 12 * 60000),
+      ).toMatchObject({
+        ok: true,
+      });
+      expect(
+        await reserve(assistance.grant.grant_id, 'agnss_pgnss', 'assist-2', now + 12 * 60000 + 1),
+      ).toMatchObject({
+        ok: true,
+        duplicate: true,
+      });
+      for (let i = 3; i <= assistance.grant.max_per_day; i++) {
+        expect(
+          await reserve(
+            assistance.grant.grant_id,
+            'agnss_pgnss',
+            `assist-${i}`,
+            now + 12 * 60000 + i,
+          ),
+        ).toMatchObject({
+          ok: true,
+        });
+      }
+      expect(
+        await reserve(
+          assistance.grant.grant_id,
+          'agnss_pgnss',
+          'assist-over-limit',
+          now + 13 * 60000,
+        ),
+      ).toMatchObject({
+        ok: false,
+        code: 'attempt_denied',
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('rejects non-calendar billing periods and expired confirmations', async () => {
     const { sqlite, db } = dbFixture();
     try {

@@ -992,9 +992,23 @@ describe('network comparison', () => {
   });
 
   it('compares independent runs and handles counter gaps, resets and GNSS-only samples', async () => {
-    const { sqlite, request } = await fixture();
+    const { sqlite, request } = await fixture(false, true);
     try {
-      const time = Date.now() - 60000;
+      const utcDay = Math.floor((Date.now() - 86400000) / 86400000) * 86400000;
+      const time = utcDay + 3600000;
+      sqlite
+        .prepare(
+          'INSERT INTO soracom_lines(line_key,owner_id,display_name,binding_fingerprint) VALUES(?,?,?,?)',
+        )
+        .run('test-line', 'owner', 'Test SIM', 'a'.repeat(64));
+      sqlite
+        .prepare('INSERT INTO soracom_line_assignments(line_key,device_id,from_ms) VALUES(?,?,?)')
+        .run('test-line', device, utcDay);
+      sqlite
+        .prepare(
+          'INSERT INTO soracom_usage_daily(line_key,day_ms,upload_bytes,download_bytes,fetched_at_ms,period_end_ms,state) VALUES(?,?,?,?,?,?,?)',
+        )
+        .run('test-line', utcDay, 100, 200, utcDay + 86400000, utcDay + 86400000, 'complete');
       const health = (index: number, data: Record<string, unknown>, boot = 'boot-a') => ({
         id: `health-${index}`,
         kind: 'health',
@@ -1019,16 +1033,65 @@ describe('network comparison', () => {
           status,
           lat: status === 'ok' ? 0.1 : null,
           lon: status === 'ok' ? 0.1 : null,
+          ttff_ms: index * 100,
         },
       });
+      const power = (soc: number, current: number) => ({
+        soc_pct: soc,
+        soc_quality: 'estimated',
+        battery_current_ma: current,
+        current_sample_count: 1,
+        current_coverage_ratio: 1,
+        power_source: 'battery',
+        charging_state: 'not_charging',
+        elapsed_battery_only_s: 1,
+      });
+      const assistance = {
+        agnss_enabled: true,
+        pgps_enabled: true,
+        events: 0,
+        read_errors: 0,
+        queued: 0,
+        queue_drops: 0,
+        expiry_checks: 0,
+        expiry_errors: 0,
+        expiry_requests: 0,
+        provider_started: 0,
+        assistance_applied: 0,
+        provider_uncertain: 0,
+        pgps: {
+          stage: 'stored',
+          code: 0,
+          cache_ready: true,
+          fill_started: 1,
+          fill_stored: 1,
+          fill_failed: 0,
+          inject_applied: 2,
+          inject_failed: 0,
+          http_status: 200,
+          response_bytes: 100,
+        },
+      };
       const batch = {
         schema_version: 1,
         batch_id: 'test-run-batch',
         firmware_version: 'simulator',
         uplink: { profile_id: 'soracom_air_jp', test_run_id: 'run-a' },
         records: [
-          health(1, { ...counter(100, 100), attach_ms: 10, rsrp_dbm: -90 }),
-          health(2, { ...counter(120, 130), attach_ms: 30, rsrp_dbm: -80 }),
+          health(1, {
+            ...counter(100, 100),
+            attach_ms: 10,
+            rsrp_dbm: -90,
+            power: power(90, 100),
+            gnss_assistance: assistance,
+          }),
+          health(2, {
+            ...counter(120, 130),
+            attach_ms: 30,
+            rsrp_dbm: -80,
+            power: power(89, 130),
+            gnss_assistance: assistance,
+          }),
           health(3, {}),
           health(4, counter(140, 150)),
           health(5, counter(10, 20)),
@@ -1046,6 +1109,7 @@ describe('network comparison', () => {
             test_run_id: undefined,
             cellular_profile_id: undefined,
           },
+          { ...health(12, {}), test_run_id: undefined },
         ],
       };
       expect(
@@ -1070,6 +1134,26 @@ describe('network comparison', () => {
           byte_delta_sample_count: 2,
           gnss_fix_rate: 0.5,
           gnss_fix_sample_count: 2,
+          ttff_ms_median: 800,
+          ttff_ms_p95: 800,
+          ttff_sample_count: 1,
+          battery_current_ma_avg: 115,
+          soc_start_pct: 90,
+          soc_end_pct: 89,
+          soc_delta_pct: -1,
+          battery_discharge_seconds: 1,
+          battery_discharge_windows: 1,
+          pgps_fill_started_max: 1,
+          pgps_inject_applied_max: 2,
+          sim_usage_days: [
+            {
+              day_ms: utcDay,
+              upload_bytes: 100,
+              download_bytes: 200,
+              state: 'complete',
+              whole_day_in_window: false,
+            },
+          ],
         },
         {
           test_run_id: 'run-b',
@@ -1079,6 +1163,72 @@ describe('network comparison', () => {
           attach_ms_median: 50,
         },
       ]);
+      expect(body.comparisons[0].battery_discharge_mah_estimate).toBeCloseTo(130 / 3600);
+      const windows = [
+        { label: 'First window', from_ms: time + 1000, to_ms: time + 11000 },
+        { label: 'Second window', from_ms: time + 11000, to_ms: time + 13000 },
+      ];
+      const intervalPath = `/api/devices/${device}/network/compare?windows=${encodeURIComponent(JSON.stringify(windows))}`;
+      const interval = await request(intervalPath, 'owner-token');
+      expect(interval.status).toBe(200);
+      expect(await interval.json()).toMatchObject({
+        comparison_mode: 'windows',
+        comparisons: [
+          {
+            test_run_id: 'First window',
+            observation_from_ms: windows[0].from_ms,
+            observation_to_ms: windows[0].to_ms,
+            health_records: 7,
+            ttff_sample_count: 1,
+            ttff_ms_median: 800,
+            sim_usage_days: [
+              {
+                day_ms: utcDay,
+                upload_bytes: 100,
+                download_bytes: 200,
+                whole_day_in_window: false,
+              },
+            ],
+          },
+          {
+            test_run_id: 'Second window',
+            health_records: 2,
+            ttff_sample_count: 0,
+            pgps_enabled: null,
+            sim_usage_days: [
+              {
+                day_ms: utcDay,
+                upload_bytes: 100,
+                download_bytes: 200,
+                whole_day_in_window: false,
+              },
+            ],
+          },
+        ],
+      });
+      const days = [
+        { label: 'Complete day', from_ms: utcDay, to_ms: utcDay + 86400000 },
+        { label: 'Missing day', from_ms: utcDay + 86400000, to_ms: utcDay + 2 * 86400000 },
+      ];
+      const dayComparison = await request(
+        `/api/devices/${device}/network/compare?windows=${encodeURIComponent(JSON.stringify(days))}`,
+        'owner-token',
+      );
+      expect(dayComparison.status).toBe(200);
+      expect(await dayComparison.json()).toMatchObject({
+        comparisons: [
+          { sim_usage_complete_day_count: 1, sim_usage_complete_day_bytes: 300 },
+          {
+            sim_usage_complete_day_count: 0,
+            sim_usage_complete_day_bytes: null,
+            sim_usage_days: [{ state: 'missing' }],
+          },
+        ],
+      });
+      expect((await request(intervalPath + '&sample_limit=1', 'owner-token')).status).toBe(422);
+      expect(
+        (await request(intervalPath + '&test_run_ids=run-a,run-b', 'owner-token')).status,
+      ).toBe(422);
       expect((await request(path + '&sample_limit=1', 'owner-token')).status).toBe(422);
       expect(
         (

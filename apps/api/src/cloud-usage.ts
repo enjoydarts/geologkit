@@ -299,8 +299,8 @@ export async function issueNrfCloudGrant(
     return { ok: false as const, code: 'meter_not_entitled' };
 
   // The Pro count thresholds are warning thresholds in warn_only mode. The
-  // server grant remains finite, period-bound, and constrained by the enforced
-  // 15-minute request cooldown. Free quotas remain hard provider entitlements.
+  // server grant remains finite and period-bound. The 15-minute ground-fix
+  // cooldown and free provider entitlement caps are enforced separately.
   const warnOnly = settings!.enforcement === 'warn_only';
   const daysRemaining = Math.max(1, Math.ceil((settings!.period_end_ms! - now) / 86400000));
   const maxPerDay = warnOnly && settings!.plan === 'pro' ? 96 : planMeter.daily_cap;

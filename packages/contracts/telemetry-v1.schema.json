@@ -1224,7 +1224,11 @@
                               "stored",
                               "inject",
                               "grant",
-                              "ledger"
+                              "ledger",
+                              "ledger_reserve",
+                              "ledger_report",
+                              "ledger_reconcile",
+                              "ledger_ack"
                             ]
                           },
                           "code": {
@@ -1261,6 +1265,18 @@
                             "maximum": 9007199254740991
                           },
                           "http_status": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 599
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "ledger_http_status": {
                             "anyOf": [
                               {
                                 "type": "integer",

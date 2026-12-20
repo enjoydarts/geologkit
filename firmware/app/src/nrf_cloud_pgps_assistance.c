@@ -41,8 +41,16 @@ static void stats_stage(enum gl_pgps_stage stage, int code)
 
 void gl_nrf_cloud_pgps_note_stage(enum gl_pgps_stage stage, int code)
 {
-	if ((unsigned int)stage > GL_PGPS_LEDGER) return;
+	if ((unsigned int)stage > GL_PGPS_LEDGER_ACK) return;
 	stats_stage(stage, code);
+}
+
+void gl_nrf_cloud_pgps_note_ledger_http(int status)
+{
+	k_spinlock_key_t key = k_spin_lock(&stats_lock);
+	pgps_stats.ledger_http_status = status;
+	pgps_stats.has_ledger_http_status = status > 0 && status <= 599;
+	k_spin_unlock(&stats_lock, key);
 }
 
 void gl_nrf_cloud_pgps_stats_get(struct gl_nrf_cloud_pgps_stats *stats)
