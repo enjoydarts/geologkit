@@ -36,6 +36,8 @@
       {busy ? '認証中…' : 'Passkeyでログイン'}
     </button>
     <p role="status" class="muted">{status}</p>{/if}
-  <p>Cloudflare Accessの認証も利用できます。</p>
-  <a class="outline" href="/">認証済みダッシュボードへ</a>
+  {#if data.accessEnabled}<p>
+      Cloudflare Accessで認証済みの場合は<a href="/">ダッシュボードへ</a>戻れます。
+    </p>{/if}
+  {#if !data.passkeyEnabled}<p role="status" class="muted">パスキー認証を利用できません。</p>{/if}
 </section>

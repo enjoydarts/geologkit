@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { generateKeyPairSync, createHash, randomBytes, sign } from 'node:crypto';
 import { isoCBOR } from '@simplewebauthn/server/helpers';
 import { describe, it, expect } from 'vitest';
-import app from '../src/index';
+import app, { type Env } from '../src/index';
 import { digest } from '../src/digest';
 
 function fixture() {
@@ -40,7 +40,7 @@ function fixture() {
       }
     },
   };
-  const env = {
+  const env: Env & { PASSKEY_ORIGIN: string } = {
     DB: db as unknown as D1Database,
     LOCAL_MODE: 'true',
     LOCAL_OWNER_ID: 'owner',
@@ -77,7 +77,7 @@ const client = (type: string, challenge: string) =>
 
 describe('independent passkey authentication', () => {
   it('verifies a real synthetic ES256 authenticator ceremony, single-use challenges, and hashed revocable sessions', async () => {
-    const { sqlite, request } = fixture();
+    const { sqlite, request, env } = fixture();
     try {
       expect((await request('/api/owner/passkeys/options', 'POST', {})).status).toBe(401);
       expect(
@@ -143,6 +143,15 @@ describe('independent passkey authentication', () => {
         (await request('/api/owner/passkeys/verify', 'POST', register, 'Bearer owner-token'))
           .status,
       ).toBe(401);
+      env.OWNER_AUTH_MODE = 'passkey';
+      expect((await request('/api/devices', 'GET', undefined, 'Bearer owner-token')).status).toBe(
+        401,
+      );
+      expect((await request('/api/auth/passkeys/status')).status).toBe(200);
+      expect(await (await request('/api/auth/passkeys/status')).json()).toEqual({
+        enabled: true,
+        access_enabled: false,
+      });
       const login = await (await request('/api/auth/passkeys/options', 'POST', {})).json();
       const counter = Buffer.alloc(4);
       counter.writeUInt32BE(1);
@@ -193,6 +202,25 @@ describe('independent passkey authentication', () => {
       expect((await request('/api/devices', 'GET', undefined, `Passkey ${token}`)).status).toBe(
         401,
       );
+    } finally {
+      sqlite.close();
+    }
+  });
+  it('rejects Access assertions before fetching signing keys in passkey-only mode', async () => {
+    const { sqlite, env } = fixture();
+    try {
+      env.OWNER_AUTH_MODE = 'passkey';
+      env.ACCESS_JWKS = 'https://invalid.example/jwks';
+      env.ACCESS_ISSUER = 'https://invalid.example';
+      env.ACCESS_AUDIENCE = 'test';
+      const response = await app.request(
+        '/api/devices',
+        {
+          headers: { 'Cf-Access-Jwt-Assertion': 'unused' },
+        },
+        env,
+      );
+      expect(response.status).toBe(401);
     } finally {
       sqlite.close();
     }

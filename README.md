@@ -76,7 +76,7 @@ Use [USB device provisioning](docs/usb-provisioning.md) for the SIM profile, tru
 
 ## Deployment
 
-The production and staging environments use separate Cloudflare Workers, D1 databases, and private R2 export buckets. Cloudflare Access protects both web applications. Device ingestion uses its own bearer authentication.
+The production and staging environments use separate Cloudflare Workers, D1 databases, and private R2 export buckets. Production owner authentication supports passkey-only mode. Staging can use Cloudflare Access for initial enrollment. Device ingestion uses its own bearer authentication.
 
 Pushes to `main` deploy to production after the `typescript` verification job succeeds. The GitHub Actions `production` environment serializes deployments and prevents an older queued revision from deploying after a newer `main` commit. The workflow builds the web assets, validates both Wrangler dry-runs, applies pending production D1 migrations with the pinned `cf` CLI, then deploys the API followed by the web app. Pull requests and other branches do not deploy production.
 
@@ -84,8 +84,10 @@ Create these GitHub **environment secrets** in the `production` environment:
 
 - `CLOUDFLARE_API_TOKEN`: a Cloudflare API token scoped to the GeoLogKit account with the Workers Scripts, D1, and R2 permissions required by deployment and migrations.
 - `CLOUDFLARE_ACCOUNT_ID`: the Cloudflare account ID.
-- `GEOLOGKIT_API_PRODUCTION_CONFIG`: a JSON object for the API's `env.production` settings. It must define the `geologkit-api-prod` worker, `api.geologkit.com` custom domain, production D1 and R2 bindings, email binding, and required production variables (`ACCESS_ISSUER`, `ACCESS_JWKS`, `ACCESS_AUDIENCE`, `POWER_TELEMETRY_ENABLED`, `ALERT_FROM`, `ALERT_TO`, `ALERT_THRESHOLDS`, and `MOTION_TELEMETRY_ENABLED`).
+- `GEOLOGKIT_API_PRODUCTION_CONFIG`: a JSON object for the API's `env.production` settings. It must define the `geologkit-api-prod` worker, `api.geologkit.com` custom domain, production D1 and R2 bindings, email binding, and required production variables (`POWER_TELEMETRY_ENABLED`, `ALERT_FROM`, `ALERT_TO`, `ALERT_THRESHOLDS`, and `MOTION_TELEMETRY_ENABLED`). The Access issuer, JWKS and audience are required when Access authentication is enabled.
 - `GEOLOGKIT_WEB_PRODUCTION_CONFIG`: a JSON object for the web app's `env.production` settings. It must define the `geologkit-web-prod` worker, `app.geologkit.com` custom domain, built `ASSETS` binding, and service binding to `geologkit-api-prod`.
+
+Set the production environment variable `GEOLOGKIT_OWNER_AUTH_MODE` to `passkey` to allow only passkey sessions for owner API authentication. The deployment sets the relying-party origin to `https://app.geologkit.com`. See [passkey authentication](docs/passkey-authentication.md) for enrollment and recovery.
 
 The two configuration secrets contain the production environment objects. The workflow combines them with the tracked local base configuration, validates required production names and bindings, masks private values in logs, and writes ignored, permission-restricted `wrangler.remote.local.jsonc` files on the runner. Never put production credentials or Access values in tracked files.
 

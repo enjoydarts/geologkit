@@ -55,7 +55,12 @@ function validate(app, config, expected) {
     required(db.migrations_dir === 'migrations', `${expected.secretName} must set the D1 migrations directory`);
     required(config.r2_buckets?.some((item) => item.binding === 'EXPORTS' && item.bucket_name === 'geologkit-prod-exports'), `${expected.secretName} must bind the production export bucket`);
     required(config.send_email?.some((item) => item.name === 'EMAIL' && typeof item.destination_address === 'string' && item.destination_address.includes('@')), `${expected.secretName} must include the production email binding`);
-    const requiredVars = ['ACCESS_ISSUER', 'ACCESS_JWKS', 'ACCESS_AUDIENCE', 'POWER_TELEMETRY_ENABLED', 'ALERT_FROM', 'ALERT_TO', 'ALERT_THRESHOLDS', 'MOTION_TELEMETRY_ENABLED'];
+    const requiredVars = ['POWER_TELEMETRY_ENABLED', 'ALERT_FROM', 'ALERT_TO', 'ALERT_THRESHOLDS', 'MOTION_TELEMETRY_ENABLED'];
+    if (config.vars?.OWNER_AUTH_MODE === 'passkey') {
+      required(config.vars.PASSKEY_ORIGIN === 'https://app.geologkit.com', 'production passkey authentication must use the production app origin');
+    } else {
+      requiredVars.push('ACCESS_ISSUER', 'ACCESS_JWKS', 'ACCESS_AUDIENCE');
+    }
     required(requiredVars.every((key) => typeof config.vars?.[key] === 'string' && config.vars[key].length > 0), `${expected.secretName} is missing required production variables`);
     required(config.vars.POWER_TELEMETRY_ENABLED === 'true' && config.vars.MOTION_TELEMETRY_ENABLED === 'true', `${expected.secretName} must enable power and motion telemetry`);
 
@@ -84,6 +89,15 @@ for (const item of configurations) {
     const secretNames = ['SORACOM_AUTH_KEY_ID', 'SORACOM_AUTH_KEY', 'SORACOM_USAGE_CONFIG'];
     required(secretNames.every((key) => !Object.hasOwn(production.vars ?? {}, key)), 'SORACOM credentials and line mappings must use Worker Secrets');
     production.vars = { SORACOM_USAGE_ENABLED: 'false', ...production.vars };
+    const authMode = process.env.GEOLOGKIT_OWNER_AUTH_MODE || 'access';
+    required(['access', 'passkey'].includes(authMode), 'GEOLOGKIT_OWNER_AUTH_MODE must be access or passkey');
+    production.vars.OWNER_AUTH_MODE = authMode;
+    if (authMode === 'passkey') {
+      production.vars.PASSKEY_ORIGIN = 'https://app.geologkit.com';
+      delete production.vars.ACCESS_ISSUER;
+      delete production.vars.ACCESS_JWKS;
+      delete production.vars.ACCESS_AUDIENCE;
+    }
     const soracomEnabled = process.env.GEOLOGKIT_SORACOM_USAGE_ENABLED;
     if (soracomEnabled) {
       required(['true', 'false'].includes(soracomEnabled), 'GEOLOGKIT_SORACOM_USAGE_ENABLED must be true or false');

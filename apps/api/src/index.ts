@@ -32,6 +32,7 @@ export type Env = {
   ACCESS_JWKS?: string;
   ACCESS_ISSUER?: string;
   ACCESS_AUDIENCE?: string;
+  OWNER_AUTH_MODE?: string;
   LOCAL_OWNER_ID?: string;
   LOCAL_OWNER_TOKEN?: string;
   LOCAL_MODE?: string;
@@ -103,6 +104,8 @@ app.use('/api/*', async (c, next) => {
     passkeySessionToken(c.req.header('Authorization')) &&
     !c.req.header('Cf-Access-Jwt-Assertion')
   ) {
+    return error(c, 401, 'unauthorized', 'Authentication required');
+  } else if (c.env.OWNER_AUTH_MODE === 'passkey') {
     return error(c, 401, 'unauthorized', 'Authentication required');
   } else if (c.env.ACCESS_JWKS && c.env.ACCESS_ISSUER && c.env.ACCESS_AUDIENCE) {
     try {

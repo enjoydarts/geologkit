@@ -159,7 +159,14 @@ async function createChallenge(
 }
 // These routes are mounted before the Access/owner middleware. The login
 // ceremony itself verifies a registered authenticator and creates a session.
-publicRoutes.get('/api/auth/passkeys/status', (c) => c.json({ enabled: Boolean(rp(c.env)) }));
+publicRoutes.get('/api/auth/passkeys/status', (c) =>
+  c.json({
+    enabled: Boolean(rp(c.env)),
+    access_enabled:
+      c.env.OWNER_AUTH_MODE !== 'passkey' &&
+      Boolean(c.env.ACCESS_JWKS && c.env.ACCESS_ISSUER && c.env.ACCESS_AUDIENCE),
+  }),
+);
 publicRoutes.post('/api/auth/passkeys/options', async (c) => {
   const settings = allowed(c);
   if (!settings) return error(c, 'passkey_unavailable', 403);
