@@ -8,6 +8,8 @@ import {
   reserveNrfCloudAttempt,
   updateNrfCloudSettings,
 } from '../src/cloud-usage';
+import { reserveReverseRequest } from '../src/nrf-cloud-c2c';
+import app from '../src/index';
 
 function dbFixture() {
   const sqlite = new DatabaseSync(':memory:');
@@ -49,6 +51,158 @@ function dbFixture() {
 }
 
 describe('nRF Cloud usage controls', () => {
+  it('keeps manual confirmed invoice records separate from estimated attempts', async () => {
+    const { sqlite, db } = dbFixture();
+    try {
+      const now = Date.now(),
+        current = new Date(now),
+        start = Date.UTC(current.getUTCFullYear(), current.getUTCMonth(), 1);
+      const end = Date.UTC(current.getUTCFullYear(), current.getUTCMonth() + 1, 1),
+        previous = Date.UTC(current.getUTCFullYear(), current.getUTCMonth() - 1, 1);
+      await updateNrfCloudSettings(
+        db,
+        'owner',
+        {
+          plan: 'pro',
+          period_start_ms: start,
+          period_end_ms: end,
+          org_scope: 'org',
+          project_ref: 'project',
+          policy_version: 1,
+          rate_card_version: 1,
+          rates_confirmed: true,
+          budget_usd: 5,
+          enforcement: 'warn_only',
+          overage_consent: true,
+          c2c_enabled: false,
+          c2c_consent: false,
+        },
+        0,
+        now,
+      );
+      const env = {
+        DB: db,
+        LOCAL_MODE: 'true',
+        LOCAL_OWNER_ID: 'owner',
+        LOCAL_OWNER_TOKEN: 'owner-token',
+      };
+      const body = {
+        period_start_ms: previous,
+        period_end_ms: start,
+        invoice_ref: 'invoice-1',
+        currency: 'USD',
+        total_usd: 2.5,
+        tax_usd: 0.2,
+        meters: [{ meter: 'wifi_cell_request', units: 100, cost_usd: 0.2 }],
+        source: 'manual',
+        confirmed: true,
+      };
+      const request = (data: unknown) =>
+        app.request(
+          '/api/usage/nrf-cloud/invoices',
+          {
+            method: 'POST',
+            headers: { Authorization: 'Bearer owner-token', 'Content-Type': 'application/json' },
+            body: JSON.stringify(data),
+          },
+          env,
+        );
+      expect((await request({ ...body, confirmed: false })).status).toBe(422);
+      const saved = await request(body);
+      expect(saved.status).toBe(201);
+      expect(await saved.json()).toMatchObject({
+        invoices: [
+          {
+            total_usd: 2.5,
+            tax_usd: 0.2,
+            meters: [{ units: 100, local_attempted: 0, unit_difference: 100 }],
+          },
+        ],
+      });
+      expect((await request(body)).status).toBe(409);
+      expect(sqlite.prepare('SELECT COUNT(*) n FROM nrf_cloud_usage_attempts').get()).toMatchObject(
+        { n: 0 },
+      );
+    } finally {
+      sqlite.close();
+    }
+  });
+  it('reserves each explicit C2C lookup exactly once and rejects concurrent lookups', async () => {
+    const { sqlite, db } = dbFixture();
+    try {
+      const now = Date.UTC(2026, 11, 19, 12);
+      sqlite
+        .prepare(
+          `INSERT INTO telemetry_records(device_id,record_id,kind,observed_at_ms,received_at_ms,boot_id,monotonic_ms,time_quality,digest,payload_json) VALUES('device','loc-1','location',?,?, 'boot',1,'gnss','hash','{}')`,
+        )
+        .run(now, now);
+      const input = {
+        ownerId: 'owner',
+        deviceId: 'device',
+        recordId: 'loc-1',
+        requestId: crypto.randomUUID(),
+        requery: false,
+      };
+      expect(await reserveReverseRequest(db, input, now)).toMatchObject({
+        ok: false,
+        code: 'reservation_denied',
+      });
+      await updateNrfCloudSettings(
+        db,
+        'owner',
+        {
+          plan: 'pro',
+          period_start_ms: Date.UTC(2026, 11, 1),
+          period_end_ms: Date.UTC(2027, 0, 1),
+          org_scope: 'org',
+          project_ref: 'project',
+          policy_version: 1,
+          rate_card_version: 1,
+          rates_confirmed: true,
+          budget_usd: 5,
+          enforcement: 'warn_only',
+          overage_consent: true,
+          c2c_enabled: true,
+          c2c_consent: true,
+        },
+        0,
+        now,
+      );
+      const first = await reserveReverseRequest(db, input, now);
+      expect(first).toMatchObject({ ok: true, estimatedUsd: 0.001 });
+      expect(await reserveReverseRequest(db, input, now + 1)).toMatchObject({
+        ok: false,
+        code: 'duplicate_request',
+      });
+      expect(
+        await reserveReverseRequest(
+          db,
+          { ...input, requestId: crypto.randomUUID(), requery: true },
+          now + 2,
+        ),
+      ).toMatchObject({ ok: false, code: 'request_pending' });
+      sqlite.exec("UPDATE nrf_cloud_reverse_requests SET status='ok'");
+      expect(
+        await reserveReverseRequest(db, { ...input, requestId: crypto.randomUUID() }, now + 3),
+      ).toMatchObject({ ok: false, code: 'requery_required' });
+      expect(
+        await reserveReverseRequest(
+          db,
+          { ...input, requestId: crypto.randomUUID(), requery: true },
+          now + 4,
+        ),
+      ).toMatchObject({ ok: true, estimatedUsd: 0.001 });
+      expect(
+        sqlite
+          .prepare(
+            "SELECT COUNT(*) n FROM nrf_cloud_usage_attempts WHERE meter_key='reverse_geocoding_request'",
+          )
+          .get(),
+      ).toMatchObject({ n: 2 });
+    } finally {
+      sqlite.close();
+    }
+  });
   it('requires explicit owner settings and issues idempotent finite grants with durable attempt reservations', async () => {
     const { sqlite, db } = dbFixture();
     try {

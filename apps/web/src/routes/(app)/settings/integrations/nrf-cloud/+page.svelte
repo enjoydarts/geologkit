@@ -36,6 +36,7 @@
       initialPlan?.source === 'manual_verified' || initialPlan?.source === 'provider_verified',
     ratesConfirmed: initial.settings?.rates_confirmed === true,
     overageConsent: initialPlan?.enforcement === 'warn_only',
+    c2cConsent: initialPlan?.c2c_enabled === true,
   });
   let etag = $state(
     initial.etag ?? (typeof initialPlan?.version === 'number' ? `"${initialPlan.version}"` : null),
@@ -74,9 +75,11 @@
       form.budgetUsd = '0';
       form.enforcement = 'hard_stop';
       form.overageConsent = false;
+      form.c2cConsent = false;
     } else if (value === 'enterprise' && form.enforcement === 'warn_only') {
       form.enforcement = 'hard_stop';
       form.overageConsent = false;
+      form.c2cConsent = false;
     } else if (form.enforcement === 'hard_stop' && value === 'pro') {
       form.budgetUsd = '5';
       form.enforcement = 'warn_only';
@@ -125,8 +128,8 @@
           budget_usd: Number(form.budgetUsd),
           enforcement: form.enforcement,
           overage_consent: form.enforcement === 'warn_only' && form.overageConsent,
-          c2c_enabled: false,
-          c2c_consent: false,
+          c2c_enabled: form.plan === 'pro' && form.c2cConsent,
+          c2c_consent: form.plan === 'pro' && form.c2cConsent,
         }),
       });
       const result = await response.json().catch(() => null);
@@ -353,9 +356,16 @@
     </div>
 
     <div class="c2c-note">
-      <strong>Cloud-to-cloud: OFF</strong><span>
-        住所取得などの外部位置要求は無効です。OATはこの画面に保存しません。
-      </span>
+      <strong>Cloud-to-cloud: {form.plan === 'pro' && form.c2cConsent ? 'ON' : 'OFF'}</strong>
+      {#if form.plan === 'pro'}
+        <label class="confirm-row">
+          <input type="checkbox" bind:checked={form.c2cConsent} /><span>
+            <strong>住所の取得を許可する</strong><small>
+              取得操作を行った測位点の座標をnRF Cloudへ送信します。別途、WorkerのOAT設定が必要です。
+            </small>
+          </span>
+        </label>
+      {/if}
     </div>
     {#if savedMessage}<p class="form-success" role="status">{savedMessage}</p>{/if}
     {#if errorMessage}<p class="form-error" role="alert">{errorMessage}</p>{/if}

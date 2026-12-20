@@ -57,6 +57,61 @@
   const usageKnown = $derived(overview?.status?.usage_known === true);
   const estimateKnown = $derived(overview?.status?.estimate_known === true);
   const updatedAt = $derived(overview?.updated_at_ms);
+  let invoiceList = $state<any[] | null>(null);
+  const invoices = $derived(invoiceList ?? data.invoices ?? []);
+  let invoiceMonth = $state('');
+  let invoiceRef = $state('');
+  let invoiceTotal = $state<number | undefined>();
+  let invoiceTax = $state<number | undefined>();
+  let invoiceConfirmed = $state(false);
+  let invoiceBusy = $state(false);
+  let invoiceStatus = $state('');
+  let invoiceMeters = $state<Record<string, { units?: number; cost?: number }>>({});
+  async function importInvoice(event: SubmitEvent) {
+    event.preventDefault();
+    if (!invoiceMonth || !invoiceRef || invoiceTotal === undefined || !invoiceConfirmed) return;
+    const [year, month] = invoiceMonth.split('-').map(Number);
+    const items = Object.entries(invoiceMeters).filter(
+      ([, item]) => item.units !== undefined || item.cost !== undefined,
+    );
+    if (items.some(([, item]) => item.units === undefined || item.cost === undefined)) {
+      invoiceStatus = 'メーター別の件数と金額を両方入力してください。';
+      return;
+    }
+    invoiceBusy = true;
+    invoiceStatus = '';
+    try {
+      const r = await fetch('/api/usage/nrf-cloud/invoices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          period_start_ms: Date.UTC(year, month - 1, 1),
+          period_end_ms: Date.UTC(year, month, 1),
+          invoice_ref: invoiceRef,
+          currency: 'USD',
+          total_usd: invoiceTotal,
+          tax_usd: invoiceTax ?? null,
+          meters: items.map(([meter, item]) => ({ meter, units: item.units, cost_usd: item.cost })),
+          source: 'manual',
+          confirmed: true,
+        }),
+      });
+      const result = await r.json();
+      if (!r.ok)
+        throw new Error(
+          result.code === 'invoice_reference_exists'
+            ? 'この請求参照番号は登録済みです。'
+            : '請求期間または金額を確認してください。',
+        );
+      invoiceList = result.invoices;
+      invoiceStatus = '請求額を登録しました。';
+      invoiceConfirmed = false;
+    } catch (e) {
+      invoiceStatus = e instanceof Error ? e.message : '登録できませんでした。';
+    } finally {
+      invoiceBusy = false;
+    }
+  }
 </script>
 
 <svelte:head>
@@ -75,6 +130,96 @@
     </a>
   </div>
 </section>
+
+{#if overview?.plan?.org_scope}
+  <section class="panel" style="margin-top: 24px; padding: 24px;">
+    <div class="panel-head">
+      <div>
+        <h3>確定請求の照合</h3>
+        <p>Billingで確認した終了済みの月の請求を登録できます。</p>
+      </div>
+    </div>
+    {#each invoices as invoice}
+      <div class="status-row">
+        <span>{formatDate(invoice.period_start_ms)} · {invoice.invoice_ref}</span><strong>
+          {formatMoney(invoice.total_usd)}
+        </strong>
+      </div>
+      <p class="muted">
+        記録されたリクエストの推定 {formatMoney(invoice.local_request_estimate_usd)} · 税 {formatMoney(
+          invoice.tax_usd,
+        )}
+      </p>
+      {#each invoice.meters as item}<div class="status-row">
+          <span>{meterNames[item.meter] ?? item.meter}</span><span>
+            請求 {item.units}件 / 台帳 {item.local_attempted}件 · {formatMoney(item.cost_usd)}
+          </span>
+        </div>{/each}
+    {/each}
+    <details style="margin-top: 16px;">
+      <summary>請求を登録</summary>
+      <form class="export-form" onsubmit={importInvoice}>
+        <label>請求月<input type="month" bind:value={invoiceMonth} required /></label>
+        <label>請求参照番号<input bind:value={invoiceRef} maxlength="128" required /></label>
+        <label>
+          確定請求額 (USD)<input
+            type="number"
+            min="0"
+            step="0.000001"
+            bind:value={invoiceTotal}
+            required
+          />
+        </label>
+        <label>
+          税額 (USD、任意)<input type="number" min="0" step="0.000001" bind:value={invoiceTax} />
+        </label>
+        <details>
+          <summary>サービス別の請求内訳（任意）</summary>
+          {#each Object.entries(meterNames) as [key, label]}
+            <div class="status-row">
+              <span>{label}</span><label>
+                件数<input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={invoiceMeters[key]?.units}
+                  oninput={(e) => {
+                    invoiceMeters[key] = {
+                      ...invoiceMeters[key],
+                      units:
+                        e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value),
+                    };
+                  }}
+                />
+              </label><label>
+                USD<input
+                  type="number"
+                  min="0"
+                  step="0.000001"
+                  value={invoiceMeters[key]?.cost}
+                  oninput={(e) => {
+                    invoiceMeters[key] = {
+                      ...invoiceMeters[key],
+                      cost:
+                        e.currentTarget.value === '' ? undefined : Number(e.currentTarget.value),
+                    };
+                  }}
+                />
+              </label>
+            </div>
+          {/each}
+        </details>
+        <label>
+          <input type="checkbox" bind:checked={invoiceConfirmed} /> nRF Cloudの確定請求と一致する内容です
+        </label>
+        <button class="primary" disabled={!invoiceConfirmed || invoiceBusy}>
+          {invoiceBusy ? '登録中…' : '登録'}
+        </button>
+        <p role="status">{invoiceStatus}</p>
+      </form>
+    </details>
+  </section>
+{/if}
 
 {#if !overview}
   <section class="usage-status" role="status">

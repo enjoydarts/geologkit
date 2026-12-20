@@ -1,0 +1,282 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { describe, expect, it } from 'vitest';
+import app from '../src/index';
+import { digest } from '../src/digest';
+
+const device = '00000000-0000-4000-8000-000000000001';
+const otherDevice = '00000000-0000-4000-8000-000000000002';
+const token = 'a'.repeat(43);
+
+async function fixture() {
+  const sqlite = new DatabaseSync(':memory:');
+  const migrations = resolve(import.meta.dirname, '../migrations');
+  for (const file of readdirSync(migrations).sort())
+    sqlite.exec(readFileSync(resolve(migrations, file), 'utf8'));
+  sqlite.exec("INSERT INTO owners VALUES ('owner',0),('other',0)");
+  const insertDevice = sqlite.prepare(
+    'INSERT INTO devices(id,owner_id,name,token_hash,created_at_ms) VALUES (?,?,?,?,?)',
+  );
+  insertDevice.run(device, 'owner', 'test', await digest(token), 0);
+  insertDevice.run(otherDevice, 'other', 'other', await digest('b'.repeat(43)), 0);
+  const DB = {
+    prepare(sql: string) {
+      return {
+        bind(...values: Parameters<ReturnType<typeof sqlite.prepare>['run']>) {
+          const statement = sqlite.prepare(sql);
+          return {
+            first: async () => statement.get(...values) ?? null,
+            all: async () => ({ results: statement.all(...values) }),
+            run: async () => ({ meta: { changes: statement.run(...values).changes } }),
+          };
+        },
+      };
+    },
+  };
+  const env = {
+    DB: DB as unknown as D1Database,
+    LOCAL_MODE: 'true',
+    LOCAL_OWNER_ID: 'owner',
+    LOCAL_OWNER_TOKEN: 'owner-token',
+  };
+  const request = (path: string, owner = 'owner-token', method = 'GET', body?: unknown) =>
+    app.request(
+      path,
+      {
+        method,
+        headers: { Authorization: `Bearer ${owner}`, 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      env,
+    );
+  const record = (
+    id: string,
+    time: number,
+    boot: string,
+    status: string,
+    coordinate: [number, number] = [139, 35],
+  ) => {
+    const ok = status === 'ok';
+    sqlite
+      .prepare(
+        'INSERT INTO telemetry_records(device_id,record_id,kind,observed_at_ms,received_at_ms,boot_id,monotonic_ms,time_quality,digest,payload_json) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      )
+      .run(
+        device,
+        id,
+        'location',
+        time,
+        time,
+        boot,
+        time,
+        'gnss',
+        id,
+        JSON.stringify({
+          id,
+          kind: 'location',
+          observed_at_ms: time,
+          boot_id: boot,
+          monotonic_ms: time,
+          time_quality: 'gnss',
+          data: ok
+            ? { method: 'gnss', status, accuracy_m: 5, lon: coordinate[0], lat: coordinate[1] }
+            : { method: 'gnss', status, accuracy_m: null, lon: null, lat: null },
+        }),
+      );
+  };
+  record('before', 1000, 'boot-1', 'ok', [139, 35]);
+  record('fail', 150000, 'boot-1', 'timeout');
+  record('after', 300000, 'boot-1', 'ok', [139.001, 35]);
+  return { sqlite, request };
+}
+
+const graph = {
+  complete_search: true,
+  provenance: {
+    dataset_id: 'local-fixture-road-graph',
+    dataset_version: 'fixture-v1',
+    source_uri: 'https://example.invalid/roads/fixture-v1',
+    license: 'fixture-only',
+    attribution: 'Owner supplied test graph',
+  },
+  nodes: [
+    { id: 'a', coordinate: [139, 35] },
+    { id: 'b', coordinate: [139.0005, 35] },
+    { id: 'c', coordinate: [139.001, 35] },
+  ],
+  edges: [
+    { id: 'ab', from: 'a', to: 'b', distance_m: 45.5, direction: 'both' },
+    { id: 'bc', from: 'b', to: 'c', distance_m: 45.5, direction: 'both' },
+  ],
+};
+
+describe('owner route recovery jobs', () => {
+  it('detects explicit same-boot GNSS failures and keeps them unresolved until an owner graph is supplied', async () => {
+    const { sqlite, request } = await fixture();
+    try {
+      const path = `/api/devices/${device}/route-recovery/jobs`;
+      const input = { from_ms: 0, to_ms: 500000, mode: 'road_vehicle' };
+      const unresolved = await request(path, 'owner-token', 'POST', input);
+      expect(unresolved.status).toBe(200);
+      const first = await unresolved.json();
+      expect(first.job).toMatchObject({
+        state: 'unresolved',
+        gap_count: 1,
+        reconstruction_count: 1,
+      });
+      expect(first.gaps[0]).toMatchObject({
+        state: 'closed',
+        quality: 'verified_failed_gnss',
+        reconstruction_state: 'unresolved',
+        reconstruction_reason_codes: '["provider_unavailable"]',
+        estimated_distance_m: null,
+      });
+
+      const recovered = await request(path, 'owner-token', 'POST', { ...input, graph });
+      expect(recovered.status).toBe(200);
+      const result = await recovered.json();
+      expect(result.gaps[0]).toMatchObject({
+        reconstruction_state: 'accepted',
+        reconstruction_method: 'map_inferred',
+        estimated_distance_m: expect.any(Number),
+        geometry_json: expect.any(String),
+      });
+      expect(result.estimated_distance_included).toBe(false);
+      expect(JSON.parse(result.gaps[0].geometry_json).coordinates).toHaveLength(3);
+      const repeat = await (await request(path, 'owner-token', 'POST', { ...input, graph })).json();
+      expect(repeat.job.id).toBe(result.job.id);
+      expect(sqlite.prepare('SELECT count(*) AS n FROM route_reconstruction').get()).toMatchObject({
+        n: 2,
+      });
+
+      const listed = await (
+        await request(`/api/devices/${device}/route-recovery/gaps?from=0&to=500000`)
+      ).json();
+      expect(listed.gaps).toHaveLength(1);
+      expect(listed.gaps[0].reconstruction_state).toBe('accepted');
+      expect(sqlite.prepare('SELECT count(*) AS n FROM telemetry_records').get()).toMatchObject({
+        n: 3,
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('rejects cross-owner reads and requires graph provenance', async () => {
+    const { sqlite, request } = await fixture();
+    try {
+      expect(
+        (await request(`/api/devices/${otherDevice}/route-recovery/gaps?from=0&to=500000`)).status,
+      ).toBe(404);
+      const { provenance: _provenance, ...unattributedGraph } = graph;
+      const response = await request(
+        `/api/devices/${device}/route-recovery/jobs`,
+        'owner-token',
+        'POST',
+        { from_ms: 0, to_ms: 500000, mode: 'walking', graph: unattributedGraph },
+      );
+      expect(response.status).toBe(422);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('keeps near-equal local graph paths ambiguous instead of choosing one', async () => {
+    const { sqlite, request } = await fixture();
+    try {
+      const ambiguousGraph = {
+        ...graph,
+        edges: [
+          ...graph.edges,
+          { id: 'ac', from: 'a', to: 'c', distance_m: 91, direction: 'both' },
+        ],
+      };
+      const response = await request(
+        `/api/devices/${device}/route-recovery/jobs`,
+        'owner-token',
+        'POST',
+        { from_ms: 0, to_ms: 500000, mode: 'road_vehicle', graph: ambiguousGraph },
+      );
+      const result = await response.json();
+      expect(result.gaps[0]).toMatchObject({
+        reconstruction_state: 'ambiguous',
+        reconstruction_reason_codes: '["multiple_plausible_candidates"]',
+        geometry_json: null,
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('closes an open same-boot gap when a later anchor arrives', async () => {
+    const { sqlite, request } = await fixture();
+    try {
+      sqlite.prepare("DELETE FROM telemetry_records WHERE record_id='after'").run();
+      const path = `/api/devices/${device}/route-recovery/jobs`;
+      const input = { from_ms: 0, to_ms: 500000, mode: 'road_vehicle' };
+      const first = await (await request(path, 'owner-token', 'POST', input)).json();
+      expect(first.gaps).toHaveLength(1);
+      expect(first.gaps[0]).toMatchObject({ state: 'open', anchor_after_id: null });
+
+      const time = 300000;
+      sqlite
+        .prepare(
+          'INSERT INTO telemetry_records(device_id,record_id,kind,observed_at_ms,received_at_ms,boot_id,monotonic_ms,time_quality,digest,payload_json) VALUES(?,?,?,?,?,?,?,?,?,?)',
+        )
+        .run(
+          device,
+          'after',
+          'location',
+          time,
+          time,
+          'boot-1',
+          time,
+          'gnss',
+          'after',
+          JSON.stringify({
+            id: 'after',
+            kind: 'location',
+            observed_at_ms: time,
+            boot_id: 'boot-1',
+            monotonic_ms: time,
+            time_quality: 'gnss',
+            data: { method: 'gnss', status: 'ok', accuracy_m: 5, lon: 139.001, lat: 35 },
+          }),
+        );
+      const second = await (await request(path, 'owner-token', 'POST', { ...input, graph })).json();
+      expect(second.gaps).toHaveLength(1);
+      expect(second.gaps[0]).toMatchObject({ state: 'closed', anchor_after_id: 'after' });
+      expect(sqlite.prepare('SELECT count(*) AS n FROM route_gap').get()).toMatchObject({ n: 1 });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('does not join anchors across boots or infer a gap without failed GNSS telemetry', async () => {
+    const { sqlite, request } = await fixture();
+    try {
+      sqlite.prepare("UPDATE telemetry_records SET boot_id='boot-2' WHERE record_id='after'").run();
+      const response = await request(
+        `/api/devices/${device}/route-recovery/jobs`,
+        'owner-token',
+        'POST',
+        { from_ms: 0, to_ms: 500000, mode: 'road_vehicle', graph },
+      );
+      const result = await response.json();
+      expect(result.gaps).toHaveLength(1);
+      expect(result.gaps[0]).toMatchObject({ state: 'open', anchor_after_id: null });
+      sqlite.exec('DELETE FROM route_gap');
+      sqlite.exec("DELETE FROM telemetry_records WHERE record_id='fail'");
+      const noFailure = await request(
+        `/api/devices/${device}/route-recovery/jobs`,
+        'owner-token',
+        'POST',
+        { from_ms: 0, to_ms: 500000, mode: 'road_vehicle' },
+      );
+      expect((await noFailure.json()).gaps).toHaveLength(0);
+    } finally {
+      sqlite.close();
+    }
+  });
+});

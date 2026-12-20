@@ -11,15 +11,35 @@ export const load: PageServerLoad = async ({ fetch, url, parent }) => {
   const to = raw ? from + 86400000 : Date.now();
   if (!device || !Number.isFinite(from)) return { locations: [], date: raw ?? '', device: null };
   try {
-    const r = await fetch(`/api/devices/${device.id}/locations?from=${from}&to=${to}&limit=1000`);
+    const [r, recoveryResponse] = await Promise.all([
+      fetch(
+        `/api/devices/${encodeURIComponent(device.id)}/locations?from=${from}&to=${to}&limit=1000`,
+      ),
+      fetch(
+        `/api/devices/${encodeURIComponent(device.id)}/route-recovery/gaps?from=${from}&to=${to}`,
+      ).catch(() => null),
+    ]);
     const result = r.ok ? await r.json() : {};
+    const recovery = recoveryResponse?.ok ? await recoveryResponse.json() : null;
     return {
       locations: result.records ?? [],
       date: raw ?? '',
       device: device.id,
       truncated: !!result.next_cursor,
+      from,
+      to,
+      gaps: recovery?.gaps ?? [],
+      recoveryAvailable: recoveryResponse?.ok === true,
     };
   } catch {
-    return { locations: [], date: raw ?? '', device: device.id };
+    return {
+      locations: [],
+      date: raw ?? '',
+      device: device.id,
+      from,
+      to,
+      gaps: [],
+      recoveryAvailable: false,
+    };
   }
 };

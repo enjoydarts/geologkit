@@ -28,6 +28,74 @@
           timeZoneName: 'short',
         }).format(value)
       : '時刻不明';
+  let addressBusy = $state(false);
+  let addressRecordId = $state('');
+  let address = $state<{ formatted: string; uncertainty: number } | null>(null);
+  let addressStatus = $state('');
+  let addressRequery = $state(false);
+  const addressEligible = $derived(
+    lastGood?.status === 'ok' &&
+      ['gnss', 'wifi', 'groundfix'].includes(lastGood.method) &&
+      typeof lastGood.accuracy_m === 'number' &&
+      lastGood.accuracy_m <= 50 &&
+      lastGoodRecord?.observed_at_ms != null,
+  );
+
+  async function lookupAddress() {
+    const deviceId = data.device?.id;
+    const recordId = lastGoodRecord?.id;
+    if (!deviceId || !recordId || !addressEligible || addressBusy) return;
+    const requery = addressRecordId === recordId && addressRequery;
+    if (
+      !window.confirm(
+        'この測位点の座標をnRF Cloudへ送信して、住所を取得します。リクエストが課金対象になる場合があります。続けますか？',
+      )
+    )
+      return;
+    addressBusy = true;
+    addressRecordId = recordId;
+    address = null;
+    addressStatus = '';
+    try {
+      const response = await fetch(
+        `/api/devices/${encodeURIComponent(deviceId)}/locations/${encodeURIComponent(recordId)}/reverse-geocode`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ request_id: crypto.randomUUID(), consent: true, requery }),
+        },
+      );
+      const result = await response.json();
+      if (response.ok && result.status === 'ok') {
+        address = result.address;
+        addressRequery = true;
+      } else {
+        const code = result.code ?? result.status;
+        const messages: Record<string, string> = {
+          c2c_not_configured: 'nRF CloudのOAT設定が必要です。',
+          c2c_not_enabled: 'nRF Cloud連携設定で住所取得を許可してください。',
+          requery_required: '取得履歴があります。再取得すると新しいリクエストになります。',
+          request_pending:
+            '前回の取得結果が確定していません。2分以上経過した場合は明示的に再取得できます。',
+          not_found: '住所を特定できませんでした。',
+          unauthorized: 'nRF Cloudへの認証を確認してください。',
+          uncertain: '住所取得の結果が不明です。',
+        };
+        addressStatus = messages[code] ?? '住所を取得できませんでした。';
+        addressRequery = [
+          'requery_required',
+          'request_pending',
+          'not_found',
+          'uncertain',
+          'unauthorized',
+        ].includes(code);
+      }
+    } catch {
+      addressStatus = '通信結果が不明です。利用履歴を確認してください。';
+    } finally {
+      addressBusy = false;
+    }
+  }
 
   onMount(() => {
     let refreshing = false;
@@ -100,6 +168,26 @@
         </div>
       {/if}
     </div>
+    {#if lastGood?.status === 'ok'}
+      <div class="address-lookup">
+        <button class="outline" disabled={!addressEligible || addressBusy} onclick={lookupAddress}>
+          {addressBusy
+            ? '取得中…'
+            : addressRecordId === lastGoodRecord?.id && addressRequery
+              ? '住所を再取得'
+              : '住所を取得'}
+        </button>
+        {#if !addressEligible}<small class="muted">精度50m以内の測位点が対象です。</small>{/if}
+        {#if addressRecordId === lastGoodRecord?.id && address}
+          <p>
+            {address.formatted}
+            <small class="muted">住所候補までの距離 {Math.round(address.uncertainty)}m</small>
+          </p>
+        {:else if addressRecordId === lastGoodRecord?.id && addressStatus}
+          <p role="status" class="muted">{addressStatus}</p>
+        {/if}
+      </div>
+    {/if}
   </section>
 
   <aside class="overview-side">

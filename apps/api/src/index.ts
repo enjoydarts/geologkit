@@ -5,6 +5,9 @@ import { ownerRoutes, deviceConfigRoutes } from './routes';
 import { digest } from './digest';
 import type { EmailServiceBinding } from './cloud-budget-email';
 import { authenticateDeviceJwt, enrollDeviceIdentity } from './device-identity';
+import { nrfCloudC2cRoutes } from './nrf-cloud-c2c';
+import { invoiceRoutes } from './nrf-cloud-invoices';
+import { routeRecoveryRoutes } from './route-recovery-routes';
 
 export type Env = {
   DB: D1Database;
@@ -21,6 +24,9 @@ export type Env = {
   ALERT_FROM?: string;
   ALERT_TO?: string;
   ALERT_THRESHOLDS?: string;
+  NRF_CLOUD_OAT?: string;
+  NRF_CLOUD_ORGANIZATION?: string;
+  NRF_CLOUD_PROJECT?: string;
 };
 export type Vars = { ownerId: string; deviceId?: string };
 const app = new Hono<{ Bindings: Env; Variables: Vars }>();
@@ -388,5 +394,8 @@ app.post('/v1/devices/:id/telemetry', async (c) => {
   });
 });
 app.route('/', ownerRoutes);
+app.route('/', routeRecoveryRoutes);
 app.route('/', deviceConfigRoutes);
+app.route('/', nrfCloudC2cRoutes);
+app.route('/', invoiceRoutes);
 export default app;

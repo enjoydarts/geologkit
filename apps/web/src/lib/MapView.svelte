@@ -6,9 +6,15 @@
 
   let {
     points = [],
+    estimatedTracks = [],
     large = false,
     focusPoint = null,
-  }: { points: LocationRecord[]; large?: boolean; focusPoint?: LocationRecord | null } = $props();
+  }: {
+    points: LocationRecord[];
+    estimatedTracks?: Array<{ id: string; coordinates: [number, number][] }>;
+    large?: boolean;
+    focusPoint?: LocationRecord | null;
+  } = $props();
   let host: HTMLDivElement;
   let shell: HTMLDivElement;
   let failed = $state(false);
@@ -211,6 +217,52 @@
     }
   }
 
+  function updateEstimatedSource(
+    map: import('maplibre-gl').Map,
+    tracks: Array<{ id: string; coordinates: [number, number][] }>,
+  ) {
+    const data = {
+      type: 'FeatureCollection' as const,
+      features: tracks.map((track) => ({
+        type: 'Feature' as const,
+        geometry: { type: 'LineString' as const, coordinates: track.coordinates },
+        properties: { id: track.id, estimated: true },
+      })),
+    };
+    const source = map.getSource('derived-estimated-routes') as
+      | import('maplibre-gl').GeoJSONSource
+      | undefined;
+    if (source) {
+      source.setData(data);
+    } else if (tracks.length) {
+      map.addSource('derived-estimated-routes', { type: 'geojson', data });
+      map.addLayer(
+        {
+          id: 'derived-estimated-routes-outline',
+          type: 'line',
+          source: 'derived-estimated-routes',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': '#ffffff', 'line-width': 8, 'line-opacity': 0.95 },
+        },
+        map.getLayer('recorded-fix-points') ? 'recorded-fix-points' : undefined,
+      );
+      map.addLayer(
+        {
+          id: 'derived-estimated-routes-line',
+          type: 'line',
+          source: 'derived-estimated-routes',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': '#7c3aed',
+            'line-width': 5,
+            'line-dasharray': [2, 1],
+          },
+        },
+        map.getLayer('recorded-fix-points') ? 'recorded-fix-points' : undefined,
+      );
+    }
+  }
+
   function accuracyCircle(point: LocationRecord) {
     const radius = point.data.accuracy_m;
     if (!radius || !Number.isFinite(radius) || radius <= 0) return null;
@@ -297,7 +349,10 @@
             p.data.status === 'ok' && Number.isFinite(p.data.lat) && Number.isFinite(p.data.lon),
         );
         const last = latestValidPoint;
-        const coordinates = valid.map((r) => [r.data.lon!, r.data.lat!] as [number, number]);
+        const coordinates = [
+          ...valid.map((r) => [r.data.lon!, r.data.lat!] as [number, number]),
+          ...estimatedTracks.flatMap((track) => track.coordinates),
+        ];
         const initialBounds =
           coordinates.length > 1
             ? coordinates.reduce(
@@ -341,6 +396,7 @@
           mapLoaded = true;
           mapError = false;
           updateTrackSources(map, points);
+          updateEstimatedSource(map, estimatedTracks);
           updateFixOverlay(map, latestValidPoint);
           if (!userInteracted && hasTrajectory) fitTrajectory(false);
         };
@@ -379,6 +435,7 @@
     const map = mapInstance;
     if (!mapLoaded || !map) return;
     updateTrackSources(map, points);
+    updateEstimatedSource(map, estimatedTracks);
     updateFixOverlay(map, fix);
     if (hasTrajectory && !initialTrackHandled && !userInteracted) {
       fitTrajectory(false);
@@ -476,6 +533,13 @@
           </li>
         {/if}
       {/each}
+      {#if estimatedTracks.length}
+        <li>
+          <span class="legend-line legend-estimated" aria-hidden="true"
+          ></span>推定ルート（計測距離外）
+          <span class="legend-count">{estimatedTracks.length}</span>
+        </li>
+      {/if}
     </ul>
     {#if connectedIntervals > 0}
       <p class="map-track-count">{connectedIntervals} 区間の軌跡</p>
@@ -570,6 +634,9 @@
     height: 0;
     border-top: 3px solid var(--legend-color);
     border-radius: 2px;
+  }
+  .legend-estimated {
+    border-top: 3px dashed #7c3aed;
   }
   .legend-line.legend-dashed {
     border-top-style: dashed;
