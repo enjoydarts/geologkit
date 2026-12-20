@@ -45,6 +45,25 @@ def fixture(root):
 
 
 class PublisherTests(unittest.TestCase):
+    def test_retries_transient_transfer_failure_without_retrying_validation_errors(self):
+        attempts = []
+
+        def transient(item):
+            attempts.append(item)
+            if len(attempts) == 1:
+                raise RuntimeError("temporary network error")
+            return item
+
+        with patch.object(publisher.time, "sleep"):
+            self.assertEqual(publisher.retry_transfer(transient, "pack"), "pack")
+        self.assertEqual(attempts, ["pack", "pack"])
+
+        def invalid(item):
+            raise ValueError("bad checksum")
+
+        with self.assertRaises(ValueError):
+            publisher.retry_transfer(invalid, "pack")
+
     def test_validates_packed_catalog_and_graph(self):
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)

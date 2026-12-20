@@ -12,6 +12,7 @@ import io
 import json
 import pathlib
 import re
+import time
 
 MAX_PACK = 32 * 1024 * 1024
 MAX_GRAPH = 512 * 1024
@@ -160,6 +161,18 @@ def put_verified(bucket, key, path, expected_sha, content_type):
         raise ValueError(f"R2 readback mismatch: {key}")
 
 
+def retry_transfer(operation, item):
+    # Re-run the idempotent read/put/readback sequence after transient CLI
+    # failures. A checksum or range validation failure is never retried.
+    for attempt in range(4):
+        try:
+            return operation(item)
+        except RuntimeError:
+            if attempt == 3:
+                raise
+            time.sleep(10 * (attempt + 1))
+
+
 def publish(root, bucket, jobs):
     packs, pointers = validate(root)
 
@@ -182,11 +195,11 @@ def publish(root, bucket, jobs):
 
     # All immutable objects must be verified before a live pointer changes.
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        for count, _ in enumerate(pool.map(upload, packs.items()), 1):
+        for count, _ in enumerate(pool.map(lambda entry: retry_transfer(upload, entry), packs.items()), 1):
             if count % 20 == 0 or count == len(packs):
                 print(f"Verified packs {count}/{len(packs)}", flush=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        for count, _ in enumerate(pool.map(pointer, pointers), 1):
+        for count, _ in enumerate(pool.map(lambda path: retry_transfer(pointer, path), pointers), 1):
             if count % 20 == 0 or count == len(pointers):
                 print(f"Verified regional pointers {count}/{len(pointers)}", flush=True)
 

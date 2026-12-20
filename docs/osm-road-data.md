@@ -76,6 +76,29 @@ python3 scripts/osm/publish-packed-graphs.py .geologkit-osm/r2-packed-national \
 
 Confirm the publisher checksum and matching extract boundary before staging. The local index may be restarted with the same source bytes; region builds keep completed grid-cell progress. The packer validates raw graph checksums and compresses each graph and cell catalogue into independent gzip members within content-addressed packs of at most 32 MiB. The API retrieves the required members with R2 byte-range requests, validates their lengths and raw SHA-256 hashes, and bounds decompression. The publisher validates all referenced packs, checks every raw graph and catalogue, uses `cf` dry-run for each mutation, reads back immutable packs, and only then updates regional pointers. Run one publisher at a time per target dataset.
 
-To update the nationwide index, download a new dated Geofabrik extract and its matching boundary, verify the source checksum, and use distinct output directories for the new snapshot. Publish only after the build and validation steps complete. Previously published immutable objects remain available. This procedure supports periodic refreshes; automated national refresh scheduling is not configured.
+To update the nationwide index, download a new dated Geofabrik extract and its matching boundary, verify the source checksum, and use distinct output directories for the new snapshot. Publish only after the build and validation steps complete. Previously published immutable objects remain available. The monthly batch below automates this process.
 
 On 2026-12-20, the spatial pipeline indexed the public Tokyo extract (279,069 eligible ways and 1,645 restrictions). It emitted two bounded Tokyo Bay East graphs spanning two spatial cells; all four objects were added to the private production R2 and read back byte-for-byte. The national Geofabrik PBF download completed and matched its official MD5. Nationwide graph generation and publication are separate from source acquisition.
+
+## Monthly national refresh
+
+Run the batch on a host with about 100 GB of free disk space and the pinned `osmium==4.3.0` dependency installed in `.geologkit-osm/venv`. It selects the newest dated Japan extract with a checksum on Geofabrik's public index, resumes its download, verifies the MD5 before indexing, calculates the SHA-256 for provenance, builds and packs the snapshot, and publishes with the `cf` dry-run and read-back checks above. Regional pointers are written only after every immutable object passes validation. The batch takes a lock to prevent overlapping runs and records the source hashes after successful publication, so subsequent runs skip unchanged data. Each completed phase is checkpointed. Failed snapshots remain available for diagnosis. Successful runs retain the dated source and compressed packs locally and remove the generated raw graph and spatial-index working files from their own snapshot directory.
+
+Schedule this command monthly on the machine that holds the source index and working disk:
+
+```sh
+python3 scripts/osm/refresh-national.py --check
+python3 scripts/osm/refresh-national.py
+```
+
+The user-level macOS `launchd` job `com.geologkit.osm-refresh` runs at 03:00 on the first day of each month in the host's timezone. Register it on the build host after checking that the `cf` credentials work without an interactive prompt.
+
+```sh
+python3 scripts/osm/write-refresh-launchagent.py /tmp/com.geologkit.osm-refresh.plist
+mkdir -p ~/Library/LaunchAgents
+install -m 600 /tmp/com.geologkit.osm-refresh.plist ~/Library/LaunchAgents/com.geologkit.osm-refresh.plist
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.geologkit.osm-refresh.plist
+launchctl print "gui/$(id -u)/com.geologkit.osm-refresh"
+```
+
+The machine must be logged in and connected for the build and upload. macOS runs a missed calendar event after waking from sleep. Logs and per-snapshot status are stored in `.geologkit-osm/refresh/`. The Worker continues serving the current R2 index while the next snapshot is being built.
