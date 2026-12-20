@@ -12,6 +12,7 @@
     "typecheck": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json"
   },
   "dependencies": {
+    "@simplewebauthn/browser": "13.3.0",
     "@sveltejs/adapter-cloudflare": "7.2.10",
     "@sveltejs/kit": "2.70.4",
     "echarts": "6.1.0",

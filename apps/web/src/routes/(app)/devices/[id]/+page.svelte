@@ -319,6 +319,9 @@
     <p class="muted">設定と端末状態</p>
     <h2>{s?.name ?? 'デバイス'}</h2>
   </div>
+  {#if s?.id}<a class="outline" href={`/settings/firmware?device=${encodeURIComponent(s.id)}`}>
+      ファームウェア更新
+    </a>{/if}
 </section>
 <section class="panel settings">
   <h3>端末情報</h3>

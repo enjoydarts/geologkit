@@ -5,6 +5,7 @@ import type { Env, Vars } from './index';
 import { getNrfCloudSettings } from './cloud-usage';
 import { reverseGeocode } from './nrf-cloud-location';
 import { notifyOwnerCloudBudget } from './cloud-budget-notifications';
+import { readBoundedJson } from './bounded-json';
 
 const meter = 'reverse_geocoding_request';
 const requestSchema = z.strictObject({
@@ -174,7 +175,7 @@ nrfCloudC2cRoutes.post('/api/devices/:id/locations/:recordId/reverse-geocode', a
     c.json({ code, request_id: crypto.randomUUID() }, status);
   if (recordId.length > 128) return invalid('invalid_location_id', 400);
   if (Number(c.req.header('Content-Length') ?? 0) > 1024) return invalid('invalid_request', 400);
-  const parsed = requestSchema.safeParse(await c.req.json().catch(() => null));
+  const parsed = requestSchema.safeParse(await readBoundedJson(c.req.raw, 1024));
   if (!parsed.success) return invalid('consent_required');
   const row = await c.env.DB.prepare(
     `SELECT t.payload_json FROM telemetry_records t JOIN devices d ON d.id=t.device_id AND d.owner_id=? AND d.revoked_at_ms IS NULL WHERE t.device_id=? AND t.record_id=? AND t.kind='location'`,

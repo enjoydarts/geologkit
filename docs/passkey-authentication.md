@@ -1,0 +1,7 @@
+# Owner Passkey authentication
+
+The API uses SimpleWebAuthn server v13.3.0 and the web app uses its matching browser library. The current owner can register a discoverable, user-verified credential from **認証設定** after authenticating through Cloudflare Access. Anonymous enrollment is unavailable. The API stores only the public credential, counter, owner binding, and credential metadata. Registration and authentication use expiring single-use challenges and a fixed HTTPS relying-party origin configured as `PASSKEY_ORIGIN`. Authentication sessions use random 256-bit tokens, hashed at rest, with seven-day expiry and HttpOnly/Secure/SameSite=Strict cookies. Revoking a passkey revokes its sessions; retain a backup key before revoking an existing credential.
+
+The app currently runs behind Cloudflare Access. A successful passkey ceremony can authorize the API independently of the Access JWT, but the browser still has to satisfy the deployed Access policy to reach the dashboard. Preserve that policy through initial registration and verification. Before an Access cutover, register and test at least two passkeys, verify owner-only API requests without an Access JWT in a controlled staging/integration environment, and verify emergency owner recovery. Then explicitly authorize and test the Access policy change. There is no public account-registration route.
+
+Owner sessions and device LTE authentication use separate database records and credentials. Device `/v1` endpoints remain authenticated by their existing device identity/token contract.

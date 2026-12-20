@@ -1,12 +1,43 @@
 import type { RequestHandler } from './$types';
 import { apiHeaders, localApi, originIsValid } from '$lib/server/api';
+async function boundedBody(request: Request, max: number) {
+  if (Number(request.headers.get('content-length') ?? 0) > max) throw new RangeError();
+  const reader = request.body?.getReader();
+  if (!reader) return '';
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const chunks: string[] = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > max) {
+        await reader.cancel();
+        throw new RangeError();
+      }
+      chunks.push(decoder.decode(value, { stream: true }));
+    }
+    chunks.push(decoder.decode());
+    return chunks.join('');
+  } finally {
+    reader.releaseLock();
+  }
+}
 const proxy: RequestHandler = async (event) => {
   const { request, params, platform, fetch, url } = event;
   if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && !originIsValid(event))
     return new Response('Forbidden', { status: 403 });
   const path = `/api/${params.path}${url.search}`;
   const headers = apiHeaders(event, request.headers);
-  const body = ['GET', 'HEAD'].includes(request.method) ? undefined : await request.text();
+  let body: string | undefined;
+  try {
+    body = ['GET', 'HEAD'].includes(request.method)
+      ? undefined
+      : await boundedBody(request, /^(auth|owner)\/passkeys\//.test(params.path) ? 32768 : 1200000);
+  } catch {
+    return new Response('Request body invalid or too large', { status: 413 });
+  }
   const local = localApi(event);
   const binding = platform?.env?.API as { fetch: typeof fetch } | undefined;
   let upstream: Response;

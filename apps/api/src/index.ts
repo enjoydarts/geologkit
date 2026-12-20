@@ -7,7 +7,15 @@ import type { EmailServiceBinding } from './cloud-budget-email';
 import { authenticateDeviceJwt, enrollDeviceIdentity } from './device-identity';
 import { nrfCloudC2cRoutes } from './nrf-cloud-c2c';
 import { invoiceRoutes } from './nrf-cloud-invoices';
+import {
+  authenticatePasskeySession,
+  passkeyOwnerRoutes,
+  passkeyPublicRoutes,
+  passkeySessionToken,
+} from './passkeys';
 import { routeRecoveryRoutes } from './route-recovery-routes';
+import { archiveRoutes } from './archive-routes';
+import { firmwareReleaseRoutes } from './firmware-releases';
 
 export type Env = {
   DB: D1Database;
@@ -27,6 +35,9 @@ export type Env = {
   NRF_CLOUD_OAT?: string;
   NRF_CLOUD_ORGANIZATION?: string;
   NRF_CLOUD_PROJECT?: string;
+  PASSKEY_ORIGIN?: string;
+  FOTA_ENABLED?: string;
+  FOTA_RELEASE_PUBLIC_KEY?: string;
 };
 export type Vars = { ownerId: string; deviceId?: string };
 const app = new Hono<{ Bindings: Env; Variables: Vars }>();
@@ -63,10 +74,24 @@ app.onError((_err, c) => {
   return error(c, 503, 'storage_unavailable', 'Retry later');
 });
 app.get('/health', (c) => c.json({ ok: true }));
+app.route('/', passkeyPublicRoutes);
 app.use('/api/*', async (c, next) => {
   const token =
     bearer(c.req.header('Authorization')) || c.req.header('Cf-Access-Jwt-Assertion') || '';
-  if (c.env.ACCESS_JWKS && c.env.ACCESS_ISSUER && c.env.ACCESS_AUDIENCE) {
+  const sessionOwner = await authenticatePasskeySession(c.env, c.req.header('Authorization'));
+  if (sessionOwner) {
+    if (
+      !['GET', 'HEAD', 'OPTIONS'].includes(c.req.method) &&
+      c.req.header('X-GeoLogKit-Origin') !== c.env.PASSKEY_ORIGIN
+    )
+      return error(c, 403, 'invalid_origin', 'Origin rejected');
+    c.set('ownerId', sessionOwner);
+  } else if (
+    passkeySessionToken(c.req.header('Authorization')) &&
+    !c.req.header('Cf-Access-Jwt-Assertion')
+  ) {
+    return error(c, 401, 'unauthorized', 'Authentication required');
+  } else if (c.env.ACCESS_JWKS && c.env.ACCESS_ISSUER && c.env.ACCESS_AUDIENCE) {
     try {
       const jwks = createRemoteJWKSet(new URL(c.env.ACCESS_JWKS));
       const { payload } = await jwtVerify(token, jwks, {
@@ -316,7 +341,26 @@ app.post('/v1/devices/:id/telemetry', async (c) => {
     const payload = canonical(rec);
     records.push({ rec, payload, digest: await digest(payload) });
   }
-  const statements = records.map((x) =>
+  const archivedDuplicates = new Set<string>();
+  for (let offset = 0; offset < records.length; offset += 90) {
+    const chunk = records.slice(offset, offset + 90);
+    const slots = chunk.map(() => '?').join(',');
+    const archived = await c.env.DB.prepare(
+      `SELECT record_id,record_digest FROM archived_segment_records WHERE device_id=? AND record_id IN (${slots})`,
+    )
+      .bind(device, ...chunk.map((record) => record.rec.id))
+      .all<{ record_id: string; record_digest: string }>();
+    const byId = new Map(archived.results.map((row) => [row.record_id, row.record_digest]));
+    for (const record of chunk) {
+      const archivedDigest = byId.get(record.rec.id);
+      if (archivedDigest === undefined) continue;
+      if (archivedDigest !== record.digest)
+        return error(c, 409, 'id_collision', 'Record ID payload conflict');
+      archivedDuplicates.add(record.rec.id);
+    }
+  }
+  const toInsert = records.filter((record) => !archivedDuplicates.has(record.rec.id));
+  const statements = toInsert.map((x) =>
     c.env.DB.prepare(
       'INSERT INTO telemetry_records(device_id,record_id,kind,observed_at_ms,received_at_ms,boot_id,monotonic_ms,time_quality,digest,payload_json,ingest_receipt_id) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(device_id,record_id) DO NOTHING',
     ).bind(
@@ -356,8 +400,8 @@ app.post('/v1/devices/:id/telemetry', async (c) => {
   );
   // Count only records committed by this receipt. Each bounded PK lookup uses
   // at most 94 record IDs, so no statement exceeds D1's parameter limit.
-  for (let offset = 0; offset < records.length; offset += 94) {
-    const chunk = records.slice(offset, offset + 94);
+  for (let offset = 0; offset < toInsert.length; offset += 94) {
+    const chunk = toInsert.slice(offset, offset + 94);
     const slots = chunk.map(() => '?').join(',');
     const countSql = `SELECT COUNT(*) FROM telemetry_records WHERE device_id=? AND ingest_receipt_id=? AND record_id IN (${slots})`;
     statements.push(
@@ -382,8 +426,12 @@ app.post('/v1/devices/:id/telemetry', async (c) => {
   }
   const accepted: string[] = [],
     duplicates: string[] = [];
-  records.forEach((x, i) =>
-    ((results[i]?.meta?.changes ?? 0) > 0 ? accepted : duplicates).push(x.rec.id),
+  const acceptedIds = new Set<string>();
+  toInsert.forEach((record, i) => {
+    if ((results[i]?.meta?.changes ?? 0) > 0) acceptedIds.add(record.rec.id);
+  });
+  records.forEach((record) =>
+    (acceptedIds.has(record.rec.id) ? accepted : duplicates).push(record.rec.id),
   );
   return c.json({
     schema_version: 1,
@@ -395,7 +443,10 @@ app.post('/v1/devices/:id/telemetry', async (c) => {
 });
 app.route('/', ownerRoutes);
 app.route('/', routeRecoveryRoutes);
+app.route('/', archiveRoutes);
 app.route('/', deviceConfigRoutes);
 app.route('/', nrfCloudC2cRoutes);
 app.route('/', invoiceRoutes);
+app.route('/', passkeyOwnerRoutes);
+app.route('/', firmwareReleaseRoutes);
 export default app;
