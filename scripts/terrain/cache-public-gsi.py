@@ -63,6 +63,74 @@ def sample(rows):
     return result
 
 
+def verified_local_tile(root, x, y):
+    """Return whether a staged tile and its original PNG pass digest checks."""
+    key = pathlib.Path(f"terrain/gsi/v1/dem10b/{ZOOM}/{x}/{y}.json")
+    output = root / key
+    source = root / "source" / str(ZOOM) / str(x) / f"{y}.png"
+    uri = f"https://cyberjapandata.gsi.go.jp/xyz/dem_png/{ZOOM}/{x}/{y}.png"
+    try:
+        old = json.loads(output.read_text())
+        original = source.read_bytes()
+        values = old["elevations_cm"]
+        fetched_at = datetime.datetime.fromisoformat(old["fetched_at"].replace("Z", "+00:00"))
+        compact = json.dumps(values, separators=(",", ":"))
+        return (
+            old["schema_version"] == 1
+            and fetched_at.tzinfo is not None
+            and old["source_uri"] == uri
+            and old["z"] == ZOOM and old["x"] == x and old["y"] == y
+            and old["size"] == SIZE and isinstance(values, list) and len(values) == SIZE * SIZE
+            and all(value is None or isinstance(value, int) and not isinstance(value, bool) and -120000 <= value <= 1000000 for value in values)
+            and old["datum"] == "orthometric"
+            and old["source_sha256"] == hashlib.sha256(original).hexdigest()
+            and old["data_sha256"] == hashlib.sha256(compact.encode("utf8")).hexdigest()
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def coverage_plan(root, bounds, max_tiles):
+    left, top, right, bottom = bounds
+    required = (right - left + 1) * (bottom - top + 1)
+    cached = invalid = 0
+    tile_root = root / f"terrain/gsi/v1/dem10b/{ZOOM}"
+    source_root = root / "source" / str(ZOOM)
+    for directory in tile_root.iterdir() if tile_root.is_dir() else ():
+        if not directory.is_dir() or not directory.name.isdigit():
+            continue
+        x = int(directory.name)
+        if directory.name != str(x) or not left <= x <= right:
+            continue
+        for manifest in directory.iterdir():
+            if not manifest.name.endswith(".json") or not manifest.stem.isdigit():
+                continue
+            y = int(manifest.stem)
+            if manifest.stem != str(y) or not top <= y <= bottom:
+                continue
+            if verified_local_tile(root, x, y):
+                cached += 1
+            else:
+                invalid += 1
+    # A source PNG without its manifest is an invalid/incomplete local tile.
+    for directory in source_root.iterdir() if source_root.is_dir() else ():
+        if not directory.is_dir() or not directory.name.isdigit():
+            continue
+        x = int(directory.name)
+        if directory.name != str(x) or not left <= x <= right:
+            continue
+        for source in directory.iterdir():
+            if source.suffix != ".png" or not source.stem.isdigit():
+                continue
+            y = int(source.stem)
+            manifest = tile_root / str(x) / f"{y}.json"
+            if source.stem == str(y) and top <= y <= bottom and not manifest.exists():
+                invalid += 1
+    missing = required - cached - invalid
+    return {"required": required, "cached": cached, "missing": missing,
+            "invalid": invalid, "refetch": missing + invalid, "within_limit": 1 <= required <= max_tiles <= 256}
+
+
 def prepare(root, x, y):
     import png
 
@@ -70,18 +138,8 @@ def prepare(root, x, y):
     output = root / key
     source = root / "source" / str(ZOOM) / str(x) / f"{y}.png"
     uri = f"https://cyberjapandata.gsi.go.jp/xyz/dem_png/{ZOOM}/{x}/{y}.png"
-    if output.is_file() and source.is_file():
-        old = json.loads(output.read_text())
-        if (
-            old["source_uri"] == uri
-            and old["source_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
-            and len(old["elevations_cm"]) == SIZE * SIZE
-            and old["data_sha256"]
-            == hashlib.sha256(
-                json.dumps(old["elevations_cm"], separators=(",", ":")).encode("utf8")
-            ).hexdigest()
-        ):
-            return True
+    if verified_local_tile(root, x, y):
+        return True
     try:
         request = urllib.request.Request(
             uri, headers={"User-Agent": "GeoLogKit/1.0 public terrain cache"}
@@ -134,10 +192,20 @@ def main():
     )
     parser.add_argument("--output", type=pathlib.Path, required=True)
     parser.add_argument("--max-tiles", type=int, default=64)
+    parser.add_argument("--plan", action="store_true", help="show local coverage without network or writes")
     args = parser.parse_args()
     left, top, right, bottom = args.bbox
     count = (right - left + 1) * (bottom - top + 1)
-    if not 1 <= count <= args.max_tiles <= 256:
+    if not 1 <= args.max_tiles <= 256:
+        parser.error("--max-tiles must be between 1 and 256")
+    if args.plan:
+        plan = coverage_plan(args.output, (left, top, right, bottom), args.max_tiles)
+        print(f"Required tiles: {plan['required']} / limit: {args.max_tiles}")
+        print(f"Verified local: {plan['cached']} · Missing: {plan['missing']} · Invalid: {plan['invalid']}")
+        print(f"Tiles to fetch or repair: {plan['refetch']}")
+        print("Plan fits configured limits" if plan["within_limit"] else "Plan exceeds configured limits")
+        return
+    if not 1 <= count <= args.max_tiles:
         parser.error(f"{count} tiles exceeds the configured public download limit")
     cached = 0
     for x in range(left, right + 1):

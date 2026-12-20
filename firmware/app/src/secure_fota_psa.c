@@ -1,6 +1,7 @@
 #include "secure_fota_psa.h"
 
 #include <psa/crypto.h>
+#include <string.h>
 
 bool gl_fota_psa_verify_p256(const uint8_t public_xy[64],
 			     const uint8_t *message, size_t message_len,
@@ -23,7 +24,13 @@ bool gl_fota_psa_verify_p256(const uint8_t public_xy[64],
 	psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_VERIFY_MESSAGE);
 	psa_set_key_algorithm(&attributes, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
 	psa_key_id_t key = 0;
-	psa_status_t status = psa_import_key(&attributes, public_xy, 64u, &key);
+	/* PSA encodes a Weierstrass public point as SEC1 uncompressed 0x04 || X || Y.
+	 * The signed manifest configuration intentionally stores only X || Y. */
+	uint8_t sec1_public[65];
+	sec1_public[0] = 0x04u;
+	memcpy(sec1_public + 1u, public_xy, 64u);
+	psa_status_t status = psa_import_key(&attributes, sec1_public, sizeof(sec1_public), &key);
+	memset(sec1_public, 0, sizeof(sec1_public));
 	psa_reset_key_attributes(&attributes);
 	if (status != PSA_SUCCESS) {
 		return false;

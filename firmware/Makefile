@@ -1,6 +1,9 @@
 CC ?= cc
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -pedantic
-.PHONY: test clean
+CMAKE ?= cmake
+MBEDTLS_DIR ?= ../west-workspace/ncs-v3.2.0/modules/crypto/mbedtls
+PSA_TEST_BUILD ?= build/secure-fota-psa-host
+.PHONY: test test-fota-psa clean
 test: core_test motion_stats_test motion_capture_test motion_capture_store_test telemetry_ack_test lte_http_parser_test power_policy_test cloud_usage_budget_test status_led_priority_test secure_fota_manifest_test
 	./core_test
 	./motion_stats_test
@@ -32,5 +35,10 @@ status_led_priority_test: app/src/status_led.h app/tests/status_led_priority_tes
 	$(CC) $(CFLAGS) -Iapp/src app/tests/status_led_priority_test.c -o $@
 secure_fota_manifest_test: app/src/secure_fota_manifest.c app/src/secure_fota_manifest.h tests/secure_fota_manifest_test.c
 	$(CC) $(CFLAGS) -Iapp/src app/src/secure_fota_manifest.c tests/secure_fota_manifest_test.c -o $@
+test-fota-psa:
+	$(CMAKE) -S "$(MBEDTLS_DIR)" -B "$(PSA_TEST_BUILD)" -DENABLE_PROGRAMS=OFF -DENABLE_TESTING=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-I$(abspath $(MBEDTLS_DIR))/include/library"
+	$(CMAKE) --build "$(PSA_TEST_BUILD)" --target mbedcrypto --parallel 4
+	$(CC) $(CFLAGS) -Iapp/src -I"$(MBEDTLS_DIR)/include" app/src/secure_fota_psa.c tests/secure_fota_psa_test.c "$(PSA_TEST_BUILD)/library/libmbedcrypto.a" -o "$(PSA_TEST_BUILD)/secure_fota_psa_test"
+	"$(PSA_TEST_BUILD)/secure_fota_psa_test"
 clean:
 	rm -f core_test motion_stats_test motion_capture_test motion_capture_store_test telemetry_ack_test lte_http_parser_test power_policy_test cloud_usage_budget_test status_led_priority_test secure_fota_manifest_test

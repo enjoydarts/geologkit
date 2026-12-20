@@ -1,0 +1,56 @@
+#include "secure_fota_psa.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+/* RFC 6979 Appendix A.2.5, ECDSA P-256 / SHA-256, message "sample".
+ * This published test vector is independent of firmware release keys. */
+static const uint8_t public_xy[64] = {
+	0x60, 0xfe, 0xd4, 0xba, 0x25, 0x5a, 0x9d, 0x31,
+	0xc9, 0x61, 0xeb, 0x74, 0xc6, 0x35, 0x6d, 0x68,
+	0xc0, 0x49, 0xb8, 0x92, 0x3b, 0x61, 0xfa, 0x6c,
+	0xe6, 0x69, 0x62, 0x2e, 0x60, 0xf2, 0x9f, 0xb6,
+	0x79, 0x03, 0xfe, 0x10, 0x08, 0xb8, 0xbc, 0x99,
+	0xa4, 0x1a, 0xe9, 0xe9, 0x56, 0x28, 0xbc, 0x64,
+	0xf2, 0xf1, 0xb2, 0x0c, 0x2d, 0x7e, 0x9f, 0x51,
+	0x77, 0xa3, 0xc2, 0x94, 0xd4, 0x46, 0x22, 0x99,
+};
+static const uint8_t signature_rs[64] = {
+	0xef, 0xd4, 0x8b, 0x2a, 0xac, 0xb6, 0xa8, 0xfd,
+	0x11, 0x40, 0xdd, 0x9c, 0xd4, 0x5e, 0x81, 0xd6,
+	0x9d, 0x2c, 0x87, 0x7b, 0x56, 0xaa, 0xf9, 0x91,
+	0xc3, 0x4d, 0x0e, 0xa8, 0x4e, 0xaf, 0x37, 0x16,
+	0xf7, 0xcb, 0x1c, 0x94, 0x2d, 0x65, 0x7c, 0x41,
+	0xd4, 0x36, 0xc7, 0xa1, 0xb6, 0xe2, 0x9f, 0x65,
+	0xf3, 0xe9, 0x00, 0xdb, 0xb9, 0xaf, 0xf4, 0x06,
+	0x4d, 0xc4, 0xab, 0x2f, 0x84, 0x3a, 0xcd, 0xa8,
+};
+static const uint8_t message[] = "sample";
+
+int main(void)
+{
+    const size_t length = sizeof(message) - 1u;
+    assert(gl_fota_psa_verify_p256(public_xy, message, length, signature_rs, NULL));
+
+    uint8_t modified_signature[64];
+    memcpy(modified_signature, signature_rs, sizeof(modified_signature));
+    modified_signature[0] ^= 1u;
+    assert(!gl_fota_psa_verify_p256(public_xy, message, length, modified_signature, NULL));
+
+    const uint8_t modified_message[] = "Sample";
+    assert(!gl_fota_psa_verify_p256(public_xy, modified_message, length, signature_rs, NULL));
+
+    uint8_t invalid_key[64] = {0};
+    assert(!gl_fota_psa_verify_p256(invalid_key, message, length, signature_rs, NULL));
+    memset(invalid_key, 0xff, sizeof(invalid_key));
+    assert(!gl_fota_psa_verify_p256(invalid_key, message, length, signature_rs, NULL));
+    assert(!gl_fota_psa_verify_p256(public_xy, message, length, (const uint8_t[64]){0}, NULL));
+    assert(!gl_fota_psa_verify_p256(NULL, message, length, signature_rs, NULL));
+    assert(!gl_fota_psa_verify_p256(public_xy, NULL, length, signature_rs, NULL));
+    assert(!gl_fota_psa_verify_p256(public_xy, message, 0u, signature_rs, NULL));
+    assert(!gl_fota_psa_verify_p256(public_xy, message, length, NULL, NULL));
+    assert(gl_fota_psa_verify_p256(public_xy, message, length, signature_rs, NULL));
+    puts("PSA P-256 known-answer and rejection tests passed");
+    return 0;
+}

@@ -82,6 +82,26 @@ On 2026-12-20, the spatial pipeline indexed the public Tokyo extract (279,069 el
 
 The first national publication completed on 2026-12-20 using the checksum-verified Geofabrik Japan PBF dated 2026-12-18. It generated 336,688 bounded vehicle and walking graphs over 79,748 indexed cells in 354 regions. Six minimum-size oversized subregions were excluded. All 291 graph packs, 354 catalogue packs and 354 regional pointers were verified by R2 readback; the published objects total approximately 10.04 GB. The local refresh baseline records the source checksums and publication timestamp.
 
+## Local railway geometry prototype
+
+`build-rail-geometry.py` extracts public railway centerline segments from a local PBF or OSM XML file. It is independent of the national road index, refresh and publication pipeline. Supported active tags are `railway=rail`, `light_rail`, `subway`, `tram`, `narrow_gauge` and `monorail`. Construction, proposed, disused, abandoned and razed railways are counted as non-operational. Yard, siding, spur, crossover and turntable service ways are counted separately. Ways with missing node locations are excluded and counted.
+
+Segments are retained when they intersect the requested WGS84 rectangle, including a touch at its boundary. Geometry is emitted as OSM node IDs and coordinates, with the full retained segment rather than a clipped fragment. Source snapshot, original-file SHA-256, ODbL attribution, coverage assertion, excluded counts and a deterministic digest accompany the output. The output is limited to 20,000 ways, 100,000 segments and 4 MiB. Coverage assertion requires valid header bounds containing the requested rectangle. The digest covers canonical UTF-8 JSON with sorted keys and compact separators before adding `geometry_sha256`. The complete segment is retained so boundary-crossing geometry preserves the original endpoints. `complete` is false when the public extract coverage was not confirmed or missing or invalid eligible geometry prevents a coverage claim. Deliberately excluded non-operational and service ways are counted only where their known geometry intersects the requested extent.
+
+Use a small, separately obtained public fixture and keep the result under the ignored `.geologkit-osm/` directory. The geometry file is not wired into route recovery and is not published by the road graph tooling.
+
+```sh
+.geologkit-osm/venv/bin/python scripts/osm/build-rail-geometry.py \
+  .geologkit-osm/Tokyo.osm.pbf \
+  --bbox 139.82,35.60,139.87,35.63 \
+  --source-uri https://download.bbbike.org/osm/bbbike/Tokyo/Tokyo.osm.pbf \
+  --coverage-confirmed \
+  --output .geologkit-osm/rail/tokyo-bay-east.json
+python3 -m unittest scripts/osm/test_build_rail_geometry.py
+```
+
+If the extract header lacks a replication timestamp, supply its verified snapshot version with `--version`. This prototype produces line geometry for later proximity and alignment analysis. Presence near a railway alone does not establish rail travel, and the file contains no device telemetry.
+
 ## Monthly national refresh
 
 Run the batch on a host with about 100 GB of free disk space and the pinned `osmium==4.3.0` dependency installed in `.geologkit-osm/venv`. It selects the newest dated Japan extract with a checksum on Geofabrik's public index, resumes its download, verifies the MD5 before indexing, calculates the SHA-256 for provenance, builds and packs the snapshot, and publishes with the `cf` dry-run and read-back checks above. Regional pointers are written only after every immutable object passes validation. The batch takes a lock to prevent overlapping runs and records the source hashes after successful publication, so subsequent runs skip unchanged data. Each completed phase is checkpointed. Failed snapshots remain available for diagnosis. Successful runs retain the dated source and compressed packs locally and remove the generated raw graph and spatial-index working files from their own snapshot directory.

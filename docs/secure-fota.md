@@ -108,8 +108,16 @@ a durable floor, preventing a lower version from being accepted later.
   readback with PSA Crypto.
 - `firmware/tests/secure_fota_manifest_test.c`: host coverage for format,
   policy, digest, path and state-machine decisions. Signature callbacks are
-  deliberately stubbed in this host test; the NCS PSA implementation must be
-  exercised in a dedicated NCS integration build before runtime enablement.
+  deliberately stubbed in this host test.
+- `firmware/tests/secure_fota_psa_test.c`: RFC 6979 Appendix A.2.5 P-256
+  SHA-256 known-answer verification and rejection tests against the actual
+  PSA implementation from the NCS-pinned Mbed TLS source. This test checks
+  raw `X || Y` configuration keys converted to the SEC1 uncompressed point
+  required by PSA and raw `r || s` signatures. Run `make -C firmware
+  test-fota-psa` with NCS v3.2.0 sources available and host CMake on PATH
+  (or pass `CMAKE=/path/to/cmake`). The host software backend passed the
+  positive vector, modified messages and signatures, and invalid-key cases.
+  Target hardware PSA integration remains to be verified before enablement.
 
 Use `thingy91x_nrf9151_ns_secure_fota.overlay` alongside the normal production
 overlay so Zephyr Settings/NVS uses the reserved external `settings_storage`
