@@ -115,7 +115,7 @@ routes.post('/api/devices/:id/archives', async (c) => {
   const dayMs = parsed.data.day_ms;
   const rows = await c.env.DB.prepare(
     `SELECT t.record_id,t.kind,t.observed_at_ms,t.received_at_ms,t.boot_id,t.monotonic_ms,
-      t.time_quality,t.digest,t.payload_json
+      t.time_quality,t.digest,t.payload_json,t.ingest_receipt_id
      FROM telemetry_records t
      WHERE t.device_id=?
        AND ((t.observed_at_ms>=? AND t.observed_at_ms<?)
@@ -135,29 +135,46 @@ routes.post('/api/devices/:id/archives', async (c) => {
       time_quality: string;
       digest: string;
       payload_json: string;
+      ingest_receipt_id: string | null;
     }>();
   if (!rows.results.length)
     return c.json({ archived: false, record_count: 0, late_segment: false });
-  const selected = rows.results.slice(0, MAX_ROWS);
-  const entries = selected.map((row) => ({
-    schema_version: 1,
-    owner_id: c.get('ownerId'),
-    device_id: id,
-    record_id: row.record_id,
-    kind: row.kind,
-    observed_at_ms: row.observed_at_ms,
-    received_at_ms: row.received_at_ms,
-    boot_id: row.boot_id,
-    monotonic_ms: row.monotonic_ms,
-    time_quality: row.time_quality,
-    source_digest: row.digest,
-    payload: JSON.parse(row.payload_json),
-  }));
-  const lines = entries.map((entry) => JSON.stringify(entry) + '\n');
+  const selected = [];
+  const lines: string[] = [];
+  let plainLength = 0;
+  for (const row of rows.results.slice(0, MAX_ROWS)) {
+    const line =
+      JSON.stringify({
+        schema_version: 1,
+        owner_id: c.get('ownerId'),
+        device_id: id,
+        record_id: row.record_id,
+        kind: row.kind,
+        observed_at_ms: row.observed_at_ms,
+        received_at_ms: row.received_at_ms,
+        boot_id: row.boot_id,
+        monotonic_ms: row.monotonic_ms,
+        time_quality: row.time_quality,
+        source_digest: row.digest,
+        ingest_receipt_id: row.ingest_receipt_id,
+        payload: JSON.parse(row.payload_json),
+      }) + '\n';
+    const lineLength = new TextEncoder().encode(line).byteLength;
+    if (plainLength + lineLength > MAX_PLAIN_BYTES) break;
+    selected.push(row);
+    lines.push(line);
+    plainLength += lineLength;
+  }
+  if (!selected.length) return bad(c, 413, 'archive_segment_too_large');
   const plain = new TextEncoder().encode(lines.join(''));
   if (plain.byteLength > MAX_PLAIN_BYTES) return bad(c, 413, 'archive_segment_too_large');
   const inputFingerprint = await digest(
-    JSON.stringify(selected.map((row) => [row.record_id, row.digest])),
+    JSON.stringify([
+      c.get('ownerId'),
+      id,
+      dayMs,
+      selected.map((row) => [row.record_id, row.digest]),
+    ]),
   );
   const segmentId = `archive-${inputFingerprint.slice(0, 40)}`;
   const generationRow = await c.env.DB.prepare(
@@ -411,7 +428,7 @@ routes.post('/api/archives/:id/restore', async (c) => {
       );
       statements.push(
         c.env.DB.prepare(
-          'INSERT OR IGNORE INTO telemetry_records(device_id,record_id,kind,observed_at_ms,received_at_ms,boot_id,monotonic_ms,time_quality,digest,payload_json,ingest_receipt_id) VALUES(?,?,?,?,?,?,?,?,?,?,NULL)',
+          'INSERT OR IGNORE INTO telemetry_records(device_id,record_id,kind,observed_at_ms,received_at_ms,boot_id,monotonic_ms,time_quality,digest,payload_json,ingest_receipt_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
         ).bind(
           manifest.device_id,
           entry.record_id,
@@ -423,6 +440,7 @@ routes.post('/api/archives/:id/restore', async (c) => {
           entry.time_quality,
           entry.source_digest,
           canonical(entry.payload),
+          entry.ingest_receipt_id ?? null,
         ),
       );
       statements.push(
