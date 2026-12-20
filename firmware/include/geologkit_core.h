@@ -40,7 +40,14 @@ typedef struct {
     const char *time_quality;
     const char *test_run_id;
 } gl_observation_time;
-typedef struct { double latitude, longitude, accuracy_m; bool has_accuracy; const char *method; const char *status; } gl_location;
+typedef struct {
+    double latitude, longitude, accuracy_m;
+    double altitude_m, altitude_accuracy_m, speed_mps;
+    bool has_accuracy, has_altitude, has_altitude_accuracy, has_speed;
+    const char *altitude_datum;
+    const char *method;
+    const char *status;
+} gl_location;
 typedef struct {
     uint64_t window_start_monotonic_ms;
     uint64_t window_end_monotonic_ms;

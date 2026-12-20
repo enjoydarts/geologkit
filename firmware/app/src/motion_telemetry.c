@@ -5,6 +5,7 @@
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/kernel.h>
 #include <zephyr/random/random.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/spinlock.h>
 
@@ -40,6 +41,11 @@ static K_SEM_DEFINE(motion_activity_wake, 0, 1);
 static struct k_spinlock motion_activity_lock;
 static uint64_t motion_activity_observed_ms;
 static bool motion_activity_irq_available;
+static atomic_t motion_activity_irq_count;
+static const struct sensor_trigger motion_activity_trigger = {
+	.type = SENSOR_TRIG_THRESHOLD,
+	.chan = SENSOR_CHAN_ACCEL_XYZ,
+};
 
 static void motion_activity_trigger_handler(const struct device *dev,
 						   const struct sensor_trigger *trigger)
@@ -47,6 +53,7 @@ static void motion_activity_trigger_handler(const struct device *dev,
 	ARG_UNUSED(dev);
 	ARG_UNUSED(trigger);
 	/* Keep IRQ work bounded. Sampling and classification stay in our worker. */
+	atomic_inc(&motion_activity_irq_count);
 	k_spinlock_key_t key = k_spin_lock(&motion_activity_lock);
 	motion_activity_observed_ms = (uint64_t)k_uptime_get();
 	k_spin_unlock(&motion_activity_lock, key);
@@ -64,11 +71,8 @@ static uint64_t motion_activity_timestamp(void)
 static int motion_activity_trigger_enable(void)
 {
 	if (!device_is_ready(accel)) return -ENODEV;
-	const struct sensor_trigger trigger = {
-		.type = SENSOR_TRIG_THRESHOLD,
-		.chan = SENSOR_CHAN_ACCEL_XYZ,
-	};
-	return sensor_trigger_set(accel, &trigger, motion_activity_trigger_handler);
+	/* ADXL367 retains this pointer after trigger_set returns. */
+	return sensor_trigger_set(accel, &motion_activity_trigger, motion_activity_trigger_handler);
 }
 
 #if defined(CONFIG_BMI270)
@@ -123,6 +127,7 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
         int64_t now = k_uptime_get();
         int64_t wait_ms = now < next_window ? next_window - now : 0;
         bool activity_wake = k_sem_take(&motion_activity_wake, K_MSEC(wait_ms)) == 0;
+        atomic_val_t activity_irq_count = atomic_get(&motion_activity_irq_count);
         now = k_uptime_get();
         if (!activity_wake || now >= next_window) {
             /* Periodic sampling remains active as a bounded fallback. */
@@ -219,7 +224,8 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
         (void)gl_motion_finish(&gyro_stats, &gyro_result);
 #endif
         if (!result.has_samples) {
-            printk("GEOLOGKIT_MOTION {\"status\":\"no_samples\",\"errors\":%u}\n", errors);
+            printk("GEOLOGKIT_MOTION {\"status\":\"no_samples\",\"errors\":%u,\"activity_irq_count\":%ld}\n",
+                   errors, (long)activity_irq_count);
             continue;
         }
         uint32_t all_errors = errors > UINT32_MAX - gyro_errors ? UINT32_MAX : errors + gyro_errors;
@@ -340,13 +346,14 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
 #if defined(CONFIG_GEOLOGKIT_MOTION_BMM350)
                ",\"mag_samples\":%u,\"mag_errors\":%u,\"mag_odr_hz_milli\":%u"
 #endif
-               "}\n",
+               ",\"activity_irq_count\":%ld}\n",
                rc ? "queue_error" : "queued", activity_wake ? "adxl367_activity" : "periodic_fallback",
                motion_activity_irq_available ? "true" : "false", result.sample_count, errors, (unsigned int)event_count,
                (unsigned int)(result.actual_odr_hz * 1000.0)
 #if defined(CONFIG_GEOLOGKIT_MOTION_BMM350)
                , mag_result.sample_count, mag_errors, (unsigned int)(mag_result.actual_odr_hz * 1000.0)
 #endif
+               , (long)activity_irq_count
                );
     }
 }

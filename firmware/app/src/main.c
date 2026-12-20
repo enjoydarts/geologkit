@@ -33,7 +33,7 @@
 #define FUEL_GAUGE_PERIOD_SECONDS 1
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
 #if defined(CONFIG_GEOLOGKIT_MOTION_BMM350) && defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY) && defined(CONFIG_GEOLOGKIT_STATUS_LED)
-#define FIRMWARE_VERSION "0.1.7"
+#define FIRMWARE_VERSION "0.1.8"
 #elif defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY) && defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY) && defined(CONFIG_GEOLOGKIT_STATUS_LED)
 #define FIRMWARE_VERSION "0.1.6"
 #elif defined(CONFIG_GEOLOGKIT_STATUS_LED) || defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
@@ -475,6 +475,7 @@ static void report(gl_batch_encoder *encoder, const gl_location *location,
         .time_quality = "unknown",
     };
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+    if (gnss_time_ms) (void)gl_autonomous_time_sync_gnss(gnss_time_ms);
     char run_id[GL_AUTONOMOUS_RUN_ID_SIZE];
     gl_autonomous_observation(&timestamp, run_id);
     if (health) gl_autonomous_queue_health(health);
@@ -619,6 +620,16 @@ static void poll_location(gl_batch_encoder *encoder)
         location.longitude = fix.longitude;
         location.accuracy_m = fix.accuracy_m;
         location.has_accuracy = isfinite(fix.accuracy_m) && fix.accuracy_m >= 0;
+        /* The Nordic PVT API defines altitude above WGS-84 ellipsoid. */
+        location.altitude_m = fix.altitude_m;
+        location.has_altitude = isfinite(fix.altitude_m) && fabs(fix.altitude_m) <= 100000;
+        location.altitude_datum = location.has_altitude ? "ellipsoid" : NULL;
+        location.altitude_accuracy_m = fix.altitude_accuracy_m;
+        location.has_altitude_accuracy = location.has_altitude &&
+            isfinite(fix.altitude_accuracy_m) && fix.altitude_accuracy_m >= 0 &&
+            fix.altitude_accuracy_m <= 100000;
+        location.speed_mps = fix.speed_mps;
+        location.has_speed = isfinite(fix.speed_mps) && fix.speed_mps >= 0 && fix.speed_mps <= 1000;
         if (fix.year >= 2020 && fix.month >= 1 && fix.month <= 12 && fix.day >= 1 && fix.day <= 31 &&
             fix.hour < 24 && fix.minute < 60 && fix.second < 60 && fix.millisecond < 1000) {
             const struct tm utc = {

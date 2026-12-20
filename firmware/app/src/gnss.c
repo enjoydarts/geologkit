@@ -30,9 +30,10 @@ static void gnss_event_handler(int event)
 {
 	if (event == NRF_MODEM_GNSS_EVT_AGNSS_REQ) {
 #if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS)
-		struct nrf_modem_gnss_agnss_data_frame request;
-		if (nrf_modem_gnss_read(&request, sizeof(request), NRF_MODEM_GNSS_DATA_AGNSS_REQ) == 0)
-			(void)gl_nrf_cloud_agnss_queue(&request);
+		struct nrf_modem_gnss_agnss_data_frame request = {0};
+		int rc = nrf_modem_gnss_read(&request, sizeof(request), NRF_MODEM_GNSS_DATA_AGNSS_REQ);
+		gl_nrf_cloud_agnss_observe_event(rc, rc == 0 ? &request : NULL);
+		if (rc == 0) (void)gl_nrf_cloud_agnss_queue(&request);
 #endif
 		return;
 	}
@@ -72,6 +73,8 @@ static void copy_fix(const struct nrf_modem_gnss_pvt_data_frame *pvt, struct gl_
 	fix->latitude = pvt->latitude;
 	fix->longitude = pvt->longitude;
 	fix->accuracy_m = pvt->accuracy;
+	fix->altitude_m = pvt->altitude;
+	fix->altitude_accuracy_m = pvt->altitude_accuracy;
 	fix->speed_mps = pvt->speed;
 	fix->year = pvt->datetime.year;
 	fix->month = pvt->datetime.month;

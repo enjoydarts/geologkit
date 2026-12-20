@@ -10,6 +10,8 @@
 #include <net/nrf_cloud_rest.h>
 #include <modem/lte_lc.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
+#include <zephyr/sys/util.h>
 
 #define AGNSS_REST_TIMEOUT_MS 20000
 #define AGNSS_RX_MIN_SIZE 2048U
@@ -20,11 +22,17 @@ static struct gl_nrf_cloud_agnss_scratch *active_scratch;
 static struct nrf_modem_gnss_agnss_data_frame prepared_request;
 static struct lte_lc_cells_info prepared_cell_info;
 static bool prepared;
+static atomic_t event_count;
+static atomic_t read_error_count;
+static atomic_t queued_count;
+static atomic_t queue_drop_count;
+static atomic_t expiry_check_count;
+static atomic_t expiry_error_count;
+static atomic_t expiry_request_count;
 
 static bool request_has_need(const struct nrf_modem_gnss_agnss_data_frame *request)
 {
-	if (!request || request->system_count == 0 ||
-	    request->system_count > NRF_MODEM_GNSS_MAX_SYSTEMS) return false;
+	if (!request || request->system_count > NRF_MODEM_GNSS_MAX_SYSTEMS) return false;
 	if (request->data_flags) return true;
 	for (size_t i = 0; i < request->system_count; ++i)
 		if (request->system[i].sv_mask_ephe || request->system[i].sv_mask_alm) return true;
@@ -34,12 +42,107 @@ static bool request_has_need(const struct nrf_modem_gnss_agnss_data_frame *reque
 int gl_nrf_cloud_agnss_queue(const struct nrf_modem_gnss_agnss_data_frame *request)
 {
 	if (!request_has_need(request)) return -EINVAL;
-	return k_msgq_put(&agnss_request_queue, request, K_NO_WAIT);
+	int rc = k_msgq_put(&agnss_request_queue, request, K_NO_WAIT);
+	if (rc) atomic_inc(&queue_drop_count);
+	else atomic_inc(&queued_count);
+	return rc;
 }
 
 bool gl_nrf_cloud_agnss_take(struct nrf_modem_gnss_agnss_data_frame *request)
 {
 	return request && k_msgq_get(&agnss_request_queue, request, K_NO_WAIT) == 0;
+}
+
+void gl_nrf_cloud_agnss_observe_event(int read_result,
+				      const struct nrf_modem_gnss_agnss_data_frame *request)
+{
+	atomic_inc(&event_count);
+	if (read_result || !request) atomic_inc(&read_error_count);
+}
+
+static struct nrf_modem_gnss_agnss_system_data_need *expiry_system_get(
+	struct nrf_modem_gnss_agnss_data_frame *request, uint8_t system_id)
+{
+	for (size_t i = 0; i < request->system_count; ++i)
+		if (request->system[i].system_id == system_id) return &request->system[i];
+	if (request->system_count >= NRF_MODEM_GNSS_MAX_SYSTEMS) return NULL;
+	struct nrf_modem_gnss_agnss_system_data_need *system =
+		&request->system[request->system_count++];
+	*system = (struct nrf_modem_gnss_agnss_system_data_need){ .system_id = system_id };
+	return system;
+}
+
+int gl_nrf_cloud_agnss_expiry_request(struct nrf_modem_gnss_agnss_data_frame *request)
+{
+	if (!request) return -EINVAL;
+	atomic_inc(&expiry_check_count);
+	struct nrf_modem_gnss_agnss_expiry expiry = {0};
+	int rc = nrf_modem_gnss_agnss_expiry_get(&expiry);
+	if (rc) {
+		atomic_inc(&expiry_error_count);
+		return rc;
+	}
+	struct nrf_modem_gnss_agnss_data_frame need = { .data_flags = expiry.data_flags };
+	/* data_flags is authoritative when system time is unavailable because
+	 * expiry times cannot then be calculated. With valid system time, a zero
+	 * expiry is an explicit "needed now" report for that assistance type. */
+	bool system_time_needed = (expiry.data_flags &
+		NRF_MODEM_GNSS_AGNSS_GPS_SYS_TIME_AND_SV_TOW_REQUEST) != 0;
+	if (!system_time_needed) {
+		if (expiry.utc_expiry == 0) need.data_flags |= NRF_MODEM_GNSS_AGNSS_GPS_UTC_REQUEST;
+		if (expiry.klob_expiry == 0) need.data_flags |= NRF_MODEM_GNSS_AGNSS_KLOBUCHAR_REQUEST;
+		if (expiry.neq_expiry == 0) need.data_flags |= NRF_MODEM_GNSS_AGNSS_NEQUICK_REQUEST;
+		if (expiry.integrity_expiry == 0) need.data_flags |= NRF_MODEM_GNSS_AGNSS_INTEGRITY_REQUEST;
+		if (expiry.position_expiry == 0) need.data_flags |= NRF_MODEM_GNSS_AGNSS_POSITION_REQUEST;
+	}
+	/* The pinned nRF Cloud codec attaches integrity requests to a listed
+	 * constellation, so provide GPS as the explicit system for that flag. */
+	if (need.data_flags & NRF_MODEM_GNSS_AGNSS_INTEGRITY_REQUEST)
+		(void)expiry_system_get(&need, NRF_MODEM_GNSS_SYSTEM_GPS);
+	/* Without GNSS time, all satellite expiries can appear zero; do not turn
+	 * that documented state into a fabricated per-satellite request. */
+	if (!system_time_needed) {
+		for (size_t i = 0; i < MIN((size_t)expiry.sv_count,
+						 (size_t)NRF_MODEM_GNSS_MAX_SV_EXPIRY_TIMES); ++i) {
+			const struct nrf_modem_gnss_agnss_sv_expiry *sv = &expiry.sv[i];
+			uint8_t mask_id = sv->sv_id;
+			if (sv->system_id != NRF_MODEM_GNSS_SYSTEM_GPS &&
+			    sv->system_id != NRF_MODEM_GNSS_SYSTEM_QZSS) continue;
+			if (sv->system_id == NRF_MODEM_GNSS_SYSTEM_GPS &&
+			    (mask_id == 0 || mask_id > NRF_MODEM_GNSS_NUM_GPS_SATELLITES)) continue;
+			if (sv->system_id == NRF_MODEM_GNSS_SYSTEM_QZSS) {
+				/* QZSS PRNs are 193..202 while the QZSS system mask is 1..10. */
+				if (mask_id < 193U || mask_id > 202U) continue;
+				mask_id = (uint8_t)(mask_id - 192U);
+			}
+			if (mask_id == 0 || mask_id > 64U) continue;
+			if (sv->ephe_expiry != 0 && sv->alm_expiry != 0) continue;
+			struct nrf_modem_gnss_agnss_system_data_need *system =
+				expiry_system_get(&need, sv->system_id);
+			if (!system) continue;
+			uint64_t bit = UINT64_C(1) << (mask_id - 1U);
+			if (sv->ephe_expiry == 0) system->sv_mask_ephe |= bit;
+			if (sv->alm_expiry == 0) system->sv_mask_alm |= bit;
+		}
+	}
+	if (!request_has_need(&need)) return -ENODATA;
+	*request = need;
+	atomic_inc(&expiry_request_count);
+	return 0;
+}
+
+void gl_nrf_cloud_agnss_stats_get(struct gl_nrf_cloud_agnss_stats *stats)
+{
+	if (!stats) return;
+	*stats = (struct gl_nrf_cloud_agnss_stats){
+		.events = (uint32_t)atomic_get(&event_count),
+		.read_errors = (uint32_t)atomic_get(&read_error_count),
+		.queued = (uint32_t)atomic_get(&queued_count),
+		.queue_drops = (uint32_t)atomic_get(&queue_drop_count),
+		.expiry_checks = (uint32_t)atomic_get(&expiry_check_count),
+		.expiry_errors = (uint32_t)atomic_get(&expiry_error_count),
+		.expiry_requests = (uint32_t)atomic_get(&expiry_request_count),
+	};
 }
 
 static int serving_cell_info_get(struct lte_lc_cell *cell)
@@ -94,6 +197,17 @@ int gl_nrf_cloud_agnss_prepare(const struct nrf_modem_gnss_agnss_data_frame *req
 		return rc;
 	}
 	prepared_request = *request;
+	if (prepared_request.data_flags & NRF_MODEM_GNSS_AGNSS_INTEGRITY_REQUEST) {
+		bool has_gps = false;
+		for (size_t i = 0; i < prepared_request.system_count; ++i)
+			has_gps = has_gps || prepared_request.system[i].system_id == NRF_MODEM_GNSS_SYSTEM_GPS;
+		if (!has_gps && prepared_request.system_count < NRF_MODEM_GNSS_MAX_SYSTEMS) {
+			prepared_request.system[prepared_request.system_count++] =
+				(struct nrf_modem_gnss_agnss_system_data_need){
+					.system_id = NRF_MODEM_GNSS_SYSTEM_GPS,
+				};
+		}
+	}
 	prepared = true;
 	return 0;
 }

@@ -14,6 +14,8 @@ int gl_autonomous_enqueue(uint64_t boot_nonce, uint32_t first_sequence,
                           size_t record_count, const char *payload, size_t payload_len,
                           const char *run_id);
 void gl_autonomous_observation(gl_observation_time *time, char run_id[GL_AUTONOMOUS_RUN_ID_SIZE]);
+/* Correct the SDK UTC clock from an already validated GNSS UTC timestamp. */
+int gl_autonomous_time_sync_gnss(uint64_t utc_ms);
 void gl_autonomous_queue_health(gl_health *health);
 /* The optional power policy can suspend new uplinks while preserving the queue. */
 void gl_autonomous_set_power_policy(uint32_t upload_interval_seconds, bool upload_allowed,

@@ -39,6 +39,8 @@ const locationFields = z.strictObject({
   method: z.enum(['gnss', 'wifi', 'cell', 'groundfix', 'none']),
   accuracy_m: optionalNullable(nonNegative),
   altitude_m: optionalNullable(z.number().finite()),
+  altitude_datum: z.enum(['ellipsoid', 'orthometric', 'unknown']).optional(),
+  altitude_accuracy_m: optionalNullable(nonNegative),
   speed_mps: optionalNullable(nonNegative),
   heading_deg: optionalNullable(boundedNumber(0, 359.999999)),
   ttff_ms: optionalNullable(nonNegative),

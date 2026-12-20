@@ -10,14 +10,12 @@
 #include <zephyr/kernel.h>
 
 #define PGPS_REST_TIMEOUT_MS 20000
-#define PGPS_RX_BUFFER_SIZE 1024U
-#define PGPS_JWT_BUFFER_SIZE 600U
+#define PGPS_RX_MIN_SIZE 1024U
+#define PGPS_JWT_MIN_SIZE 600U
 #define PGPS_FILL_TIMEOUT_MS 120000
 
 K_SEM_DEFINE(pgps_ready_sem, 0, 1);
 K_SEM_DEFINE(pgps_inject_sem, 0, 1);
-static char rest_rx[PGPS_RX_BUFFER_SIZE];
-static char cloud_jwt[PGPS_JWT_BUFFER_SIZE];
 static bool pgps_initialized;
 static bool pgps_needs_fill;
 static bool pgps_has_valid_data;
@@ -87,7 +85,7 @@ bool gl_nrf_cloud_pgps_needs_fill(void)
 
 int gl_nrf_cloud_pgps_apply_request(const struct nrf_modem_gnss_agnss_data_frame *request)
 {
-	if (!pgps_initialized || !request || request->system_count == 0 ||
+	if (!pgps_initialized || !request ||
 	    request->system_count > NRF_MODEM_GNSS_MAX_SYSTEMS || pgps_needs_fill) return -ENODATA;
 	bool has_need = request->data_flags != 0;
 	for (size_t i = 0; i < request->system_count; ++i)
@@ -112,24 +110,26 @@ int gl_nrf_cloud_pgps_apply_request(const struct nrf_modem_gnss_agnss_data_frame
 	return pgps_inject_result;
 }
 
-int gl_nrf_cloud_pgps_fill(void)
+int gl_nrf_cloud_pgps_fill(const struct gl_nrf_cloud_pgps_scratch *scratch)
 {
+	if (!scratch || !scratch->response || scratch->response_size < PGPS_RX_MIN_SIZE ||
+	    !scratch->jwt || scratch->jwt_size < PGPS_JWT_MIN_SIZE) return -EINVAL;
 	if (!gl_nrf_cloud_pgps_needs_fill()) return -EALREADY;
 	pgps_attempted_this_boot = true;
 	(void)k_sem_take(&pgps_ready_sem, K_NO_WAIT);
 	pgps_result = -ETIMEDOUT;
-	memset(rest_rx, 0, sizeof(rest_rx));
-	memset(cloud_jwt, 0, sizeof(cloud_jwt));
-	int rc = nrf_cloud_jwt_generate(0, cloud_jwt, sizeof(cloud_jwt));
+	memset(scratch->response, 0, scratch->response_size);
+	memset(scratch->jwt, 0, scratch->jwt_size);
+	int rc = nrf_cloud_jwt_generate(0, scratch->jwt, scratch->jwt_size);
 	if (rc) goto done;
 
 	struct nrf_cloud_rest_context context = {
 		.connect_socket = -1,
 		.keep_alive = false,
 		.timeout_ms = PGPS_REST_TIMEOUT_MS,
-		.auth = cloud_jwt,
-		.rx_buf = rest_rx,
-		.rx_buf_len = sizeof(rest_rx),
+		.auth = scratch->jwt,
+		.rx_buf = scratch->response,
+		.rx_buf_len = scratch->response_size,
 		.fragment_size = 0,
 	};
 	const struct gps_pgps_request prediction_request = {
@@ -157,7 +157,7 @@ int gl_nrf_cloud_pgps_fill(void)
 	rc = pgps_result;
 
 done:
-	memset(rest_rx, 0, sizeof(rest_rx));
-	memset(cloud_jwt, 0, sizeof(cloud_jwt));
+	memset(scratch->response, 0, scratch->response_size);
+	memset(scratch->jwt, 0, scratch->jwt_size);
 	return rc;
 }

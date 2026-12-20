@@ -90,7 +90,15 @@ static bool valid_location(const gl_location *location)
         !one_of(location->status, statuses, sizeof statuses / sizeof statuses[0])) return false;
     if (strcmp(location->status, "ok") == 0 &&
         (!in_range(location->latitude, -90, 90) || !in_range(location->longitude, -180, 180))) return false;
-    return !location->has_accuracy || in_range(location->accuracy_m, 0, 1000000000);
+    static const char *const datums[] = { "ellipsoid", "orthometric", "unknown" };
+    return (!location->has_accuracy || in_range(location->accuracy_m, 0, 1000000000)) &&
+           (!location->has_altitude || (strcmp(location->status, "ok") == 0 &&
+             in_range(location->altitude_m, -100000, 100000) &&
+             one_of(location->altitude_datum, datums, sizeof datums / sizeof datums[0]))) &&
+           (!location->has_altitude_accuracy || (location->has_altitude &&
+             in_range(location->altitude_accuracy_m, 0, 100000))) &&
+           (!location->has_speed || (strcmp(location->status, "ok") == 0 &&
+             in_range(location->speed_mps, 0, 1000)));
 }
 
 static bool valid_environment(const gl_environment *environment)
@@ -185,6 +193,16 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
         number(&writer, location->longitude, fixed, 7);
         append(&writer, ",\"accuracy_m\":");
         number(&writer, location->accuracy_m, location->has_accuracy, 3);
+        if (location->has_altitude) {
+            append(&writer, ",\"altitude_m\":");
+            number(&writer, location->altitude_m, true, 3);
+            append(&writer, ",\"altitude_datum\":\"%s\",\"altitude_accuracy_m\":", location->altitude_datum);
+            number(&writer, location->altitude_accuracy_m, location->has_altitude_accuracy, 3);
+        }
+        if (location->has_speed) {
+            append(&writer, ",\"speed_mps\":");
+            number(&writer, location->speed_mps, true, 3);
+        }
         append(&writer, "}}");
     }
     if (environment) {

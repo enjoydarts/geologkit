@@ -16,6 +16,8 @@ struct gl_gnss_fix {
     double latitude;
     double longitude;
     double accuracy_m;
+    double altitude_m;
+    double altitude_accuracy_m;
     double speed_mps;
     uint64_t pvt_monotonic_ms;
     bool valid;

@@ -19,7 +19,7 @@ static const struct led_dt_spec blue = LED_DT_SPEC_GET(DT_ALIAS(pwm_led2));
 
 #define CONDITION_MASK ((1U << (GL_STATUS_LED_BOOT + 1U)) - 1U)
 #define BOOT_DURATION_MS 140U
-#define SILENT_PEEK_MS 2500U
+#define SILENT_PEEK_MS 3500U
 
 enum rgb_bits {
 	RGB_RED = 1U,
@@ -168,9 +168,13 @@ static void write_rgb(uint8_t rgb, enum gl_status_led_condition condition)
 			green_pct = 78U;
 		}
 	}
-	(void)led_set_brightness_dt(&red, red_pct);
-	(void)led_set_brightness_dt(&green, green_pct);
-	(void)led_set_brightness_dt(&blue, blue_pct);
+	int red_rc = led_set_brightness_dt(&red, red_pct);
+	int green_rc = led_set_brightness_dt(&green, green_pct);
+	int blue_rc = led_set_brightness_dt(&blue, blue_pct);
+	if (red_rc != 0 || green_rc != 0 || blue_rc != 0) {
+		/* Leave the cache stale so the next work pass retries failed channels. */
+		return;
+	}
 	last_rgb = rgb;
 	last_condition = condition;
 #else
