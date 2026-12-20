@@ -98,6 +98,25 @@ config GEOLOGKIT_LOCATION_CELL_ONLY
 	  Intended only for isolated hardware verification; production keeps the
 	  combined Wi-Fi and cellular method unless this option is explicitly set.
 
+config GEOLOGKIT_NRF_CLOUD_AGNSS
+	bool "Metered nRF Cloud A-GNSS assistance"
+	depends on GEOLOGKIT_LOCATION_FALLBACK && GEOLOGKIT_GNSS && NRF_CLOUD_AGNSS
+	default n
+	help
+	  Process one real modem A-GNSS request during an existing authenticated LTE
+	  session after a durable device grant and usage-ledger reservation. This does
+	  not enable P-GPS; P-GPS has a separate explicit build-time gate.
+
+config GEOLOGKIT_NRF_CLOUD_PGPS
+	bool "Metered nRF Cloud P-GPS cache fill"
+	depends on GEOLOGKIT_NRF_CLOUD_AGNSS && NRF_CLOUD_PGPS && NRF_CLOUD_REST && DATE_TIME
+	default n
+	help
+	  Explicitly permit one metered initial P-GPS cache fill per boot after a
+	  persisted cloud grant and ledger reservation. Automatic SDK requests on
+	  initialization are disabled; the prediction cache uses dedicated external
+	  flash and is never placed in the MCUboot secondary image area.
+
 config GEOLOGKIT_POWER_TELEMETRY
 	bool "Opt-in v1.3 power telemetry and policy reporting"
 	depends on GEOLOGKIT_AUTONOMOUS_UPLINK
@@ -121,3 +140,45 @@ config GEOLOGKIT_ADAPTIVE_POWER
 	help
 	  Enable debounced 20/10/5 percent power policy decisions. Keep disabled
 	  until low-battery behavior is validated on the target hardware.
+
+config GEOLOGKIT_SECURE_FOTA
+	bool "Owner-authorized secure application FOTA"
+	depends on GEOLOGKIT_AUTONOMOUS_UPLINK && GEOLOGKIT_DEVICE_IDENTITY && BOOTLOADER_MCUBOOT
+	depends on DFU_TARGET_MCUBOOT && FOTA_DOWNLOAD && SETTINGS && SETTINGS_NVS
+	depends on FLASH_MAP && PSA_CRYPTO
+	default n
+	help
+	  Validate an independently signed release manifest and exact artifact hash
+	  before scheduling an MCUboot test upgrade. This remains opt-in and requires
+	  a verified production boot signing chain and a persistent external NVS
+	  settings backend. Never enable on tracked development signing keys.
+
+config GEOLOGKIT_FOTA_PERSISTENT_BINDING
+	bool "Persist exact signed FOTA offer binding"
+	depends on GEOLOGKIT_SECURE_FOTA && DFU_TARGET_STREAM_SAVE_PROGRESS
+	default n
+	help
+	  Persist the exact signed offer alongside NCS DFU stream progress. A changed
+	  offer resets the secondary slot before a new transfer can resume.
+
+config GEOLOGKIT_FOTA_BOOT_CHAIN_AUDITED
+	bool "I verified production MCUboot and immutable B0 signing keys"
+	depends on GEOLOGKIT_SECURE_FOTA
+	default n
+	help
+	  Set only after `check-fota-signing-config.sh` passes on both the app and
+	  sysbuild configurations using unique secured production signing keys.
+	  The checked-in development keys must never pass this gate.
+
+config GEOLOGKIT_FOTA_API_HOST
+	string "Pinned GeoLogKit firmware API host"
+	depends on GEOLOGKIT_SECURE_FOTA
+	default ""
+
+config GEOLOGKIT_FOTA_RELEASE_KEY_XY
+	string "Independent FOTA release public key (P-256 X||Y hex)"
+	depends on GEOLOGKIT_SECURE_FOTA
+	default ""
+	help
+	  Public-only release key. Supply 128 hex characters from the offline release
+	  key. This key is distinct from MCUboot and B0 signing keys.

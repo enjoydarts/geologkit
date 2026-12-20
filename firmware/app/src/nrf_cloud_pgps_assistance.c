@@ -1,0 +1,163 @@
+#include "nrf_cloud_pgps_assistance.h"
+
+#include <errno.h>
+#include <string.h>
+
+#include <modem/modem_jwt.h>
+#include <net/nrf_cloud_pgps.h>
+#include <net/nrf_cloud_rest.h>
+#include <pm_config.h>
+#include <zephyr/kernel.h>
+
+#define PGPS_REST_TIMEOUT_MS 20000
+#define PGPS_RX_BUFFER_SIZE 1024U
+#define PGPS_JWT_BUFFER_SIZE 600U
+#define PGPS_FILL_TIMEOUT_MS 120000
+
+K_SEM_DEFINE(pgps_ready_sem, 0, 1);
+K_SEM_DEFINE(pgps_inject_sem, 0, 1);
+static char rest_rx[PGPS_RX_BUFFER_SIZE];
+static char cloud_jwt[PGPS_JWT_BUFFER_SIZE];
+static bool pgps_initialized;
+static bool pgps_needs_fill;
+static bool pgps_has_valid_data;
+static bool pgps_attempted_this_boot;
+static int pgps_result;
+static int pgps_inject_result;
+static bool injection_pending;
+static struct nrf_modem_gnss_agnss_data_frame injection_request;
+static struct nrf_cloud_pgps_prediction *injection_prediction;
+
+static void injection_work_handler(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	pgps_inject_result = nrf_cloud_pgps_inject(injection_prediction, &injection_request);
+	injection_pending = false;
+	k_sem_give(&pgps_inject_sem);
+}
+
+K_WORK_DEFINE(pgps_injection_work, injection_work_handler);
+
+static void pgps_event_handler(struct nrf_cloud_pgps_event *event)
+{
+	switch (event->type) {
+	case PGPS_EVT_AVAILABLE:
+		pgps_has_valid_data = true;
+		pgps_needs_fill = false;
+		if (injection_pending && event->prediction) {
+			injection_prediction = event->prediction;
+			(void)k_work_submit(&pgps_injection_work);
+		}
+		break;
+	case PGPS_EVT_READY:
+		pgps_has_valid_data = true;
+		pgps_needs_fill = false;
+		pgps_result = 0;
+		k_sem_give(&pgps_ready_sem);
+		break;
+	case PGPS_EVT_UNAVAILABLE:
+		pgps_needs_fill = true;
+		break;
+	default:
+		break;
+	}
+}
+
+int gl_nrf_cloud_pgps_init(void)
+{
+	if (pgps_initialized) return 0;
+	struct nrf_cloud_pgps_init_param param = {
+		.event_handler = pgps_event_handler,
+		.storage_base = PM_GEOLOGKIT_NRF_CLOUD_PGPS_ADDRESS,
+		.storage_size = PM_GEOLOGKIT_NRF_CLOUD_PGPS_SIZE,
+	};
+	int rc = nrf_cloud_pgps_init(&param);
+	if (!rc) {
+		pgps_initialized = true;
+		/* Empty/incomplete storage emits UNAVAILABLE with request-on-init off. */
+		pgps_needs_fill = !pgps_has_valid_data;
+	}
+	return rc;
+}
+
+bool gl_nrf_cloud_pgps_needs_fill(void)
+{
+	return pgps_initialized && pgps_needs_fill && !pgps_attempted_this_boot;
+}
+
+int gl_nrf_cloud_pgps_apply_request(const struct nrf_modem_gnss_agnss_data_frame *request)
+{
+	if (!pgps_initialized || !request || request->system_count == 0 ||
+	    request->system_count > NRF_MODEM_GNSS_MAX_SYSTEMS || pgps_needs_fill) return -ENODATA;
+	bool has_need = request->data_flags != 0;
+	for (size_t i = 0; i < request->system_count; ++i)
+		has_need = has_need || request->system[i].sv_mask_ephe || request->system[i].sv_mask_alm;
+	if (!has_need) return -ENODATA;
+	if (injection_pending) return -EBUSY;
+	(void)k_sem_take(&pgps_inject_sem, K_NO_WAIT);
+	injection_request = *request;
+	injection_prediction = NULL;
+	injection_pending = true;
+	int rc = nrf_cloud_pgps_notify_prediction();
+	if (rc) {
+		injection_pending = false;
+		return rc;
+	}
+	rc = k_sem_take(&pgps_inject_sem, K_MSEC(1500));
+	if (rc) {
+		/* The SDK event may still arrive and submit work after this wait. Keep
+		 * the request immutable until that work handler clears pending. */
+		return -ETIMEDOUT;
+	}
+	return pgps_inject_result;
+}
+
+int gl_nrf_cloud_pgps_fill(void)
+{
+	if (!gl_nrf_cloud_pgps_needs_fill()) return -EALREADY;
+	pgps_attempted_this_boot = true;
+	(void)k_sem_take(&pgps_ready_sem, K_NO_WAIT);
+	pgps_result = -ETIMEDOUT;
+	memset(rest_rx, 0, sizeof(rest_rx));
+	memset(cloud_jwt, 0, sizeof(cloud_jwt));
+	int rc = nrf_cloud_jwt_generate(0, cloud_jwt, sizeof(cloud_jwt));
+	if (rc) goto done;
+
+	struct nrf_cloud_rest_context context = {
+		.connect_socket = -1,
+		.keep_alive = false,
+		.timeout_ms = PGPS_REST_TIMEOUT_MS,
+		.auth = cloud_jwt,
+		.rx_buf = rest_rx,
+		.rx_buf_len = sizeof(rest_rx),
+		.fragment_size = 0,
+	};
+	const struct gps_pgps_request prediction_request = {
+		.prediction_count = CONFIG_NRF_CLOUD_PGPS_NUM_PREDICTIONS,
+		.prediction_period_min = CONFIG_NRF_CLOUD_PGPS_PREDICTION_PERIOD_240_MIN ? 240U : 120U,
+		.gps_day = NRF_CLOUD_PGPS_REQ_NO_GPS_DAY,
+		.gps_time_of_day = NRF_CLOUD_PGPS_REQ_NO_GPS_TOD,
+	};
+	const struct nrf_cloud_rest_pgps_request request = {
+		.pgps_req = &prediction_request,
+	};
+	rc = nrf_cloud_rest_pgps_data_get(&context, &request);
+	if (rc) goto done;
+	if (!context.response || !context.response_len) {
+		rc = -EBADMSG;
+		goto done;
+	}
+	rc = nrf_cloud_pgps_process(context.response, context.response_len);
+	if (rc) goto done;
+	rc = k_sem_take(&pgps_ready_sem, K_MSEC(PGPS_FILL_TIMEOUT_MS));
+	if (rc) {
+		rc = -ETIMEDOUT;
+		goto done;
+	}
+	rc = pgps_result;
+
+done:
+	memset(rest_rx, 0, sizeof(rest_rx));
+	memset(cloud_jwt, 0, sizeof(cloud_jwt));
+	return rc;
+}

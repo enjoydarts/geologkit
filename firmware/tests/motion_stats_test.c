@@ -103,6 +103,39 @@ static void test_classifier_conservative_states(void)
     assert(gl_motion_classify_window(&c, &s, &ctx, &d) == 0 && !d.emit_high_accel);
 }
 
+static void test_classifier_activity_irq_evidence(void)
+{
+    gl_motion_classifier classifier;
+    gl_motion_decision decision;
+    gl_motion_summary summary = state_summary(0u, 5000u, 0.0636, 9.81);
+    gl_motion_context context = {
+        .gnss_fresh = false,
+        .window_start_ms = 0u,
+        .window_end_ms = 5000u,
+        .activity_triggered = true,
+    };
+    gl_motion_classifier_init(&classifier);
+    assert(gl_motion_classify_window(&classifier, &summary, &context, &decision) == 0);
+    assert(decision.state == GL_MOTION_MOVING && decision.emit_motion_started);
+    assert(decision.activity_based);
+
+    context.window_start_ms = 6000u;
+    context.window_end_ms = 11000u;
+    summary = state_summary(6000u, 11000u, 0.0636, 9.81);
+    assert(gl_motion_classify_window(&classifier, &summary, &context, &decision) == 0);
+    assert(decision.state == GL_MOTION_MOVING && !decision.emit_motion_started);
+    assert(!decision.activity_based);
+
+    context.window_start_ms = 12000u;
+    context.window_end_ms = 17000u;
+    summary = state_summary(12000u, 17000u, 0.0636, 9.81);
+    summary.sample_count = 4u;
+    gl_motion_classifier_init(&classifier);
+    assert(gl_motion_classify_window(&classifier, &summary, &context, &decision) == 0);
+    assert(decision.state == GL_MOTION_UNKNOWN && !decision.emit_motion_started);
+    assert(!decision.activity_based);
+}
+
 int main(void)
 {
     test_empty();
@@ -110,6 +143,7 @@ int main(void)
     test_drops_and_reverse_time();
     test_bounds();
     test_classifier_conservative_states();
+    test_classifier_activity_irq_evidence();
     puts("motion stats tests passed");
     return 0;
 }

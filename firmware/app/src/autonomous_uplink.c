@@ -7,11 +7,18 @@
 #include <zephyr/random/random.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/printk.h>
+#include <zephyr/sys/reboot.h>
+#include <zephyr/sys/util.h>
 #include <modem/lte_lc.h>
 #include <modem/nrf_modem_lib.h>
 #include <nrf_modem_at.h>
 #include <date_time.h>
 #include <pm_config.h>
+#if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
+#include <zephyr/settings/settings.h>
+#include <net/fota_download.h>
+#include "secure_fota.h"
+#endif
 
 #include "autonomous_uplink.h"
 #include "lte_transport.h"
@@ -32,6 +39,12 @@
 #if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
 #include "location_fallback.h"
 #include "cloud_usage_store.h"
+#endif
+#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS)
+#include "nrf_cloud_assistance.h"
+#endif
+#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_PGPS)
+#include "nrf_cloud_pgps_assistance.h"
 #endif
 
 #define UPLOAD_INTERVAL_SECONDS 300u
@@ -67,11 +80,18 @@
 #define USB_CATCHUP_WINDOW_MS 120000u
 #define USB_CATCHUP_INTERVAL_SECONDS 60u
 #define EPOCH_2020_MS INT64_C(1577836800000)
+#if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
+#define FOTA_DOWNLOAD_TIMEOUT_MS (15LL * 60LL * 1000LL)
+#define FOTA_BOOT_TEST_TIMEOUT_MS (10LL * 60LL * 1000LL)
+#endif
 
 static struct gl_telemetry_queue queue, trial_queue;
 static struct gl_telemetry_batch pending_batch;
 static struct gl_lte_response response;
 static char upload_payload[UPLOAD_PAYLOAD_MAX];
+BUILD_ASSERT(sizeof(response.body) >= 2048U, "A-GNSS REST RX scratch needs 2048 bytes");
+BUILD_ASSERT(sizeof(upload_payload) >= 4096U + 600U,
+	     "A-GNSS data and JWT scratch need 4696 bytes");
 static struct {
     uint32_t sequence;
     char batch_id[GL_TQ_ID_MAX + 1];
@@ -83,6 +103,21 @@ static atomic_t modem_ready;
 static atomic_t power_upload_interval = ATOMIC_INIT(UPLOAD_INTERVAL_SECONDS);
 static atomic_t power_upload_allowed = ATOMIC_INIT(1);
 static atomic_t usb_powered = ATOMIC_INIT(0);
+#if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
+static atomic_t fota_health_ready;
+static atomic_t fota_authenticated_ack_ready;
+static bool fota_initialized, fota_offer_checked, fota_boot_confirmation_done;
+static int64_t fota_boot_confirmation_deadline_ms;
+K_SEM_DEFINE(fota_state_sem, 0, 1);
+
+static void fota_status_changed(gl_fota_state state, int detail, void *context)
+{
+    ARG_UNUSED(detail);
+    ARG_UNUSED(context);
+    if (state == GL_FOTA_REBOOT_PENDING || state == GL_FOTA_IDLE)
+        k_sem_give(&fota_state_sem);
+}
+#endif
 #if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
 static atomic_t gnss_needs_fallback;
 static bool location_fallback_ready;
@@ -113,6 +148,12 @@ int gl_autonomous_init(uint64_t boot_nonce)
 #else
     ARG_UNUSED(boot_nonce);
 #endif
+#if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
+    int settings_rc = settings_subsys_init();
+    if (settings_rc && settings_rc != -EALREADY) return settings_rc;
+    settings_rc = settings_load();
+    if (settings_rc) return settings_rc;
+#endif
     int rc = gl_telemetry_queue_init(&queue, PM_GEOLOGKIT_QUEUE_ID);
     queue_ready = rc == 0;
     int trial_rc = gl_telemetry_queue_init(&trial_queue, PM_GEOLOGKIT_TRIAL_QUEUE_ID);
@@ -129,6 +170,134 @@ bool gl_autonomous_modem_ready(void)
 {
     return atomic_get(&modem_ready) != 0;
 }
+
+void gl_autonomous_note_health_ready(bool ready)
+{
+#if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
+    atomic_set(&fota_health_ready, ready ? 1 : 0);
+#else
+    ARG_UNUSED(ready);
+#endif
+}
+
+#if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
+static void fota_candidate_self_test(void)
+{
+    if (fota_boot_confirmation_done) return;
+    if (atomic_get(&fota_health_ready) && atomic_get(&fota_authenticated_ack_ready) &&
+        queue_ready && gl_provision_is_started()) {
+        struct gl_provision_snapshot provision;
+        if (gl_provision_snapshot(&provision) == 0 && !provision.trial_only &&
+            provision.identity_auth && provision.send_enabled) {
+            uint32_t running_version;
+            int rc = gl_secure_fota_running_version_get(&running_version);
+            if (!rc) rc = gl_secure_fota_confirm_boot(running_version, true);
+            if (rc == 0 || rc == -ENOENT) {
+                fota_boot_confirmation_done = true;
+                return;
+            }
+            if (rc == -EPERM || rc == -ECANCELED) {
+                printk("GEOLOGKIT_FOTA {\"status\":\"self_test_failed\",\"code\":%d}\n", rc);
+                sys_reboot(SYS_REBOOT_COLD);
+                return;
+            }
+        }
+    }
+    if (k_uptime_get() >= fota_boot_confirmation_deadline_ms) {
+        uint32_t current_version = 0u;
+        (void)gl_secure_fota_running_version_get(&current_version);
+        int rc = gl_secure_fota_confirm_boot(current_version, false);
+        if (rc == -ECANCELED) {
+            printk("GEOLOGKIT_FOTA {\"status\":\"self_test_timeout_rollback\"}\n");
+            sys_reboot(SYS_REBOOT_COLD);
+            return;
+        }
+        fota_boot_confirmation_done = true;
+    }
+}
+
+static int fota_poll_and_download(const struct gl_provision_snapshot *provision)
+{
+    if (fota_offer_checked || provision->trial_only || !provision->identity_auth ||
+        !provision->send_enabled || !atomic_get(&usb_powered) ||
+        !atomic_get(&fota_health_ready) || !atomic_get(&power_upload_allowed)) return 0;
+
+    if (!fota_initialized) {
+        const gl_secure_fota_config config = {
+            .policy = {
+                .boot_chain_trusted = IS_ENABLED(CONFIG_GEOLOGKIT_FOTA_BOOT_CHAIN_AUDITED),
+                .independent_release_key_present = false,
+            },
+            .api_host = CONFIG_GEOLOGKIT_FOTA_API_HOST,
+            .tls_security_tag = (int)provision->ca_sec_tag,
+            .status_callback = fota_status_changed,
+        };
+        int init_rc = gl_secure_fota_init(&config);
+        if (init_rc) return init_rc;
+        fota_initialized = true;
+    }
+
+    static const char body[] = "{}";
+    const struct gl_lte_request request = {
+        .device_uuid = provision->device_uuid,
+        .bearer_token = provision->bearer_token,
+        .ca_sec_tag = (int)provision->ca_sec_tag,
+        .batch_json = body,
+        .batch_len = sizeof(body) - 1u,
+        .profile = GL_LTE_PROFILE_LTEM,
+        .operation_budget_ms = 25000u,
+        .allow_network_attach = false,
+        .keep_gnss_active = true,
+        .api_path = GL_LTE_API_FOTA_OFFER,
+        .identity_auth = true,
+    };
+    int rc = gl_lte_transport_post(&request, &response);
+    if (rc) return rc;
+    if (response.http_status == 404) {
+        fota_offer_checked = true;
+        return 0;
+    }
+    if (response.http_status != 200 || response.body_len != GL_FOTA_MANIFEST_WIRE_SIZE) {
+        return -EPROTO;
+    }
+    int64_t now_ms = 0;
+    if (!date_time_is_valid() || date_time_now(&now_ms) != 0 || now_ms < EPOCH_2020_MS)
+        return -ETIME;
+    uint32_t running_version = 0;
+    rc = gl_secure_fota_running_version_get(&running_version);
+    if (rc) return rc;
+
+    fota_offer_checked = true;
+    k_sem_reset(&fota_state_sem);
+    rc = gl_secure_fota_start((const uint8_t *)response.body,
+                              (uint64_t)now_ms / 1000u, running_version,
+                              atomic_get(&usb_powered) != 0);
+    if (rc) return rc;
+    printk("GEOLOGKIT_FOTA {\"status\":\"download_started\"}\n");
+    int64_t deadline = k_uptime_get() + FOTA_DOWNLOAD_TIMEOUT_MS;
+    while (k_uptime_get() < deadline) {
+        gl_fota_state state = gl_secure_fota_state_get();
+        if (state == GL_FOTA_REBOOT_PENDING) {
+            printk("GEOLOGKIT_FOTA {\"status\":\"scheduled_reboot\"}\n");
+            sys_reboot(SYS_REBOOT_COLD);
+            return 0;
+        }
+        if (state == GL_FOTA_IDLE) break;
+        if (!atomic_get(&usb_powered) || !atomic_get(&power_upload_allowed) ||
+            !gl_provision_is_started()) {
+            (void)fota_download_cancel();
+            return -ECANCELED;
+        }
+        (void)k_sem_take(&fota_state_sem, K_SECONDS(1));
+    }
+    if (gl_secure_fota_state_get() == GL_FOTA_DOWNLOADING) {
+        (void)fota_download_cancel();
+        printk("GEOLOGKIT_FOTA {\"status\":\"download_timeout\"}\n");
+        return -ETIMEDOUT;
+    }
+    return -EIO;
+}
+#endif
 
 void gl_autonomous_set_power_policy(uint32_t upload_interval_seconds, bool upload_allowed,
                                     bool usb)
@@ -575,18 +744,23 @@ static int cloud_post(const struct gl_provision_snapshot *provision,
     return rc ? rc : ((response.http_status == 200 || response.http_status == 201) ? 0 : -EACCES);
 }
 
-static int fetch_groundfix_grant(const struct gl_provision_snapshot *provision, uint64_t utc_s)
+static int fetch_cloud_grant(const struct gl_provision_snapshot *provision,
+			     enum gl_cub_meter meter, const char *meter_name,
+			     uint64_t utc_s)
 {
-    int rc = cloud_post(provision, GL_LTE_API_CLOUD_BUDGET, "{\"meter\":\"groundfix\"}");
+	char body[48];
+	int body_len = snprintf(body, sizeof(body), "{\"meter\":\"%s\"}", meter_name);
+	if (body_len < 0 || (size_t)body_len >= sizeof(body)) return -EMSGSIZE;
+	int rc = cloud_post(provision, GL_LTE_API_CLOUD_BUDGET, body);
     if (rc) return rc;
     struct grant_wire wire = {0};
     int64_t fields = json_obj_parse(response.body, response.body_len, grant_descr, ARRAY_SIZE(grant_descr), &wire);
     if (fields != ((INT64_C(1) << ARRAY_SIZE(grant_descr)) - 1) ||
-        strcmp(wire.device_id, provision->device_uuid) || strcmp(wire.meter, "groundfix") ||
+	    strcmp(wire.device_id, provision->device_uuid) || strcmp(wire.meter, meter_name) ||
         !safe_cloud_id(wire.grant_id, sizeof(wire.grant_id)) || !safe_cloud_id(wire.period_id, sizeof(wire.period_id)))
         return -EBADMSG;
     struct gl_cub_grant grant = {
-        .meter = GL_CUB_METER_GROUNDFIX, .version = wire.version,
+		.meter = meter, .version = wire.version,
         .issued_at_utc_s = wire.issued_at_utc_s, .expires_at_utc_s = wire.expires_at_utc_s,
         .max_allocation = wire.max_allocation, .max_per_day = wire.max_per_day,
         .fallback_cooldown_s = wire.fallback_cooldown_s, .warn_only = wire.warn_only,
@@ -613,14 +787,15 @@ static const struct json_obj_descr attempt_descr[] = {
 };
 
 static int report_cloud_attempt(const struct gl_provision_snapshot *provision, const char *grant_id,
-                                const char *request_id, const char *result)
+				const char *request_id, const char *meter, const char *result)
 {
     if (!safe_cloud_id(grant_id, GL_CUB_GRANT_ID_MAX + 1) ||
-        !safe_cloud_id(request_id, GL_CUB_ATTEMPT_ID_MAX + 1)) return -EINVAL;
+	    !safe_cloud_id(request_id, GL_CUB_ATTEMPT_ID_MAX + 1) ||
+	    !safe_cloud_id(meter, 16U)) return -EINVAL;
     char body[320];
     int len = snprintf(body, sizeof(body),
-        "{\"grant_id\":\"%s\",\"request_id\":\"%s\",\"meter\":\"groundfix\",\"result\":\"%s\"}",
-        grant_id, request_id, result);
+		"{\"grant_id\":\"%s\",\"request_id\":\"%s\",\"meter\":\"%s\",\"result\":\"%s\"}",
+		grant_id, request_id, meter, result);
     if (len < 0 || (size_t)len >= sizeof(body)) return -EMSGSIZE;
     int rc = cloud_post(provision, GL_LTE_API_CLOUD_ATTEMPT, body);
     if (rc) return rc;
@@ -634,6 +809,18 @@ static int report_cloud_attempt(const struct gl_provision_snapshot *provision, c
     return -EBADMSG;
 }
 
+static void reconcile_pending_cloud_attempt(const struct gl_provision_snapshot *provision,
+					    enum gl_cub_meter meter, const char *meter_name,
+					    const struct gl_cub_meter_state *state)
+{
+	if (!state || !state->pending || strcmp(state->grant.device_id, provision->device_uuid)) return;
+	int rc = report_cloud_attempt(provision, state->grant.grant_id,
+				      state->pending_attempt_id, meter_name, "reserved");
+	if (!rc) rc = report_cloud_attempt(provision, state->grant.grant_id,
+					   state->pending_attempt_id, meter_name, "uncertain");
+	if (!rc || rc == -EALREADY) (void)gl_cloud_store_ack(meter, state->pending_attempt_id);
+}
+
 static void try_groundfix(const struct gl_provision_snapshot *provision)
 {
     int64_t utc_ms;
@@ -643,9 +830,7 @@ static void try_groundfix(const struct gl_provision_snapshot *provision)
     if (meter && meter->pending) {
         /* After a reset or uncertain response, account for the attempt without replaying it. */
         if (strcmp(meter->grant.device_id, provision->device_uuid)) return;
-        int rc = report_cloud_attempt(provision, meter->grant.grant_id, meter->pending_attempt_id, "reserved");
-        if (!rc) rc = report_cloud_attempt(provision, meter->grant.grant_id, meter->pending_attempt_id, "uncertain");
-        if (!rc || rc == -EALREADY) (void)gl_cloud_store_ack(GL_CUB_METER_GROUNDFIX, meter->pending_attempt_id);
+		reconcile_pending_cloud_attempt(provision, GL_CUB_METER_GROUNDFIX, "groundfix", meter);
         return;
     }
     if (!atomic_get(&gnss_needs_fallback) || !k_msgq_num_free_get(&groundfix_results)) return;
@@ -660,7 +845,7 @@ static void try_groundfix(const struct gl_provision_snapshot *provision)
         utc_s - meter->last_groundfix_utc_s < GL_CUB_FALLBACK_COOLDOWN_S) return;
     if (!meter || !meter->grant_valid || utc_s >= meter->grant.expires_at_utc_s ||
         meter->total_reserved >= meter->grant.max_allocation) {
-        int rc = fetch_groundfix_grant(provision, utc_s);
+		int rc = fetch_cloud_grant(provision, GL_CUB_METER_GROUNDFIX, "groundfix", utc_s);
         if (rc) { printk("GEOLOGKIT_GROUNDFIX {\"status\":\"grant_blocked\",\"code\":%d}\n", rc); return; }
         if (!date_time_is_valid() || date_time_now(&utc_ms) || utc_ms < EPOCH_2020_MS) return;
         utc_s = (uint64_t)utc_ms / 1000U;
@@ -675,7 +860,7 @@ static void try_groundfix(const struct gl_provision_snapshot *provision)
 #endif
     meter = gl_cloud_store_meter(GL_CUB_METER_GROUNDFIX);
     /* Commit a device-scoped reservation to the organization ledger before SDK I/O. */
-    rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id, "reserved");
+	rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id, "groundfix", "reserved");
     if (rc == -EALREADY) { (void)gl_cloud_store_ack(GL_CUB_METER_GROUNDFIX, attempt_id); return; }
     if (rc) return;
     if (!gl_provision_is_started() || !atomic_get(&power_upload_allowed)) return;
@@ -683,11 +868,137 @@ static void try_groundfix(const struct gl_provision_snapshot *provision)
     int fallback_rc = gl_location_fallback_request(&fix, attempt_id);
     if (fallback_rc == 0 || fallback_rc == -ENODATA || fallback_rc == -ETIMEDOUT)
         (void)k_msgq_put(&groundfix_results, &fix, K_NO_WAIT);
-    rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id,
-                              fallback_rc == 0 ? "succeeded" : "uncertain");
+    rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id, "groundfix",
+			      fallback_rc == 0 ? "succeeded" : "uncertain");
     if (!rc || rc == -EALREADY) (void)gl_cloud_store_ack(GL_CUB_METER_GROUNDFIX, attempt_id);
     printk("GEOLOGKIT_GROUNDFIX {\"status\":\"result\",\"code\":%d,\"ledger\":%d}\n", fallback_rc, rc);
 }
+
+#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS)
+static bool try_agnss_assistance(const struct gl_provision_snapshot *provision)
+{
+	/* Leave modem requests queued until the authenticated cloud path, grant
+	 * store, power policy, and wall clock are ready for a metered attempt. */
+	if (!location_fallback_ready || !cloud_grant_ready || provision->trial_only ||
+	    !atomic_get(&power_upload_allowed) || !date_time_is_valid()) return false;
+	int64_t now_ms;
+	if (date_time_now(&now_ms) || now_ms < EPOCH_2020_MS) return false;
+	struct nrf_modem_gnss_agnss_data_frame request;
+	if (!gl_nrf_cloud_agnss_take(&request)) return false;
+#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_PGPS)
+	int pgps_rc = gl_nrf_cloud_pgps_apply_request(&request);
+	if (!pgps_rc) {
+		for (size_t i = 0; i < request.system_count; ++i) {
+			request.system[i].sv_mask_ephe = 0;
+			request.system[i].sv_mask_alm = 0;
+		}
+		bool has_other_need = request.data_flags != 0;
+		for (size_t i = 0; i < request.system_count; ++i)
+			has_other_need = has_other_need || request.system[i].sv_mask_ephe ||
+				request.system[i].sv_mask_alm;
+		if (!has_other_need) return true;
+	}
+#endif
+	uint64_t utc_s = (uint64_t)now_ms / 1000U;
+	const struct gl_cub_meter_state *meter = gl_cloud_store_meter(GL_CUB_METER_AGNSS);
+	if (meter && meter->pending) {
+		/* Never replay an A-GNSS attempt whose provider outcome was lost at reset. */
+		reconcile_pending_cloud_attempt(provision, GL_CUB_METER_AGNSS, "agnss_pgnss", meter);
+		return true;
+	}
+	if (!meter || !meter->grant_valid || utc_s >= meter->grant.expires_at_utc_s ||
+	    meter->total_reserved >= meter->grant.max_allocation) {
+		int rc = fetch_cloud_grant(provision, GL_CUB_METER_AGNSS, "agnss_pgnss", utc_s);
+		if (rc) {
+			printk("GEOLOGKIT_AGNSS {\"status\":\"grant_blocked\",\"code\":%d}\n", rc);
+			return true;
+		}
+		if (!date_time_is_valid() || date_time_now(&now_ms) || now_ms < EPOCH_2020_MS) return true;
+		utc_s = (uint64_t)now_ms / 1000U;
+	}
+	meter = gl_cloud_store_meter(GL_CUB_METER_AGNSS);
+	if (!meter || strcmp(meter->grant.device_id, provision->device_uuid)) return true;
+	struct gl_nrf_cloud_agnss_scratch scratch = {
+		.response = response.body,
+		.response_size = 2048U,
+		.data = upload_payload,
+		.data_size = 4096U,
+		/* Keep preflight JWT outside the shared transport response, which is
+		 * overwritten when the reserved attempt is reported before REST I/O. */
+		.jwt = upload_payload + 4096U,
+		.jwt_size = 600U,
+	};
+	int rc = gl_nrf_cloud_agnss_prepare(&request, &scratch);
+	if (rc) {
+		printk("GEOLOGKIT_AGNSS {\"status\":\"preflight_error\",\"code\":%d}\n", rc);
+		return true;
+	}
+	char attempt_id[GL_CUB_ATTEMPT_ID_MAX + 1];
+	rc = gl_cloud_store_reserve(GL_CUB_METER_AGNSS, utc_s, attempt_id);
+	if (rc) {
+		gl_nrf_cloud_agnss_cancel();
+		printk("GEOLOGKIT_AGNSS {\"status\":\"reservation_blocked\",\"code\":%d}\n", rc);
+		return true;
+	}
+	meter = gl_cloud_store_meter(GL_CUB_METER_AGNSS);
+	rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id,
+				  "agnss_pgnss", "reserved");
+	if (rc) {
+		gl_nrf_cloud_agnss_cancel();
+		printk("GEOLOGKIT_AGNSS {\"status\":\"ledger_blocked\",\"code\":%d}\n", rc);
+		return true;
+	}
+	int provider_rc = gl_nrf_cloud_agnss_process();
+	rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id,
+				  "agnss_pgnss", provider_rc ? "uncertain" : "succeeded");
+	if (!rc || rc == -EALREADY) (void)gl_cloud_store_ack(GL_CUB_METER_AGNSS, attempt_id);
+	printk("GEOLOGKIT_AGNSS {\"status\":\"%s\",\"code\":%d,\"ledger\":%d}\n",
+	       provider_rc ? "uncertain" : "processed", provider_rc, rc);
+	return true;
+}
+#endif
+#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_PGPS)
+static bool try_pgps_cache_fill(const struct gl_provision_snapshot *provision)
+{
+	if (!gl_nrf_cloud_pgps_needs_fill()) return false;
+	if (!location_fallback_ready || !cloud_grant_ready || provision->trial_only ||
+	    !atomic_get(&power_upload_allowed)) return true;
+	int64_t now_ms;
+	if (!date_time_is_valid() || date_time_now(&now_ms) || now_ms < EPOCH_2020_MS) return true;
+	uint64_t utc_s = (uint64_t)now_ms / 1000U;
+	const struct gl_cub_meter_state *meter = gl_cloud_store_meter(GL_CUB_METER_AGNSS);
+	if (meter && meter->pending) {
+		reconcile_pending_cloud_attempt(provision, GL_CUB_METER_AGNSS, "agnss_pgnss", meter);
+		return true;
+	}
+	if (!meter || !meter->grant_valid || utc_s >= meter->grant.expires_at_utc_s ||
+	    meter->total_reserved >= meter->grant.max_allocation) {
+		int rc = fetch_cloud_grant(provision, GL_CUB_METER_AGNSS, "agnss_pgnss", utc_s);
+		if (rc) {
+			printk("GEOLOGKIT_PGPS {\"status\":\"grant_blocked\",\"code\":%d}\n", rc);
+			return true;
+		}
+		if (!date_time_is_valid() || date_time_now(&now_ms) || now_ms < EPOCH_2020_MS) return true;
+		utc_s = (uint64_t)now_ms / 1000U;
+	}
+	meter = gl_cloud_store_meter(GL_CUB_METER_AGNSS);
+	if (!meter || strcmp(meter->grant.device_id, provision->device_uuid)) return true;
+	char attempt_id[GL_CUB_ATTEMPT_ID_MAX + 1];
+	int rc = gl_cloud_store_reserve(GL_CUB_METER_AGNSS, utc_s, attempt_id);
+	if (rc) return true;
+	meter = gl_cloud_store_meter(GL_CUB_METER_AGNSS);
+	rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id,
+				  "agnss_pgnss", "reserved");
+	if (rc) return true;
+	int provider_rc = gl_nrf_cloud_pgps_fill();
+	rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id,
+				  "agnss_pgnss", provider_rc ? "uncertain" : "succeeded");
+	if (!rc || rc == -EALREADY) (void)gl_cloud_store_ack(GL_CUB_METER_AGNSS, attempt_id);
+	printk("GEOLOGKIT_PGPS {\"status\":\"%s\",\"code\":%d,\"ledger\":%d}\n",
+	       provider_rc ? "uncertain" : "stored", provider_rc, rc);
+	return true;
+}
+#endif
 #endif
 
 static int start_modem(void)
@@ -699,6 +1010,12 @@ static int start_modem(void)
         location_fallback_ready = fallback_rc == 0;
         cloud_grant_ready = gl_cloud_store_init(PM_GEOLOGKIT_CLOUD_GRANT_ID) == 0;
         printk("GEOLOGKIT_GROUNDFIX {\"status\":\"init\",\"code\":%d}\n", fallback_rc);
+    }
+#endif
+#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_PGPS)
+    if (!rc) {
+        int pgps_rc = gl_nrf_cloud_pgps_init();
+        printk("GEOLOGKIT_PGPS {\"status\":\"init\",\"code\":%d}\n", pgps_rc);
     }
 #endif
     if (!rc) rc = lte_lc_system_mode_set(LTE_LC_SYSTEM_MODE_LTEM_GPS, LTE_LC_SYSTEM_MODE_PREFER_AUTO);
@@ -714,11 +1031,20 @@ static void uplink_worker(void *a, void *b, void *c)
     int rc = start_modem();
     printk("GEOLOGKIT_UPLINK {\"status\":\"modem_init\",\"code\":%d}\n", rc);
     if (rc || !queue_ready || gl_provision_receiver_start() != 0) {
+#if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
+        if (gl_secure_fota_confirm_boot(0u, false) == -ECANCELED) {
+            printk("GEOLOGKIT_FOTA {\"status\":\"startup_self_test_failed\"}\n");
+            sys_reboot(SYS_REBOOT_COLD);
+        }
+#endif
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED)
         gl_status_led_set_condition(GL_STATUS_LED_ERROR, true);
 #endif
         return;
     }
+#if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
+    fota_boot_confirmation_deadline_ms = k_uptime_get() + FOTA_BOOT_TEST_TIMEOUT_MS;
+#endif
     uint32_t failures = 0;
     int64_t next_attempt = 0;
     int64_t last_dispatch_completed = 0;
@@ -728,6 +1054,9 @@ static void uplink_worker(void *a, void *b, void *c)
 #endif
     bool retry_waiting = false;
     for (;;) {
+#if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
+        fota_candidate_self_test();
+#endif
         struct gl_provision_snapshot provision;
         if (!gl_provision_is_started()) {
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED)
@@ -824,6 +1153,10 @@ static void uplink_worker(void *a, void *b, void *c)
             }
             if (rc) break;
             drained += upload_batch_count;
+#if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
+            if (!provision.trial_only && provision.identity_auth && response.http_status == 200)
+                atomic_set(&fota_authenticated_ack_ready, 1);
+#endif
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED)
             /* Apply owner controls once during a successful LTE session, even
              * when a large backlog requires additional upload batches. */
@@ -845,8 +1178,29 @@ static void uplink_worker(void *a, void *b, void *c)
 #if defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
         if (!rc && gl_provision_is_started() && atomic_get(&power_upload_allowed)) enroll_identity(&provision);
 #endif
+#if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
+        fota_candidate_self_test();
+        if (!rc && provision.identity_auth && !provision.trial_only &&
+            atomic_get(&fota_authenticated_ack_ready)) {
+            int fota_rc = fota_poll_and_download(&provision);
+            printk("GEOLOGKIT_FOTA {\"status\":\"offer_poll\",\"code\":%d}\n", fota_rc);
+        }
+#endif
 #if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
-        if (rc == 0 && location_fallback_ready && !provision.trial_only &&
+        bool assistance_requested = false;
+#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_PGPS)
+        /* Cold-cache fill is a separately reserved provider call. Do it first,
+         * then service any real modem assistance request on a later session. */
+        if (rc == 0 && !provision.trial_only && gl_provision_is_started() &&
+            atomic_get(&power_upload_allowed))
+            assistance_requested = try_pgps_cache_fill(&provision);
+#endif
+#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS)
+        if (!assistance_requested && rc == 0 && !provision.trial_only && gl_provision_is_started() &&
+            atomic_get(&power_upload_allowed))
+            assistance_requested = try_agnss_assistance(&provision);
+#endif
+        if (!assistance_requested && rc == 0 && location_fallback_ready && !provision.trial_only &&
             atomic_get(&power_upload_allowed) && gl_provision_is_started() &&
             (!catchup_waiting || !last_groundfix_dispatch || k_uptime_get() - last_groundfix_dispatch >= (int64_t)UPLOAD_INTERVAL_SECONDS * 1000)) {
             try_groundfix(&provision);

@@ -9,6 +9,9 @@
 #include <modem/nrf_modem_lib.h>
 #include <nrf_modem_gnss.h>
 #include <nrf_errno.h>
+#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS)
+#include "nrf_cloud_assistance.h"
+#endif
 
 enum { CAPTURE_IDLE, CAPTURE_RUNNING, CAPTURE_COMPLETING, CAPTURE_COMPLETE,
 	TRACKING_RUNNING, TRACKING_PAUSED };
@@ -25,6 +28,14 @@ static struct k_spinlock tracking_lock;
 
 static void gnss_event_handler(int event)
 {
+	if (event == NRF_MODEM_GNSS_EVT_AGNSS_REQ) {
+#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS)
+		struct nrf_modem_gnss_agnss_data_frame request;
+		if (nrf_modem_gnss_read(&request, sizeof(request), NRF_MODEM_GNSS_DATA_AGNSS_REQ) == 0)
+			(void)gl_nrf_cloud_agnss_queue(&request);
+#endif
+		return;
+	}
 	if (event == NRF_MODEM_GNSS_EVT_BLOCKED) {
 		atomic_set(&tracking_blocked, 1);
 		return;

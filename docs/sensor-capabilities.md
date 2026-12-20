@@ -10,13 +10,13 @@ Build artifacts `firmware/build/thingy91x/app/zephyr/zephyr.dts` and `.config` r
 
 ## Fixed SDK nodes and drivers
 
-| Component | v3.2.0 DTS | Driver/source capability | Tested state |
-|---|---|---|---|
-| BME680 | `bosch,bme680`, I2C2, address `0x76` | Zephyr Bosch BME680 sensor driver | App overlay enables it. Environmental readings verified via USB. |
-| ADXL367 low-power accelerometer | `adi,adxl367`, I2C2, address `0x1d`, common DTS `odr = <3>` | Zephyr ADXL367 driver; data-ready/threshold trigger and FIFO register support in source | 20 valid readings in single-sensor USB probe; IRQ/FIFO not tested. |
-| BMM350 magnetometer | `bosch,bmm350`, I2C2, address `0x14` | Zephyr BMM350 driver; data-ready trigger and stream/RTIO support in source | Disabled in standard DTS and current image. No sample or IRQ test. |
-| BMI270 IMU | `bosch,bmi270`, SPI3, CS GPIO0.10, up to 10 MHz | Zephyr driver supports XYZ acceleration and gyro channels, sampling/full-scale attributes, data-ready/motion triggers and FIFO functions in source | 20 valid readings each for accelerometer and gyro in single-sensor USB probe; IRQ/FIFO not tested. |
-| nPM1300 | I2C2, address `0x6b`, charger child node | NCS nPM13xx sensor driver and `nrf_fuel_gauge` | USB-connected battery telemetry verified on firmware 0.1.1 with LP803448 model. |
+| Component                       | v3.2.0 DTS                                                  | Driver/source capability                                                                                                                           | Tested state                                                                                       |
+| ------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| BME680                          | `bosch,bme680`, I2C2, address `0x76`                        | Zephyr Bosch BME680 sensor driver                                                                                                                  | App overlay enables it. Environmental readings verified via USB.                                   |
+| ADXL367 low-power accelerometer | `adi,adxl367`, I2C2, address `0x1d`, common DTS `odr = <3>` | Zephyr ADXL367 driver; data-ready/threshold trigger and FIFO register support in source                                                            | 20 valid readings in single-sensor USB probe; IRQ/FIFO not tested.                                 |
+| BMM350 magnetometer             | `bosch,bmm350`, I2C2, address `0x14`                        | Zephyr BMM350 driver; data-ready trigger and stream/RTIO support in source                                                                         | Disabled in standard DTS and current image. No sample or IRQ test.                                 |
+| BMI270 IMU                      | `bosch,bmi270`, SPI3, CS GPIO0.10, up to 10 MHz             | Zephyr driver supports XYZ acceleration and gyro channels, sampling/full-scale attributes, data-ready/motion triggers and FIFO functions in source | 20 valid readings each for accelerometer and gyro in single-sensor USB probe; IRQ/FIFO not tested. |
+| nPM1300                         | I2C2, address `0x6b`, charger child node                    | NCS nPM13xx sensor driver and `nrf_fuel_gauge`                                                                                                     | USB-connected battery telemetry verified on firmware 0.1.1 with LP803448 model.                    |
 
 The three motion/magnetic nodes originate in `thingy91x_common.dtsi` and remain disabled in the stock nRF9151 image. Their driver source does not prove working bus ownership, power rails, IRQ routing, FIFO, or samples on this unit. Hardware-extension documentation identifies BMI270 IRQ as P0.06. Verify every interrupt against the correct revision schematic and resolved DTS before enabling it.
 
@@ -45,7 +45,7 @@ The probe waits 15 seconds after boot and then emits a five-second window of `GE
 
 BMM350 initialization blocked both the combined and single-sensor diagnostic images. Deferring initialization allowed the application to start, but the driver call still did not return. Pinned Zephyr source showed an unbounded OTP status poll and an OTP dump that could hide an earlier word-read error. `firmware/patches/ncs-v3.2.0-bmm350-bounded-otp.patch` adds a 20-poll, 1 ms limit per OTP word and stops at the first failed word. Its apply script checks the pinned Zephyr revision and exact original/patched source hashes. The working SDK copy is patched; the repository patch preserves the change for clean SDK installs.
 
-The BMM-only config and overlay remain isolated at `firmware/app/app_motion_probe_bmm.conf` and `firmware/app/boards/thingy91x_nrf9151_ns_motion_bmm.overlay`. The diagnostic probe waits 15 seconds, then gathers at most five seconds of real magnetometer samples, converts the driver's Gauss values to µT, and emits measured counts and population statistics. Production configurations still leave BMM350 disabled. Initialization and readings on the physical unit are pending the isolated diagnostic build.
+The BMM-only config and overlay remain isolated at `firmware/app/app_motion_probe_bmm.conf` and `firmware/app/boards/thingy91x_nrf9151_ns_motion_bmm.overlay`; the probe now enables UART sensor and board debug logs. On the isolated physical probe, BMM350 initialization returns `-EIO` promptly after the bounded OTP read path, and all 20 attempted samples fail (zero valid samples). The Thingy:91 X device tree marks the nPM1300 LDO2 sensor load switch `boot-on`; the BMM350 is on I2C2 at `0x14`, and the probe confirms the init routine is reached. This makes an application-side sensor-power enable or deferred-init ordering failure less likely, but does not rule out a board-level rail, I2C, or sensor fault. The debug log from the next diagnostic run should identify the first failing OTP word/register operation. Production configurations still leave BMM350 disabled; no magnetic readings are available.
 
 The local waveform decoder can inspect a captured binary stream and validate it against a device manifest when available:
 
@@ -72,15 +72,15 @@ After restoring the combined image, normal LTE HTTPS delivery and ACK succeeded 
 
 ## v1.2 implementation gates
 
-| Feature | Target | Current evidence and next gate |
-|---|---|---|
-| M1 | Low-power motion detection | ADXL367 driver and board node identified. IRQ, hysteresis, GNSS freshness and power behavior need hardware validation. |
-| M2 | IMU and magnetic summaries | Bounded S1 contracts, UI, and S2 aggregation core are implemented. Individual acceleration/gyro readings are verified; magnetic initialization, combined operation, calibration and high-rate sampling remain pending. |
-| M3 | Motion events | S1 event contract and owner-scoped retrieval implemented. Thresholds, cooldown and capture timing need S2 validation. |
-| M4 | GNSS-gap recovery | S1 gap contract plus offline S3 candidate evaluator and derived table migration are implemented. Provider authorization, job execution, derived UI and actual route comparison remain pending. |
-| M5 | Experimental dead reckoning | Disabled pending S4 comparison and calibrated fixed mounting. |
-| M6 | Movement classification | Unknown until validated against labelled reference journeys. |
-| M7 | Detailed waveforms | Versioned binary codec and offline CRC/SHA manifest-checked decoder pass synthetic tests. Device storage partition, serial transfer and capture controls remain pending. Raw cellular uploads require separate approval. |
+| Feature | Target                      | Current evidence and next gate                                                                                                                                                                                           |
+| ------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| M1      | Low-power motion detection  | ADXL367 driver and board node identified. IRQ, hysteresis, GNSS freshness and power behavior need hardware validation.                                                                                                   |
+| M2      | IMU and magnetic summaries  | Bounded S1 contracts, UI, and S2 aggregation core are implemented. Individual acceleration/gyro readings are verified; magnetic initialization, combined operation, calibration and high-rate sampling remain pending.   |
+| M3      | Motion events               | S1 event contract and owner-scoped retrieval implemented. Thresholds, cooldown and capture timing need S2 validation.                                                                                                    |
+| M4      | GNSS-gap recovery           | S1 gap contract plus offline S3 candidate evaluator and derived table migration are implemented. Provider authorization, job execution, derived UI and actual route comparison remain pending.                           |
+| M5      | Experimental dead reckoning | Disabled pending S4 comparison and calibrated fixed mounting.                                                                                                                                                            |
+| M6      | Movement classification     | Unknown until validated against labelled reference journeys.                                                                                                                                                             |
+| M7      | Detailed waveforms          | Versioned binary codec and offline CRC/SHA manifest-checked decoder pass synthetic tests. Device storage partition, serial transfer and capture controls remain pending. Raw cellular uploads require separate approval. |
 
 ## Sources
 
@@ -89,3 +89,9 @@ After restoring the combined image, normal LTE HTTPS delivery and ACK succeeded 
 - Fuel gauge example: `west-workspace/ncs-v3.2.0/nrf/samples/pmic/native/npm13xx_fuel_gauge/`
 - [Nordic Thingy:91 X motion sensors](https://docs.nordicsemi.com/r/bundle/ug_thingy91x/page/ug/thingy91x/hw_description/motion_sensors.html)
 - [Zephyr sensor channels](https://docs.zephyrproject.org/latest/hardware/peripherals/sensor/channels.html)
+
+## 2026-12-20 remote configuration and gyro validation
+
+A combined v0.1.6 application with ADXL367, BMI270, LED, power telemetry, persistent identity and ground-fix support built with 200,872 / 227,992 bytes of RAM (88.10%). It was programmed onto the Thingy:91 X and SORACOM LTE-M delivery resumed. Production D1 recorded 13 summaries with nonzero gyro counts, up to 24 measured samples per five-second window. BMM350 isolated diagnostic initialization now returns promptly after the OTP timeout fix, but returned `-EIO` and no valid magnetic samples; BMM350 is kept disabled in the production profile. The initial sampled movement test did not classify a real motion event; measured RMS during those quiet windows remained below the activity threshold.
+
+The subsequent IRQ-enabled production build registered the ADXL367 activity trigger successfully (`activity_irq_available: true`). Its fallback windows measured 21 samples in five seconds with zero errors, and normal LTE delivery acknowledged the queued telemetry. Actual movement-triggered capture and event thresholds still need a controlled movement test.

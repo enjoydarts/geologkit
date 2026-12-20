@@ -56,6 +56,7 @@ typedef struct {
     uint64_t gnss_observed_ms;
     uint64_t window_start_ms;
     uint64_t window_end_ms;
+    bool activity_triggered;
 } gl_motion_context;
 typedef struct {
     gl_motion_state state;
@@ -63,6 +64,7 @@ typedef struct {
     bool emit_motion_started;
     bool emit_stationary_candidate;
     bool emit_high_accel;
+    bool activity_based;
     double dynamic_rms_mps2;
 } gl_motion_decision;
 

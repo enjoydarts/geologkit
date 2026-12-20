@@ -1,0 +1,23 @@
+/* Route Zephyr Settings/NVS to the SDK-reserved external settings partition.
+ * The default nRF91 `storage_partition` is internal flash and overlaps the
+ * Thingy:91 X MCUboot application slot in this Partition Manager layout. */
+&flash_ext {
+	status = "okay";
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		geologkit_fota_settings_partition: partition@4d0000 {
+			label = "geologkit-fota-settings";
+			reg = <0x4d0000 0x2000>;
+		};
+	};
+};
+
+/ {
+	chosen {
+		zephyr,settings-partition = &geologkit_fota_settings_partition;
+	};
+};

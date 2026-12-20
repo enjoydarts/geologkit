@@ -683,6 +683,7 @@ int main(void)
     for (;;) {
         health = sample_health();
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+        gl_autonomous_note_health_ready(health.has_battery_mv && health.has_charging);
         poll_location(&encoder);
 #if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
         gl_location groundfix;

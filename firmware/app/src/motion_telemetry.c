@@ -17,6 +17,7 @@
 #define MOTION_PERIOD_MS 60000
 #define MOTION_WINDOW_MS 5000
 #define MOTION_SAMPLE_MS 200
+#define MOTION_ACTIVITY_COOLDOWN_MS 10000
 #define MOTION_SAMPLES (MOTION_WINDOW_MS / MOTION_SAMPLE_MS)
 #define MOTION_JSON_CAPACITY 2048
 
@@ -31,6 +32,40 @@ static struct k_spinlock motion_status_lock;
 static gl_motion_state published_motion_state = GL_MOTION_UNKNOWN;
 static uint64_t published_motion_ms;
 static bool motion_status_available;
+static K_SEM_DEFINE(motion_activity_wake, 0, 1);
+static struct k_spinlock motion_activity_lock;
+static uint64_t motion_activity_observed_ms;
+static bool motion_activity_irq_available;
+
+static void motion_activity_trigger_handler(const struct device *dev,
+						   const struct sensor_trigger *trigger)
+{
+	ARG_UNUSED(dev);
+	ARG_UNUSED(trigger);
+	/* Keep IRQ work bounded. Sampling and classification stay in our worker. */
+	k_spinlock_key_t key = k_spin_lock(&motion_activity_lock);
+	motion_activity_observed_ms = (uint64_t)k_uptime_get();
+	k_spin_unlock(&motion_activity_lock, key);
+	k_sem_give(&motion_activity_wake);
+}
+
+static uint64_t motion_activity_timestamp(void)
+{
+	k_spinlock_key_t key = k_spin_lock(&motion_activity_lock);
+	uint64_t timestamp_ms = motion_activity_observed_ms;
+	k_spin_unlock(&motion_activity_lock, key);
+	return timestamp_ms;
+}
+
+static int motion_activity_trigger_enable(void)
+{
+	if (!device_is_ready(accel)) return -ENODEV;
+	const struct sensor_trigger trigger = {
+		.type = SENSOR_TRIG_THRESHOLD,
+		.chan = SENSOR_CHAN_ACCEL_XYZ,
+	};
+	return sensor_trigger_set(accel, &trigger, motion_activity_trigger_handler);
+}
 
 #if defined(CONFIG_BMI270)
 static int bmi_set_gyro_odr(int hz)
@@ -62,14 +97,21 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
     }
 #endif
     int64_t next_window = k_uptime_get() + MOTION_PERIOD_MS;
+    int64_t last_activity_capture = 0;
     for (;;) {
         int64_t now = k_uptime_get();
-        if (now < next_window) {
-            k_sleep(K_MSEC((uint32_t)(next_window - now)));
-            continue;
+        int64_t wait_ms = now < next_window ? next_window - now : 0;
+        bool activity_wake = k_sem_take(&motion_activity_wake, K_MSEC(wait_ms)) == 0;
+        now = k_uptime_get();
+        if (!activity_wake || now >= next_window) {
+            /* Periodic sampling remains active as a bounded fallback. */
+            next_window = now + MOTION_PERIOD_MS;
+        } else if (last_activity_capture != 0 &&
+                   now - last_activity_capture < MOTION_ACTIVITY_COOLDOWN_MS) {
+            k_msleep((uint32_t)(MOTION_ACTIVITY_COOLDOWN_MS - (now - last_activity_capture)));
         }
-        next_window += MOTION_PERIOD_MS;
-        if (next_window < now) next_window = now + MOTION_PERIOD_MS;
+        if (activity_wake) last_activity_capture = k_uptime_get();
+        uint64_t activity_observed_ms = activity_wake ? motion_activity_timestamp() : 0;
 #if defined(CONFIG_BMI270)
         bool bmi_ready = device_is_ready(bmi);
         int bmi_enable_rc = bmi_ready ? bmi_set_gyro_odr(25) : -ENODEV;
@@ -117,6 +159,8 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
         if (bmi_disable_rc != 0 && bmi_ready) gyro_errors++;
 #endif
         uint64_t end = (uint64_t)k_uptime_get();
+        if (activity_wake && (int64_t)end >= next_window)
+            next_window = (int64_t)end + MOTION_PERIOD_MS;
         gl_motion_summary result;
 #if defined(CONFIG_BMI270)
         gl_motion_summary gyro_result;
@@ -181,6 +225,7 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
             .gnss_observed_ms = gnss_pvt_ms,
             .window_start_ms = start,
             .window_end_ms = end,
+            .activity_triggered = activity_wake,
         };
         ARG_UNUSED(gnss_pvt_ms);
         gl_motion_decision decision;
@@ -196,7 +241,9 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
         size_t event_count = 0;
         if (decision.emit_motion_started) {
             events[event_count++] = (gl_motion_telemetry_event){ .event_type = "motion_started",
-                .start_monotonic_ms = start, .end_monotonic_ms = end, .partial = summary.partial };
+                .start_monotonic_ms = activity_observed_ms ? activity_observed_ms : start,
+                .end_monotonic_ms = end, .partial = summary.partial,
+                .uncalibrated = decision.activity_based };
         }
         if (decision.emit_stationary_candidate) {
             events[event_count++] = (gl_motion_telemetry_event){ .event_type = "stationary_candidate",
@@ -219,8 +266,9 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
                     encoder->sequence - (uint32_t)event_count - 1u,
                     (uint8_t)(event_count + 1u), motion_payload, length, NULL);
         memset(motion_payload, 0, sizeof(motion_payload));
-        printk("GEOLOGKIT_MOTION {\"status\":\"%s\",\"samples\":%u,\"errors\":%u,\"events\":%u,\"odr_hz_milli\":%u}\n",
-               rc ? "queue_error" : "queued", result.sample_count, errors, (unsigned int)event_count,
+        printk("GEOLOGKIT_MOTION {\"status\":\"%s\",\"wake_reason\":\"%s\",\"activity_irq_available\":%s,\"samples\":%u,\"errors\":%u,\"events\":%u,\"odr_hz_milli\":%u}\n",
+               rc ? "queue_error" : "queued", activity_wake ? "adxl367_activity" : "periodic_fallback",
+               motion_activity_irq_available ? "true" : "false", result.sample_count, errors, (unsigned int)event_count,
                (unsigned int)(result.actual_odr_hz * 1000.0));
     }
 }
@@ -266,6 +314,10 @@ void gl_motion_telemetry_start(const gl_batch_encoder *encoder)
     }
     motion_encoder = *encoder;
     motion_encoder.sequence = 0x80000000U;
+    int trigger_rc = motion_activity_trigger_enable();
+    motion_activity_irq_available = trigger_rc == 0;
+    printk("GEOLOGKIT_MOTION {\"status\":\"activity_irq_%s\",\"rc\":%d}\n",
+           motion_activity_irq_available ? "ready" : "unavailable", trigger_rc);
     k_thread_create(&motion_thread, motion_stack, K_THREAD_STACK_SIZEOF(motion_stack),
                     motion_thread_entry, NULL, NULL, NULL, 10, 0, K_NO_WAIT);
     k_thread_name_set(&motion_thread, "motion_summary");

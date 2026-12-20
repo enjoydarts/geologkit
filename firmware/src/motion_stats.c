@@ -158,6 +158,12 @@ int gl_motion_classify_window(gl_motion_classifier *classifier,
         classifier->state = GL_MOTION_MOVING;
         classifier->quiet_windows = 0u;
         classifier->quiet_since_ms = 0u;
+    } else if (valid && context->activity_triggered) {
+        decision->emit_motion_started = classifier->state != GL_MOTION_MOVING;
+        decision->activity_based = decision->emit_motion_started;
+        classifier->state = GL_MOTION_MOVING;
+        classifier->quiet_windows = 0u;
+        classifier->quiet_since_ms = 0u;
     } else if (valid && context->gnss_fresh && context->gnss_speed_mps <= 0.30 && rms <= 0.15) {
         if (classifier->quiet_windows == 0u ||
             context->window_start_ms > classifier->last_window_end_ms + 120000u) {

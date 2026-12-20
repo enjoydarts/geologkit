@@ -17,7 +17,7 @@
 #include <modem/modem_info.h>
 #include <nrf_modem_at.h>
 
-#define API_HOST "api.geologkit.com"
+#define API_HOST GL_LTE_API_HOST
 #define API_PORT "443"
 #define API_PATH_PREFIX "/v1/devices/"
 #define MIN_BUDGET_MS 1000U
@@ -164,6 +164,7 @@ int gl_lte_transport_post(const struct gl_lte_request *request,
 	case GL_LTE_API_IDENTITY: api_suffix = "identity"; break;
 	case GL_LTE_API_DEVICE_CONFIG: api_suffix = "config"; break;
 	case GL_LTE_API_DEVICE_CONFIG_ACK: api_suffix = "config-ack"; break;
+	case GL_LTE_API_FOTA_OFFER: api_suffix = "firmware-offer"; break;
 	default: return -EINVAL;
 	}
 	if (request->identity_auth && request->api_path == GL_LTE_API_IDENTITY) return -EPERM;
