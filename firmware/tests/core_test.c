@@ -7,7 +7,7 @@
 static void test_telemetry(bool fixture_only) {
  gl_batch_encoder encoder = { .boot_nonce = UINT64_C(0xdecade1234567890), .sequence = 7, .firmware_version = "0.1.0" };
  gl_observation_time time = { .monotonic_ms = 10, .timestamp_known = false, .time_quality = "unknown" };
- gl_location location = { .latitude = -32.1234567, .longitude = 0, .accuracy_m = 8, .has_accuracy = true, .altitude_m = -12.5, .altitude_accuracy_m = 2.25, .speed_mps = 0.0, .has_altitude = true, .has_altitude_accuracy = true, .has_speed = true, .altitude_datum = "ellipsoid", .method = "gnss", .status = "ok" };
+ gl_location location = { .latitude = -32.1234567, .longitude = 0, .accuracy_m = 8, .has_accuracy = true, .altitude_m = -12.5, .altitude_accuracy_m = 2.25, .speed_mps = 0.0, .ttff_ms = 12345, .has_altitude = true, .has_altitude_accuracy = true, .has_speed = true, .has_ttff_ms = true, .altitude_datum = "ellipsoid", .method = "gnss", .status = "ok" };
  gl_environment environment = { .temperature_c = 0, .humidity_pct = 0, .pressure_hpa = 1013.25, .has_temperature = true, .has_pressure = true, .status = "partial" };
  gl_health health = { .battery_pct = 0, .has_battery_pct = true };
  char json[1024]; size_t length;
@@ -15,7 +15,7 @@ static void test_telemetry(bool fixture_only) {
  assert(length == 0 && encoder.sequence == 7 && json[0] == '\0');
  assert(gl_encode_batch(&encoder, &time, &location, &environment, &health, json, sizeof json, &length) == 0);
  assert(length == strlen(json) && encoder.sequence == 10);
- assert(strstr(json, "\"altitude_m\":-12.500") && strstr(json, "\"altitude_datum\":\"ellipsoid\"") && strstr(json, "\"altitude_accuracy_m\":2.250") && strstr(json, "\"speed_mps\":0.000"));
+ assert(strstr(json, "\"altitude_m\":-12.500") && strstr(json, "\"altitude_datum\":\"ellipsoid\"") && strstr(json, "\"altitude_accuracy_m\":2.250") && strstr(json, "\"speed_mps\":0.000") && strstr(json, "\"ttff_ms\":12345"));
  assert(strstr(json, "decade1234567890-7") && strstr(json, "decade1234567890-8") && strstr(json, "decade1234567890-9"));
  assert(strstr(json, "\"observed_at_ms\":null") && strstr(json, "\"temperature_c\":0.000"));
  assert(strstr(json, "\"lat\":-32.1234567") && strstr(json, "\"humidity_pct\":null"));
@@ -25,9 +25,15 @@ static void test_telemetry(bool fixture_only) {
  assert(encoder.sequence == 10);
  location.status = "timeout";
  assert(gl_encode_batch(&encoder, &time, &location, NULL, NULL, json, sizeof json, &length) != 0);
+ location.has_ttff_ms = false;
  location.has_altitude = location.has_altitude_accuracy = location.has_speed = false;
  assert(gl_encode_batch(&encoder, &time, &location, NULL, NULL, json, sizeof json, &length) == 0);
  assert(strstr(json, "\"lat\":null") && strstr(json, "\"lon\":null"));
+ location.status = "ok";
+ location.has_ttff_ms = true;
+ location.ttff_ms = UINT64_MAX;
+ assert(gl_encode_batch(&encoder, &time, &location, NULL, NULL, json, sizeof json, &length) != 0);
+ location.has_ttff_ms = false;
  assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) == 0);
  assert(!strstr(json, "\"charging\":"));
  health.has_charging = true;

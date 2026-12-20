@@ -56,6 +56,7 @@ function fixture() {
     lat: 35,
     lon: 139,
     accuracy_m: 5,
+    ttff_ms: 12345,
     altitude_m: 12,
     method: 'gnss',
     altitude_datum: 'orthometric',
@@ -133,6 +134,7 @@ describe('MCP data tools', () => {
     })) as Record<string, any>;
     expect(mcpToolOutputSchemas.get_location_history.safeParse(history).success).toBe(true);
     expect(history.data).toHaveLength(1);
+    expect(history.data[0].ttff_ms).toBe(12345);
     expect(history.has_more).toBe(true);
     const next = (await executeMcpTool(db, 'owner', 'get_location_history', {
       ...input,
@@ -142,6 +144,7 @@ describe('MCP data tools', () => {
       cursor: history.next_cursor,
     })) as Record<string, any>;
     expect(next.data).toHaveLength(1);
+    expect(next.data[0].ttff_ms).toBeNull();
     expect(next.has_more).toBe(false);
   });
 

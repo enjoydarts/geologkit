@@ -618,20 +618,24 @@ static void poll_location(gl_batch_encoder *encoder)
         if (rc == 0) return;
     }
     const bool fresh_fix = rc > 0 && fix.valid;
+    const bool has_ttff = fresh_fix && !acquisition_timeout && fix.has_ttff;
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED)
     gl_status_led_set_condition(GL_STATUS_LED_GNSS_SEEKING, !fresh_fix);
 #endif
     /* Publish the first fix promptly, then observe at the normal 30 s cadence. */
     const bool first_fix = fresh_fix && !had_fix;
     if (rc > 0) had_fix = fresh_fix;
-    if (!intermittent && !first_fix && now < next_report) return;
+    if (!intermittent && !first_fix && !has_ttff && now < next_report) return;
 #if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
     if (!gnss_interval) return;
     if (!intermittent) next_report = now + (int64_t)gnss_interval * 1000;
 #else
     next_report = now + 30000;
 #endif
-    gl_location location = { .method = "gnss", .status = "error" };
+    gl_location location = {
+        .method = "gnss", .status = "error",
+        .ttff_ms = fix.ttff_ms, .has_ttff_ms = has_ttff,
+    };
     uint64_t gnss_time_ms = 0;
     if (acquisition_timeout) {
         location.status = "timeout";

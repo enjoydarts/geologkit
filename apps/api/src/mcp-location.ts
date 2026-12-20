@@ -18,6 +18,14 @@ export function point(row: { observed_at_ms: number | null; payload_json: string
     altitude_m: typeof d.altitude_m === 'number' ? d.altitude_m : null,
     accuracy_m: typeof d.accuracy_m === 'number' ? d.accuracy_m : null,
     speed_mps: typeof d.speed_mps === 'number' ? d.speed_mps : null,
+    ttff_ms:
+      d.status === 'ok' &&
+      d.method === 'gnss' &&
+      typeof d.ttff_ms === 'number' &&
+      Number.isFinite(d.ttff_ms) &&
+      d.ttff_ms >= 0
+        ? d.ttff_ms
+        : null,
     source: typeof d.method === 'string' ? d.method : null,
     altitude_reference:
       d.altitude_datum === 'ellipsoid' || d.altitude_datum === 'orthometric'

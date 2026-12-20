@@ -69,6 +69,7 @@ const timeAndPoint = z.object({
   altitude_m: z.number().nullable(),
   accuracy_m: z.number().nullable(),
   speed_mps: z.number().nullable(),
+  ttff_ms: z.number().nonnegative().nullable(),
   source: z.string().nullable(),
   altitude_reference: z.enum(['ellipsoid', 'orthometric', 'unknown']),
   altitude_accuracy_m: z.number().nullable(),

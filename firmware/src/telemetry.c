@@ -98,7 +98,10 @@ static bool valid_location(const gl_location *location)
            (!location->has_altitude_accuracy || (location->has_altitude &&
              in_range(location->altitude_accuracy_m, 0, 100000))) &&
            (!location->has_speed || (strcmp(location->status, "ok") == 0 &&
-             in_range(location->speed_mps, 0, 1000)));
+             in_range(location->speed_mps, 0, 1000))) &&
+           (!location->has_ttff_ms || (strcmp(location->status, "ok") == 0 &&
+             strcmp(location->method, "gnss") == 0 &&
+             location->ttff_ms <= UINT64_C(9007199254740991)));
 }
 
 static bool valid_environment(const gl_environment *environment)
@@ -203,6 +206,8 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
             append(&writer, ",\"speed_mps\":");
             number(&writer, location->speed_mps, true, 3);
         }
+        if (location->has_ttff_ms)
+            append(&writer, ",\"ttff_ms\":%" PRIu64, location->ttff_ms);
         append(&writer, "}}");
     }
     if (environment) {

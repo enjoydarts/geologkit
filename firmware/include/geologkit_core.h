@@ -45,7 +45,9 @@ typedef struct {
 typedef struct {
     double latitude, longitude, accuracy_m;
     double altitude_m, altitude_accuracy_m, speed_mps;
+    uint64_t ttff_ms;
     bool has_accuracy, has_altitude, has_altitude_accuracy, has_speed;
+    bool has_ttff_ms;
     const char *altitude_datum;
     const char *method;
     const char *status;

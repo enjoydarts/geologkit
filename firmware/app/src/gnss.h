@@ -20,6 +20,8 @@ struct gl_gnss_fix {
     double altitude_accuracy_m;
     double speed_mps;
     uint64_t pvt_monotonic_ms;
+    uint64_t ttff_ms;
+    bool has_ttff;
     bool valid;
     uint8_t satellites_visible;
     uint8_t satellites_used;

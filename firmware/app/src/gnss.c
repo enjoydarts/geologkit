@@ -15,13 +15,16 @@
 #endif
 
 enum { CAPTURE_IDLE, CAPTURE_RUNNING, CAPTURE_COMPLETING, CAPTURE_COMPLETE,
-	TRACKING_RUNNING, TRACKING_PAUSED };
+	TRACKING_RUNNING, TRACKING_PAUSED, TRACKING_STARTING };
 static atomic_t capture_state;
 static struct nrf_modem_gnss_pvt_data_frame completed_pvt;
 static int completed_error;
 static int64_t capture_deadline_ms;
 static struct nrf_modem_gnss_pvt_data_frame tracking_pvt;
 static uint64_t tracking_pvt_monotonic_ms;
+static uint64_t tracking_start_ms;
+static uint64_t tracking_first_fix_ms;
+static bool tracking_ttff_reported;
 static atomic_t tracking_sequence;
 static atomic_t tracking_consumed;
 static atomic_t tracking_blocked;
@@ -57,6 +60,10 @@ static void gnss_event_handler(int event)
 		if (atomic_get(&capture_state) == TRACKING_RUNNING) {
 			tracking_pvt = pvt;
 			tracking_pvt_monotonic_ms = (uint64_t)k_uptime_get();
+            if ((pvt.flags & NRF_MODEM_GNSS_PVT_FLAG_FIX_VALID) && !tracking_first_fix_ms &&
+                tracking_pvt_monotonic_ms >= tracking_start_ms) {
+                tracking_first_fix_ms = tracking_pvt_monotonic_ms;
+            }
 			atomic_inc(&tracking_sequence);
 		}
 		k_spin_unlock(&tracking_lock, key);
@@ -183,13 +190,18 @@ static int tracking_engine_start(void)
 	if (err < 0) return err;
 	err = nrf_modem_gnss_fix_retry_set(0);
 	if (err < 0) return err;
+	k_spinlock_key_t key = k_spin_lock(&tracking_lock);
+	tracking_start_ms = (uint64_t)k_uptime_get();
+	tracking_first_fix_ms = 0u;
+	tracking_ttff_reported = false;
+	k_spin_unlock(&tracking_lock, key);
 	return nrf_modem_gnss_start();
 }
 
 int gl_gnss_tracking_start(void)
 {
 	if (atomic_get(&capture_state) == TRACKING_RUNNING) return 0;
-	if (!atomic_cas(&capture_state, CAPTURE_IDLE, TRACKING_PAUSED)) return -EBUSY;
+	if (!atomic_cas(&capture_state, CAPTURE_IDLE, TRACKING_STARTING)) return -EBUSY;
 	atomic_set(&tracking_sequence, 0);
 	atomic_set(&tracking_consumed, 0);
 	atomic_set(&tracking_blocked, 0);
@@ -222,6 +234,10 @@ int gl_gnss_tracking_poll(struct gl_gnss_fix *fix)
 	}
 	struct nrf_modem_gnss_pvt_data_frame pvt = tracking_pvt;
 	uint64_t captured_ms = tracking_pvt_monotonic_ms;
+	bool has_ttff = (pvt.flags & NRF_MODEM_GNSS_PVT_FLAG_FIX_VALID) &&
+		!tracking_ttff_reported && tracking_first_fix_ms && tracking_first_fix_ms >= tracking_start_ms;
+	uint64_t ttff_ms = has_ttff ? tracking_first_fix_ms - tracking_start_ms : 0u;
+	if (has_ttff) tracking_ttff_reported = true;
 	atomic_set(&tracking_consumed, seq);
 	k_spin_unlock(&tracking_lock, key);
 	if (pvt.flags & NRF_MODEM_GNSS_PVT_FLAG_FIX_VALID) copy_fix(&pvt, fix);
@@ -237,6 +253,8 @@ int gl_gnss_tracking_poll(struct gl_gnss_fix *fix)
 		}
 	}
 	fix->pvt_monotonic_ms = captured_ms;
+	fix->has_ttff = has_ttff;
+	fix->ttff_ms = ttff_ms;
 	return 1;
 }
 
@@ -261,7 +279,7 @@ int gl_gnss_tracking_speed_snapshot(double *speed_mps, uint64_t *pvt_monotonic_m
 
 int gl_gnss_tracking_resume(void)
 {
-	if (!atomic_cas(&capture_state, TRACKING_PAUSED, TRACKING_RUNNING)) return -EINVAL;
+	if (!atomic_cas(&capture_state, TRACKING_PAUSED, TRACKING_STARTING)) return -EINVAL;
 	{
 		k_spinlock_key_t key = k_spin_lock(&tracking_lock);
 		tracking_pvt = (struct nrf_modem_gnss_pvt_data_frame){0};
@@ -274,6 +292,7 @@ int gl_gnss_tracking_resume(void)
 		atomic_set(&capture_state, TRACKING_PAUSED);
 		return err;
 	}
+	atomic_set(&capture_state, TRACKING_RUNNING);
 	return 0;
 }
 
