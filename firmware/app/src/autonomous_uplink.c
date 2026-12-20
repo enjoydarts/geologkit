@@ -1108,6 +1108,12 @@ static bool try_pgps_cache_fill(const struct gl_provision_snapshot *provision)
 	int64_t now_ms;
 	if (!date_time_is_valid() || date_time_now(&now_ms) || now_ms < EPOCH_2020_MS) return true;
 	uint64_t utc_s = (uint64_t)now_ms / 1000U;
+	int prepare_rc = gl_nrf_cloud_pgps_prepare_request();
+	if (prepare_rc) {
+		if (prepare_rc != -EALREADY && prepare_rc != -ENODATA)
+			printk("GEOLOGKIT_PGPS {\"status\":\"prepare_error\",\"code\":%d}\n", prepare_rc);
+		return gl_nrf_cloud_pgps_needs_fill();
+	}
 	const struct gl_cub_meter_state *meter = gl_cloud_store_meter(GL_CUB_METER_AGNSS);
 	if (meter && meter->pending) {
 		reconcile_pending_cloud_attempt(provision, GL_CUB_METER_AGNSS, "agnss_pgnss", meter);

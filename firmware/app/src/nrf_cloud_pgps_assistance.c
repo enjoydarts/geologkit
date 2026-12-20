@@ -25,6 +25,9 @@ static int pgps_inject_result;
 static bool injection_pending;
 static struct nrf_modem_gnss_agnss_data_frame injection_request;
 static struct nrf_cloud_pgps_prediction *injection_prediction;
+static struct k_spinlock request_lock;
+static struct gps_pgps_request pending_request;
+static bool request_pending;
 
 static void injection_work_handler(struct k_work *work)
 {
@@ -56,6 +59,15 @@ static void pgps_event_handler(struct nrf_cloud_pgps_event *event)
 	case PGPS_EVT_UNAVAILABLE:
 		pgps_needs_fill = true;
 		break;
+	case PGPS_EVT_REQUEST:
+		if (event->request) {
+			k_spinlock_key_t key = k_spin_lock(&request_lock);
+			pending_request = *event->request;
+			request_pending = true;
+			k_spin_unlock(&request_lock, key);
+			pgps_needs_fill = true;
+		}
+		break;
 	default:
 		break;
 	}
@@ -81,6 +93,23 @@ int gl_nrf_cloud_pgps_init(void)
 bool gl_nrf_cloud_pgps_needs_fill(void)
 {
 	return pgps_initialized && pgps_needs_fill && !pgps_attempted_this_boot;
+}
+
+int gl_nrf_cloud_pgps_prepare_request(void)
+{
+	if (!gl_nrf_cloud_pgps_needs_fill()) return -EALREADY;
+	k_spinlock_key_t key = k_spin_lock(&request_lock);
+	bool pending = request_pending;
+	k_spin_unlock(&request_lock, key);
+	if (pending) return 0;
+	/* With TRANSPORT_NONE, a missing prediction emits PGPS_EVT_REQUEST
+	 * synchronously and arms the SDK to accept the subsequent response. */
+	int rc = nrf_cloud_pgps_notify_prediction();
+	if (rc) return rc;
+	key = k_spin_lock(&request_lock);
+	pending = request_pending;
+	k_spin_unlock(&request_lock, key);
+	return pending ? 0 : -ENODATA;
 }
 
 int gl_nrf_cloud_pgps_apply_request(const struct nrf_modem_gnss_agnss_data_frame *request)
@@ -115,11 +144,18 @@ int gl_nrf_cloud_pgps_fill(const struct gl_nrf_cloud_pgps_scratch *scratch)
 	if (!scratch || !scratch->response || scratch->response_size < PGPS_RX_MIN_SIZE ||
 	    !scratch->jwt || scratch->jwt_size < PGPS_JWT_MIN_SIZE) return -EINVAL;
 	if (!gl_nrf_cloud_pgps_needs_fill()) return -EALREADY;
+	k_spinlock_key_t key = k_spin_lock(&request_lock);
+	bool pending = request_pending;
+	struct gps_pgps_request prediction_request = pending_request;
+	request_pending = false;
+	k_spin_unlock(&request_lock, key);
+	if (!pending) return -ENODATA;
 	pgps_attempted_this_boot = true;
 	(void)k_sem_take(&pgps_ready_sem, K_NO_WAIT);
 	pgps_result = -ETIMEDOUT;
 	memset(scratch->response, 0, scratch->response_size);
 	memset(scratch->jwt, 0, scratch->jwt_size);
+	const char *stage = "jwt";
 	int rc = nrf_cloud_jwt_generate(0, scratch->jwt, scratch->jwt_size);
 	if (rc) goto done;
 
@@ -132,23 +168,20 @@ int gl_nrf_cloud_pgps_fill(const struct gl_nrf_cloud_pgps_scratch *scratch)
 		.rx_buf_len = scratch->response_size,
 		.fragment_size = 0,
 	};
-	const struct gps_pgps_request prediction_request = {
-		.prediction_count = CONFIG_NRF_CLOUD_PGPS_NUM_PREDICTIONS,
-		.prediction_period_min = CONFIG_NRF_CLOUD_PGPS_PREDICTION_PERIOD_240_MIN ? 240U : 120U,
-		.gps_day = NRF_CLOUD_PGPS_REQ_NO_GPS_DAY,
-		.gps_time_of_day = NRF_CLOUD_PGPS_REQ_NO_GPS_TOD,
-	};
 	const struct nrf_cloud_rest_pgps_request request = {
 		.pgps_req = &prediction_request,
 	};
+	stage = "rest";
 	rc = nrf_cloud_rest_pgps_data_get(&context, &request);
 	if (rc) goto done;
 	if (!context.response || !context.response_len) {
 		rc = -EBADMSG;
 		goto done;
 	}
+	stage = "process";
 	rc = nrf_cloud_pgps_process(context.response, context.response_len);
 	if (rc) goto done;
+	stage = "ready";
 	rc = k_sem_take(&pgps_ready_sem, K_MSEC(PGPS_FILL_TIMEOUT_MS));
 	if (rc) {
 		rc = -ETIMEDOUT;
@@ -157,6 +190,10 @@ int gl_nrf_cloud_pgps_fill(const struct gl_nrf_cloud_pgps_scratch *scratch)
 	rc = pgps_result;
 
 done:
+	if (rc) {
+		printk("GEOLOGKIT_PGPS {\"status\":\"%s_error\",\"code\":%d}\n", stage, rc);
+		nrf_cloud_pgps_request_reset();
+	}
 	memset(scratch->response, 0, scratch->response_size);
 	memset(scratch->jwt, 0, scratch->jwt_size);
 	return rc;

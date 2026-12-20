@@ -9,6 +9,8 @@
  * init are disabled; initial fill is only started explicitly by the uplink. */
 int gl_nrf_cloud_pgps_init(void);
 bool gl_nrf_cloud_pgps_needs_fill(void);
+/* Ask the SDK to prepare its request event locally. No cloud traffic is sent. */
+int gl_nrf_cloud_pgps_prepare_request(void);
 
 /* Inject a current, SDK-validated cached prediction for a real modem request.
  * Returns zero only when the modem accepted the prediction. */
