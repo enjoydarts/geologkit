@@ -668,6 +668,10 @@ int main(void)
 #endif
 #if defined(CONFIG_GEOLOGKIT_MOTION_PROBE)
     printk("GEOLOGKIT_MOTION_PROBE {\"event\":\"main_started\"}\n");
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+    /* The dedicated USB probe owns the sensors and UART during raw capture. */
+    return 0;
+#endif
 #endif
     const uint64_t boot_nonce = ((uint64_t)sys_rand32_get() << 32) | sys_rand32_get();
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED) && defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)

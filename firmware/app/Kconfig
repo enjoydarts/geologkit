@@ -31,13 +31,18 @@ config GEOLOGKIT_MOTION_CALIBRATION_WORKFLOW
 
 config GEOLOGKIT_MOTION_CAPTURE
 	bool "Persist bounded sensor waveforms for USB retrieval"
-	depends on GEOLOGKIT_MOTION_CALIBRATION_WORKFLOW && FLASH_MAP && PSA_CRYPTO
+	depends on GEOLOGKIT_MOTION_CALIBRATION_WORKFLOW && FLASH_MAP
 	default n
 	help
 	  Capture raw ADXL367, BMI270 and BMM350 samples only in the isolated
 	  calibration workflow image. Samples stay in a dedicated external-flash
 	  spool and can be retrieved or erased through an explicit USB serial command.
 	  Full or interrupted slots are never overwritten automatically.
+
+config GEOLOGKIT_MOTION_CAPTURE_RECOVERY_ONLY
+	bool "USB-only retrieval and validation of existing waveform slots"
+	depends on GEOLOGKIT_MOTION_CAPTURE
+	default n
 
 config GEOLOGKIT_MOTION_TELEMETRY
 	bool "Autonomous low-power ADXL367 motion summaries"

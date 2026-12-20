@@ -7,6 +7,7 @@
 #include <string.h>
 
 static uint8_t flash_bytes[2u * GL_CAPTURE_STORE_SLOT_SIZE];
+static bool fail_sha256;
 
 static int mock_read(void *context, size_t offset, void *output, size_t length)
 {
@@ -38,6 +39,7 @@ static int mock_erase(void *context, size_t offset, size_t length)
 
 static int mock_sha256(void *context, size_t offset, size_t length, uint8_t digest[32])
 {
+	if (fail_sha256) return -EIO;
 	uint8_t *bytes = context;
 	if (offset > sizeof(flash_bytes) || length > sizeof(flash_bytes) - offset) return -ERANGE;
 	uint32_t crc = gl_capture_crc32(bytes + offset, length);
@@ -88,11 +90,18 @@ int main(void)
 	for (uint32_t i = 0; i < 9u * GL_CAPTURE_STORE_SAMPLES_PER_FRAME; ++i)
 		assert(gl_capture_store_add_sample(&store, GL_CAPTURE_GYROSCOPE,
 						   5000000u + (uint64_t)i * 100000u, xyz) == 0);
+	fail_sha256 = true;
+	assert(gl_capture_store_finish(&store, NULL) == -EIO);
+	gl_capture_store_abort(&store);
+	fail_sha256 = false;
 	gl_capture_store recovered;
 	assert(gl_capture_store_init(&recovered, &backend) == 0);
 	assert(gl_capture_store_list(&recovered, 1u, &listed) == 0);
 	assert(listed.state == GL_CAPTURE_STORE_WRITING && listed.frame_count == 8u);
-	assert(listed.data_size > 0u && listed.sample_count[1] == 8u * 32u);
+	assert(gl_capture_store_finalize(&recovered, listed.capture_id, 8u, NULL) == -EBADMSG);
+	assert(gl_capture_store_finalize(&recovered, listed.capture_id, 9u, &listed) == 0);
+	assert(listed.state == GL_CAPTURE_STORE_COMPLETE && listed.frame_count == 9u);
+	assert(listed.data_size > 0u && listed.sample_count[1] == 9u * 32u);
 	assert(gl_capture_store_begin(&recovered, 0x33445566778899aaULL) == -ENOSPC);
 	assert(gl_capture_store_erase(&recovered, listed.capture_id) == 0);
 	assert(gl_capture_store_begin(&recovered, 0x33445566778899aaULL) == 0);

@@ -21,6 +21,15 @@ MAX_CAPTURE_BYTES = 4 * 1024 * 1024
 READ_CHUNK = 512
 
 
+def write_command(port, command):
+    # The diagnostic firmware polls UART RX; pace command bytes so the
+    # bridge cannot overrun its bounded hardware FIFO while the thread sleeps.
+    for byte in command.encode("ascii"):
+        port.write(bytes([byte]))
+        port.flush()
+        time.sleep(0.025)
+
+
 def read_line(port):
     line = port.readline()
     if not line:
@@ -30,8 +39,7 @@ def read_line(port):
 
 def list_captures(port):
     port.reset_input_buffer()
-    port.write(b"GLC1:LIST\n")
-    port.flush()
+    write_command(port, "GLC1:LIST\n")
     captures = []
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
@@ -49,8 +57,7 @@ def erase_capture(port, capture_id):
     if not capture_id or len(capture_id) != 16:
         raise ValueError("capture id must be 16 hexadecimal characters")
     port.reset_input_buffer()
-    port.write(f"GLC1:ERASE {capture_id}\n".encode("ascii"))
-    port.flush()
+    write_command(port, f"GLC1:ERASE {capture_id}\n")
     response = read_line(port)
     if response != "GLC1:OK":
         raise RuntimeError(f"device refused erase: {response}")
@@ -61,8 +68,7 @@ def erase_slot(port, slot):
     if not (0 <= slot < 32):
         raise ValueError("slot must be between 0 and 31")
     port.reset_input_buffer()
-    port.write(f"GLC1:ERASE_SLOT {slot}\n".encode("ascii"))
-    port.flush()
+    write_command(port, f"GLC1:ERASE_SLOT {slot}\n")
     response = read_line(port)
     if response != "GLC1:OK":
         raise RuntimeError(f"device refused slot erase: {response}")
@@ -88,8 +94,7 @@ def download_capture(port, capture):
     offset = 0
     while offset < size:
         length = min(READ_CHUNK, size - offset)
-        port.write(f"GLC1:READ {capture_id} {offset} {length}\n".encode("ascii"))
-        port.flush()
+        write_command(port, f"GLC1:READ {capture_id} {offset} {length}\n")
         response = read_line(port)
         expected_header = f"GLC1:DATA {offset} {length}"
         if response != expected_header:
@@ -124,6 +129,7 @@ def main():
     parser.add_argument("--capture-id", help="download this id; default is newest complete capture")
     parser.add_argument("--output-dir", default="captures")
     parser.add_argument("--list", action="store_true", help="list stored capture manifests")
+    parser.add_argument("--finalize-frames", type=int, help="recover a completed measurement only when the independent log confirms this exact frame count")
     parser.add_argument("--erase", action="store_true", help="explicitly erase the selected device capture")
     parser.add_argument("--erase-slot", type=int,
                         help="explicitly erase a damaged slot by index (0 through 31)")
@@ -143,6 +149,20 @@ def main():
                 raise ValueError("--erase requires --capture-id")
             erase_capture(port, args.capture_id)
             return
+        if args.finalize_frames is not None:
+            if not args.capture_id or len(args.capture_id) != 16 or not 1 <= args.finalize_frames <= 1000:
+                raise ValueError("--finalize-frames requires capture id and bounded verified frame count")
+            selected = next((c for c in captures if c["capture_id"] == args.capture_id), None)
+            if selected is None or selected.get("state") != "in_progress":
+                raise ValueError("matching in-progress capture required")
+            write_command(port, f"GLC1:FINALIZE {args.capture_id} {args.finalize_frames}\n")
+            response = read_line(port)
+            if not response.startswith("GLC1:M "):
+                raise RuntimeError(f"device refused recovery: {response}")
+            recovered = json.loads(response[7:])
+            if recovered.get("capture_id") != args.capture_id or recovered.get("state") != "complete" or recovered.get("frame_count") != args.finalize_frames:
+                raise ValueError("unexpected recovered manifest")
+            captures = list_captures(port)
         complete = [capture for capture in captures if capture.get("state") == "complete"]
         if not args.capture_id:
             raise ValueError("pass --capture-id from the capture list; no slot-order assumption is made")

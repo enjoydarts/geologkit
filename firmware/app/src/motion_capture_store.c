@@ -1,7 +1,8 @@
 #include "motion_capture_store.h"
 
 #include <errno.h>
-#include <psa/crypto.h>
+#include <tinycrypt/sha256.h>
+#include <tinycrypt/constants.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,7 +32,12 @@ static int area_read(void *context, size_t offset, void *output, size_t length)
 static int area_write(void *context, size_t offset, const void *input, size_t length)
 {
 	const struct flash_area *area = context;
-	return flash_area_write(area, offset, input, length);
+	int rc = flash_area_write(area, offset, input, length);
+	if (rc != 0)
+		printk("GEOLOGKIT_MOTION_CAL {\"event\":\"capture_flash_write_error\","
+		       "\"rc\":%d,\"offset\":%u,\"length\":%u}\n", rc,
+		       (unsigned int)offset, (unsigned int)length);
+	return rc;
 }
 
 static int area_erase(void *context, size_t offset, size_t length)
@@ -43,30 +49,20 @@ static int area_erase(void *context, size_t offset, size_t length)
 static int area_sha256(void *context, size_t offset, size_t length, uint8_t digest[32])
 {
 	const struct flash_area *area = context;
-	psa_status_t status = psa_crypto_init();
-	psa_hash_operation_t operation = PSA_HASH_OPERATION_INIT;
-	if (status == PSA_SUCCESS) status = psa_hash_setup(&operation, PSA_ALG_SHA_256);
+	struct tc_sha256_state_struct state;
+	if (tc_sha256_init(&state) != TC_CRYPTO_SUCCESS) return -EIO;
 	uint8_t buffer[SHA_CHUNK_SIZE];
-	for (size_t cursor = 0u; status == PSA_SUCCESS && cursor < length;) {
+	for (size_t cursor = 0u; cursor < length;) {
 		size_t count = length - cursor;
 		if (count > sizeof(buffer)) count = sizeof(buffer);
 		int rc = flash_area_read(area, offset + cursor, buffer, count);
-		if (rc != 0) {
-			status = PSA_ERROR_STORAGE_FAILURE;
-			break;
-		}
-		status = psa_hash_update(&operation, buffer, count);
+		if (rc != 0) return rc;
+		if (tc_sha256_update(&state, buffer, count) != TC_CRYPTO_SUCCESS) return -EIO;
 		cursor += count;
 	}
-	if (status == PSA_SUCCESS) {
-		size_t digest_length = 0u;
-		status = psa_hash_finish(&operation, digest, 32u, &digest_length);
-		if (status == PSA_SUCCESS && digest_length != 32u) status = PSA_ERROR_CORRUPTION_DETECTED;
-	} else {
-		(void)psa_hash_abort(&operation);
-	}
+	int rc = tc_sha256_final(digest, &state) == TC_CRYPTO_SUCCESS ? 0 : -EIO;
 	memset(buffer, 0, sizeof(buffer));
-	return status == PSA_SUCCESS ? 0 : -EIO;
+	return rc;
 }
 
 int gl_motion_capture_store_init(void)
@@ -109,6 +105,13 @@ int gl_motion_capture_finish(gl_capture_store_manifest *manifest)
 {
 	if (capture_store_status != 0) return capture_store_status;
 	return gl_capture_store_finish(&capture_store, manifest);
+}
+
+int gl_motion_capture_finalize(uint64_t capture_id, uint32_t expected_frames,
+			       gl_capture_store_manifest *manifest)
+{
+	if (capture_store_status != 0) return capture_store_status;
+	return gl_capture_store_finalize(&capture_store, capture_id, expected_frames, manifest);
 }
 
 void gl_motion_capture_abort(void)
@@ -219,6 +222,16 @@ static void command_erase_slot(unsigned long slot)
 	usb_text(rc == 0 ? "GLC1:OK\r\n" : "GLC1:ERR\r\n");
 }
 
+static void command_finalize(unsigned long long id, unsigned long frames)
+{
+	gl_capture_store_manifest manifest;
+	int rc = capture_store_status == 0 && frames <= UINT32_MAX ?
+		gl_motion_capture_finalize((uint64_t)id, (uint32_t)frames, &manifest) : -EINVAL;
+	if (rc == 0) manifest_reply(&manifest);
+	else usb_printf("GLC1:ERR %d\r\n", rc);
+	usb_text("GLC1:END\r\n");
+}
+
 static void handle_line(char *line)
 {
 	unsigned long long id = 0u;
@@ -229,6 +242,8 @@ static void handle_line(char *line)
 		command_read(id, offset, length);
 	} else if (sscanf(line, "GLC1:ERASE %llx", &id) == 1) {
 		command_erase(id);
+	} else if (sscanf(line, "GLC1:FINALIZE %llx %lu", &id, &offset) == 2) {
+		command_finalize(id, offset);
 	} else if (sscanf(line, "GLC1:ERASE_SLOT %lu", &offset) == 1) {
 		command_erase_slot(offset);
 	} else {

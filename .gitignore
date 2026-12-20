@@ -34,3 +34,4 @@ __pycache__/
 
 apps/web/static/cesium/
 firmware/motion_capture_store_test
+captures/

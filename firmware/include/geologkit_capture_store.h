@@ -67,6 +67,10 @@ int gl_capture_store_add_sample(gl_capture_store *store, gl_capture_sensor senso
 				uint64_t timestamp_us, const int32_t xyz_milli[3]);
 int gl_capture_store_note_drop(gl_capture_store *store, gl_capture_sensor sensor);
 int gl_capture_store_finish(gl_capture_store *store, gl_capture_store_manifest *manifest);
+/* Recovery is accepted only when the requested frame count exactly matches a
+ * contiguous, CRC-valid stream whose next flash bytes remain erased. */
+int gl_capture_store_finalize(gl_capture_store *store, uint64_t capture_id,
+			      uint32_t expected_frames, gl_capture_store_manifest *manifest);
 /* Leaves the current slot marked in_progress and makes the writer available. */
 void gl_capture_store_abort(gl_capture_store *store);
 int gl_capture_store_list(gl_capture_store *store, uint8_t slot,

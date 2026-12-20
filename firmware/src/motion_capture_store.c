@@ -317,6 +317,104 @@ int gl_capture_store_finish(gl_capture_store *store, gl_capture_store_manifest *
 	return 0;
 }
 
+int gl_capture_store_finalize(gl_capture_store *store, uint64_t capture_id,
+			      uint32_t expected_frames, gl_capture_store_manifest *manifest_out)
+{
+	if (store == NULL || capture_id == 0u || expected_frames == 0u || store->active)
+		return -EINVAL;
+	gl_capture_store_manifest manifest;
+	uint8_t slot = 0u;
+	bool found = false;
+	for (; slot < store->io.size / GL_CAPTURE_STORE_SLOT_SIZE; ++slot) {
+		if (gl_capture_store_list(store, slot, &manifest) == 0 &&
+		    manifest.capture_id == capture_id) {
+			found = true;
+			break;
+		}
+	}
+	if (!found) return -ENOENT;
+	if (manifest.state == GL_CAPTURE_STORE_COMPLETE) {
+		if (manifest_out != NULL) *manifest_out = manifest;
+		return expected_frames == manifest.frame_count ? 0 : -EINVAL;
+	}
+	if (expected_frames > GL_CAPTURE_STORE_DATA_CAPACITY /
+					      (GL_CAPTURE_HEADER_SIZE + GL_CAPTURE_TRAILER_SIZE + GL_CAPTURE_SAMPLE_SIZE))
+		return -EFBIG;
+	if (manifest.frame_count > expected_frames) return -EINVAL;
+
+	memset(&manifest, 0, sizeof(manifest));
+	manifest.capture_id = capture_id;
+	manifest.state = GL_CAPTURE_STORE_WRITING;
+	manifest.slot = slot;
+	uint32_t next_frame[GL_CAPTURE_STORE_SENSOR_COUNT] = {0};
+	uint64_t last_timestamp[GL_CAPTURE_STORE_SENSOR_COUNT] = {0};
+	uint8_t frame[GL_CAPTURE_STORE_HEADER_SIZE + GL_CAPTURE_STORE_SAMPLES_PER_FRAME *
+		      GL_CAPTURE_SAMPLE_SIZE + GL_CAPTURE_TRAILER_SIZE];
+	uint32_t cursor = 0u;
+	for (uint32_t frame_number = 0u; frame_number < expected_frames; ++frame_number) {
+		uint8_t header[GL_CAPTURE_HEADER_SIZE];
+		int rc = store->io.read(store->io.context, data_base(slot) + cursor,
+				       header, sizeof(header));
+		if (rc != 0) return rc;
+		uint8_t sensor = header[5];
+		int index = sensor_index(sensor);
+		uint16_t count = get16(header + 20u);
+		uint32_t payload = get32(header + 36u);
+		if (memcmp(header, "GLWC", 4u) != 0 || header[4] != GL_CAPTURE_VERSION ||
+		    get16(header + 6u) != 0u || get16(header + 22u) != 0u || index < 0 ||
+		    get64(header + 8u) != capture_id || get32(header + 16u) != next_frame[index] ||
+		    count == 0u || count > GL_CAPTURE_STORE_SAMPLES_PER_FRAME ||
+		    payload != (uint32_t)count * GL_CAPTURE_SAMPLE_SIZE) return -EBADMSG;
+		size_t frame_length = GL_CAPTURE_HEADER_SIZE + payload + GL_CAPTURE_TRAILER_SIZE;
+		if (frame_length > sizeof(frame) || cursor > GL_CAPTURE_STORE_DATA_CAPACITY - frame_length)
+			return -EFBIG;
+		memcpy(frame, header, sizeof(header));
+		rc = store->io.read(store->io.context, data_base(slot) + cursor + sizeof(header),
+				    frame + sizeof(header), payload + GL_CAPTURE_TRAILER_SIZE);
+		if (rc != 0) return rc;
+		if (get32(frame + GL_CAPTURE_HEADER_SIZE + payload) !=
+		    gl_capture_crc32(frame, GL_CAPTURE_HEADER_SIZE + payload)) return -EBADMSG;
+		uint64_t timestamp = get64(frame + 28u);
+		for (uint16_t sample = 0u; sample < count; ++sample) {
+			uint32_t delta = get32(frame + GL_CAPTURE_HEADER_SIZE +
+					       (size_t)sample * GL_CAPTURE_SAMPLE_SIZE);
+			if ((sample == 0u && delta != 0u) || (sample != 0u && delta == 0u) ||
+			    (sample != 0u && UINT64_MAX - timestamp < delta)) return -EBADMSG;
+			if (sample != 0u) timestamp += delta;
+			if (last_timestamp[index] != 0u && sample == 0u && timestamp <= last_timestamp[index])
+				return -EBADMSG;
+			last_timestamp[index] = timestamp;
+		}
+		uint32_t dropped = get32(frame + 24u);
+		if (UINT32_MAX - manifest.sample_count[index] < count ||
+		    UINT32_MAX - manifest.dropped_count[index] < dropped) return -EOVERFLOW;
+		manifest.sample_count[index] += count;
+		manifest.dropped_count[index] += dropped;
+		manifest.sensor_frame_count[index]++;
+		manifest.sensor_mask |= 1u << index;
+		uint64_t first_timestamp = get64(frame + 28u);
+		if (manifest.first_timestamp_us == 0u || first_timestamp < manifest.first_timestamp_us)
+			manifest.first_timestamp_us = first_timestamp;
+		if (timestamp > manifest.last_timestamp_us) manifest.last_timestamp_us = timestamp;
+		next_frame[index]++;
+		manifest.frame_count++;
+		cursor += (uint32_t)frame_length;
+	}
+	if (manifest.frame_count != expected_frames) return -EBADMSG;
+	uint8_t tail[4];
+	int rc = store->io.read(store->io.context, data_base(slot) + cursor, tail, sizeof(tail));
+	if (rc != 0) return rc;
+	if (tail[0] != 0xffu || tail[1] != 0xffu || tail[2] != 0xffu || tail[3] != 0xffu)
+		return -EBADMSG;
+	manifest.data_size = cursor;
+	rc = store->io.sha256(store->io.context, data_base(slot), cursor, manifest.sha256);
+	if (rc != 0) return rc;
+	manifest.state = GL_CAPTURE_STORE_COMPLETE;
+	rc = write_record(store, slot, RECORD_FINAL_OFFSET, &manifest);
+	if (rc == 0 && manifest_out != NULL) *manifest_out = manifest;
+	return rc;
+}
+
 void gl_capture_store_abort(gl_capture_store *store)
 {
 	if (store != NULL) store->active = false;

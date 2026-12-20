@@ -46,3 +46,11 @@ The serial protocol also supports `GLC1:LIST`, `GLC1:READ <id> <offset> <length>
 | 4 | BMI270 accelerometer | milli-m/s² |
 
 The manifest includes monotonic first/last capture times and explicitly says `time_quality: monotonic`. It does not imply wall-clock synchronization, calibrated orientation, or heading.
+
+For recovery after a hash failure, build with the same partition map and append `app_motion_capture_recovery.conf` to the application extra configurations. The recovery-only profile starts the USB service without a new sensor capture. It uses the SDK-pinned MCUboot TinyCrypt SHA-256 implementation (Intel Corporation, BSD-3-Clause) for file integrity, since the Thingy:91 X minimal TF-M profile rejects PSA hash operations. Do not erase any interrupted slots. Only when an independent completed capture log confirms the expected frame count, run:
+
+```sh
+python3 scripts/motion-capture-download.py --port /dev/cu.usbmodemXXXX   --capture-id <16-hex-id> --finalize-frames <verified-frame-count>
+```
+
+The firmware checks each frame CRC, sequence, sensor, timestamp, size and the expected erased tail before recording a final SHA-256. Host download verifies that digest again. Partial measurements without completed capture evidence remain in-progress.

@@ -9,6 +9,13 @@ target_sources_ifdef(CONFIG_GEOLOGKIT_GNSS_PROBE app PRIVATE src/gnss_probe.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_MOTION_PROBE app PRIVATE src/motion_probe.c ../src/motion_stats.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_MOTION_CAPTURE app PRIVATE
 	src/motion_capture_store.c ../src/motion_capture_store.c ../src/motion_capture.c)
+if(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
+  # Use MCUboot's pinned TinyCrypt software SHA-256 for USB file integrity.
+  # Thingy:91 X minimal TF-M profile does not expose PSA hash operations.
+  set(capture_tinycrypt ${ZEPHYR_MCUBOOT_MODULE_DIR}/ext/tinycrypt/lib)
+  target_sources(app PRIVATE ${capture_tinycrypt}/source/sha256.c ${capture_tinycrypt}/source/utils.c)
+  target_include_directories(app PRIVATE ${capture_tinycrypt}/include)
+endif()
 target_sources_ifdef(CONFIG_GEOLOGKIT_MOTION_TELEMETRY app PRIVATE src/motion_telemetry.c ../src/motion_stats.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_LTE_TRANSPORT app PRIVATE src/lte_transport.c src/lte_http_parser.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK app PRIVATE src/autonomous_uplink.c src/telemetry_queue.c src/provision.c src/telemetry_ack.c)

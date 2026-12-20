@@ -152,19 +152,42 @@ static bool workflow_wait_for_start(const char *kind, unsigned int index,
 {
 	printk("GEOLOGKIT_MOTION_CAL {\"event\":\"step_ready\",\"kind\":\"%s\","
 	       "\"index\":%u,\"instruction\":\"%s\"}\n", kind, index, instruction);
-	if (k_sem_take(&workflow_button_press, K_SECONDS(60)) != 0) {
-		printk("GEOLOGKIT_MOTION_CAL {\"event\":\"step_skipped\",\"kind\":\"%s\","
-		       "\"index\":%u,\"reason\":\"button_timeout\"}\n", kind, index);
-		return false;
+	/* Poll in the USB-only diagnostic profile as well as accepting the IRQ.
+	 * This exposes skipped edge delivery without relying on a callback. */
+	int64_t deadline = k_uptime_get() + 120000;
+	int64_t next_notice = k_uptime_get() + 10000;
+	while (k_sem_take(&workflow_button_press, K_NO_WAIT) != 0 &&
+	       gpio_pin_get_dt(&workflow_button) != 1) {
+		if (k_uptime_get() >= deadline) {
+			printk("GEOLOGKIT_MOTION_CAL {\"event\":\"step_skipped\",\"kind\":\"%s\","
+			       "\"index\":%u,\"reason\":\"button_timeout\"}\n", kind, index);
+			return false;
+		}
+		if (k_uptime_get() >= next_notice) {
+			printk("GEOLOGKIT_MOTION_CAL {\"event\":\"button_wait\",\"index\":%u}\n", index);
+			next_notice += 10000;
+		}
+		k_msleep(20);
 	}
-	/* Ignore a mechanical bounce; the capture remains outside the GPIO callback. */
-	k_msleep(30);
-	if (gpio_pin_get_dt(&workflow_button) != 0) {
-		printk("GEOLOGKIT_MOTION_CAL {\"event\":\"step_skipped\",\"kind\":\"%s\","
-		       "\"index\":%u,\"reason\":\"button_bounce\"}\n", kind, index);
-		return false;
+	printk("GEOLOGKIT_MOTION_CAL {\"event\":\"button_received\",\"index\":%u}\n", index);
+	/* Capture after a debounced release so a normal press does not skip the
+	 * step or disturb the stationary acceleration measurement. */
+	int64_t release_deadline = k_uptime_get() + 3000;
+	while (k_uptime_get() < release_deadline) {
+		if (gpio_pin_get_dt(&workflow_button) == 0) {
+			k_msleep(30);
+			if (gpio_pin_get_dt(&workflow_button) == 0) {
+				k_sem_reset(&workflow_button_press);
+				/* Give the user time to remove their finger. */
+				k_msleep(300);
+				return true;
+			}
+		}
+		k_msleep(10);
 	}
-	return true;
+	printk("GEOLOGKIT_MOTION_CAL {\"event\":\"step_skipped\",\"kind\":\"%s\","
+	       "\"index\":%u,\"reason\":\"button_release_timeout\"}\n", kind, index);
+	return false;
 }
 
 static void workflow_capture(const char *kind, unsigned int index, uint32_t duration_ms,
@@ -190,6 +213,7 @@ static void workflow_capture(const char *kind, unsigned int index, uint32_t dura
 #if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE)
 	uint64_t capture_id = ((uint64_t)sys_rand32_get() << 32) | sys_rand32_get();
 	if (capture_id == 0u) capture_id = start_ms | 1u;
+	printk("GEOLOGKIT_MOTION_CAL {\"event\":\"capture_prepare\",\"index\":%u}\n", index);
 	int capture_rc = gl_motion_capture_begin(capture_id);
 	capture_stage_active = capture_rc == 0;
 	capture_stage_error = capture_rc;
@@ -408,6 +432,10 @@ static void probe_thread(void *a, void *b, void *c)
 	int capture_store_rc = gl_motion_capture_store_init();
 	printk("GEOLOGKIT_MOTION_CAL {\"event\":\"capture_store_ready\",\"result\":%d}\n",
 	       capture_store_rc);
+#if defined(CONFIG_GEOLOGKIT_MOTION_CAPTURE_RECOVERY_ONLY)
+	gl_motion_capture_usb_service();
+	return;
+#endif
 #endif
 	struct sensor_value odr_25hz = {.val1 = 25, .val2 = 0};
 	struct sensor_value odr_6_25hz = {.val1 = 6, .val2 = 250000};
@@ -504,7 +532,7 @@ static void probe_thread(void *a, void *b, void *c)
 }
 
 #if defined(CONFIG_GEOLOGKIT_MOTION_CALIBRATION_WORKFLOW)
-K_THREAD_DEFINE(geologkit_motion_probe_id, 4096, probe_thread, NULL, NULL, NULL,
+K_THREAD_DEFINE(geologkit_motion_probe_id, 12288, probe_thread, NULL, NULL, NULL,
 		K_PRIO_PREEMPT(8), 0, 0);
 #else
 K_THREAD_DEFINE(geologkit_motion_probe_id, 3072, probe_thread, NULL, NULL, NULL,
