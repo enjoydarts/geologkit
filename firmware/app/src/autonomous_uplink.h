@@ -15,7 +15,8 @@ int gl_autonomous_enqueue(uint64_t boot_nonce, uint32_t first_sequence,
 void gl_autonomous_observation(gl_observation_time *time, char run_id[GL_AUTONOMOUS_RUN_ID_SIZE]);
 void gl_autonomous_queue_health(gl_health *health);
 /* The optional power policy can suspend new uplinks while preserving the queue. */
-void gl_autonomous_set_power_policy(uint32_t upload_interval_seconds, bool upload_allowed);
+void gl_autonomous_set_power_policy(uint32_t upload_interval_seconds, bool upload_allowed,
+                                    bool usb_powered);
 /* Feed the latest GNSS observation into the optional ground-fix decision. */
 void gl_autonomous_note_gnss_result(bool valid);
 bool gl_autonomous_take_groundfix(gl_location *location);

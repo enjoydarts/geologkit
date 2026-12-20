@@ -144,7 +144,8 @@ static void power_apply_policy(gl_health *health)
     if (gl_power_policy_update(&power_policy_state, &input, &next) != 0) return;
     power_policy = next;
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
-    gl_autonomous_set_power_policy(power_policy.upload_interval_s, power_policy.upload_allowed);
+    gl_autonomous_set_power_policy(power_policy.upload_interval_s, power_policy.upload_allowed,
+        health->power.enabled && strcmp(health->power.power_source, "usb") == 0);
 #endif
     health->power.requested_mode = power_policy.requested_mode;
     health->power.effective_mode = power_policy.effective_mode;

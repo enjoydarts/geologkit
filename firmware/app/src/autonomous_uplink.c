@@ -61,6 +61,9 @@
 #define UPLOAD_RECORD_MAX (UPLOAD_BATCH_MAX * GL_TQ_RECORD_IDS_MAX)
 #define UPLOAD_METADATA_RESERVE 256u
 #define UPLOAD_OPERATION_BUDGET_MS 120000u
+#define USB_CATCHUP_QUEUE_THRESHOLD 30u
+#define USB_CATCHUP_REQUEST_MAX 12u
+#define USB_CATCHUP_WINDOW_MS 120000u
 #define EPOCH_2020_MS INT64_C(1577836800000)
 
 static struct gl_telemetry_queue queue, trial_queue;
@@ -77,6 +80,7 @@ static bool queue_ready, trial_queue_ready;
 static atomic_t modem_ready;
 static atomic_t power_upload_interval = ATOMIC_INIT(UPLOAD_INTERVAL_SECONDS);
 static atomic_t power_upload_allowed = ATOMIC_INIT(1);
+static atomic_t usb_powered = ATOMIC_INIT(0);
 #if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
 static atomic_t gnss_needs_fallback;
 static bool location_fallback_ready;
@@ -115,11 +119,13 @@ bool gl_autonomous_modem_ready(void)
     return atomic_get(&modem_ready) != 0;
 }
 
-void gl_autonomous_set_power_policy(uint32_t upload_interval_seconds, bool upload_allowed)
+void gl_autonomous_set_power_policy(uint32_t upload_interval_seconds, bool upload_allowed,
+                                    bool usb)
 {
     if (upload_interval_seconds >= 60U && upload_interval_seconds <= 3600U)
         atomic_set(&power_upload_interval, (atomic_val_t)upload_interval_seconds);
     atomic_set(&power_upload_allowed, upload_allowed ? 1 : 0);
+    atomic_set(&usb_powered, usb ? 1 : 0);
 }
 
 void gl_autonomous_note_gnss_result(bool valid)
@@ -337,7 +343,8 @@ static int peek_next(const struct gl_provision_snapshot *provision)
     return gl_telemetry_queue_peek(&queue, &pending_batch);
 }
 
-static int upload_one(const struct gl_provision_snapshot *provision, bool attach)
+static int upload_one(const struct gl_provision_snapshot *provision, bool attach,
+                      uint32_t operation_budget)
 {
     if (!atomic_get(&power_upload_allowed)) return -EAGAIN;
     size_t upload_len;
@@ -345,7 +352,6 @@ static int upload_one(const struct gl_provision_snapshot *provision, bool attach
     if (rc) return rc;
     printk("GEOLOGKIT_UPLINK {\"status\":\"payload_ready\",\"batches\":%u,\"bytes\":%u}\n",
            (unsigned)upload_batch_count, (unsigned)upload_len);
-    uint32_t operation_budget = UPLOAD_OPERATION_BUDGET_MS;
     if (provision->trial_only) {
         int64_t remaining = provision->trial_deadline_ms - k_uptime_get();
         if (remaining < 1000) return -ETIME;
@@ -742,17 +748,33 @@ static void uplink_worker(void *a, void *b, void *c)
         }
         if (rc) goto stop;
 
-        unsigned limit = provision.trial_only ? 1 : UPLOAD_BURST_MAX;
+        const unsigned normal_limit = provision.trial_only ? 1 : UPLOAD_BURST_MAX;
+        unsigned limit = normal_limit;
+        if (!provision.trial_only && atomic_get(&usb_powered)) {
+            size_t queued = 0;
+            if (gl_telemetry_queue_count(&queue, &queued) == 0 && queued >= USB_CATCHUP_QUEUE_THRESHOLD) {
+                limit = USB_CATCHUP_REQUEST_MAX;
+                printk("GEOLOGKIT_UPLINK {\"status\":\"usb_catchup\",\"queued\":%u,\"max_requests\":%u}\n",
+                       (unsigned)queued, limit);
+            }
+        }
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED)
         gl_status_led_set_condition(GL_STATUS_LED_SENDING, true);
 #endif
         int http_status = 0;
         uint32_t retry_after = 0;
+        const int64_t dispatch_deadline = k_uptime_get() + USB_CATCHUP_WINDOW_MS;
         for (unsigned sent = 0; sent < limit; ++sent) {
             if (!gl_provision_is_started() || !atomic_get(&power_upload_allowed)) break;
+            uint32_t operation_budget = UPLOAD_OPERATION_BUDGET_MS;
+            if (sent >= normal_limit) {
+                int64_t remaining = dispatch_deadline - k_uptime_get();
+                if (!atomic_get(&usb_powered) || remaining < 1000) break;
+                if (remaining < operation_budget) operation_budget = (uint32_t)remaining;
+            }
             memset(&response, 0, sizeof(response));
             printk("GEOLOGKIT_UPLINK {\"status\":\"upload_begin\"}\n");
-            rc = upload_one(&provision, sent == 0);
+            rc = upload_one(&provision, sent == 0, operation_budget);
             http_status = response.http_status;
             retry_after = response.retry_after_s;
             if (rc) break;
