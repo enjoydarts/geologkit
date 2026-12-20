@@ -30,35 +30,48 @@
       : '時刻不明';
   let addressBusy = $state(false);
   let addressRecordId = $state('');
-  let address = $state<{ formatted: string; uncertainty: number } | null>(null);
+  type AddressProvider = 'heartrails' | 'nrf-cloud';
+  let addressProvider = $state<AddressProvider>('heartrails');
+  let address = $state<{ formatted: string; uncertainty: number; postal_code?: string } | null>(
+    null,
+  );
   let addressStatus = $state('');
-  let addressRequery = $state(false);
+  let addressRequeries = $state<Record<AddressProvider, boolean>>({
+    heartrails: false,
+    'nrf-cloud': false,
+  });
   const addressEligible = $derived(
     lastGood?.status === 'ok' &&
       ['gnss', 'wifi', 'groundfix'].includes(lastGood.method) &&
       typeof lastGood.accuracy_m === 'number' &&
       lastGood.accuracy_m <= 50 &&
-      lastGoodRecord?.observed_at_ms != null,
+      lastGoodRecord?.observed_at_ms != null &&
+      ['gnss', 'network'].includes(lastGoodRecord?.time_quality) &&
+      !lastGoodRecord?.test_run_id,
   );
 
-  async function lookupAddress() {
+  async function lookupAddress(provider: AddressProvider) {
     const deviceId = data.device?.id;
     const recordId = lastGoodRecord?.id;
     if (!deviceId || !recordId || !addressEligible || addressBusy) return;
-    const requery = addressRecordId === recordId && addressRequery;
-    if (
-      !window.confirm(
-        'この測位点の座標をnRF Cloudへ送信して、住所を取得します。リクエストが課金対象になる場合があります。続けますか？',
-      )
-    )
-      return;
+    const japanese = provider === 'heartrails';
+    const providerName = japanese ? 'HeartRails Geo API' : 'nRF Cloud';
+    const requery = addressRecordId === recordId && addressRequeries[provider];
+    const confirmation = japanese
+      ? 'この測位点の座標をHeartRails Geo APIへ送信して、日本語の町域を取得します。続けますか？'
+      : 'この測位点の座標をnRF Cloudへ送信して、住所を取得します。リクエストが課金対象になる場合があります。続けますか？';
+    if (!window.confirm(confirmation)) return;
+    if (addressRecordId !== recordId) {
+      addressRequeries = { heartrails: false, 'nrf-cloud': false };
+    }
+    addressProvider = provider;
     addressBusy = true;
     addressRecordId = recordId;
     address = null;
     addressStatus = '';
     try {
       const response = await fetch(
-        `/api/devices/${encodeURIComponent(deviceId)}/locations/${encodeURIComponent(recordId)}/reverse-geocode`,
+        `/api/devices/${encodeURIComponent(deviceId)}/locations/${encodeURIComponent(recordId)}/${japanese ? 'reverse-geocode-japanese' : 'reverse-geocode'}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -68,7 +81,7 @@
       const result = await response.json();
       if (response.ok && result.status === 'ok') {
         address = result.address;
-        addressRequery = true;
+        addressRequeries[provider] = true;
       } else {
         const code = result.code ?? result.status;
         const messages: Record<string, string> = {
@@ -78,38 +91,51 @@
           request_pending:
             '前回の取得結果が確定していません。2分以上経過した場合は明示的に再取得できます。',
           not_found: '住所を特定できませんでした。',
+          unsupported_region: '日本国内の測位点が対象です。',
+          outside_japan: '日本国内の測位点が対象です。',
+          already_processed: '取得履歴があります。もう一度押すと再取得できます。',
+          provider_unavailable: 'HeartRails Geo APIとの通信に失敗しました。',
+          location_accuracy_insufficient: '時刻同期済みで精度50m以内の測位点が対象です。',
+          rate_limited: '少し時間を空けて再取得してください。',
+          duplicate_request: 'このリクエストは処理済みです。再取得してください。',
           unauthorized: 'nRF Cloudへの認証を確認してください。',
           uncertain: '住所取得の結果が不明です。',
         };
         const reasons: Record<string, string> = {
-          provider_http_error: `nRF CloudのHTTP応答に問題があります（${result.http_status ?? '不明'}）。`,
-          provider_response_invalid: 'nRF Cloudの応答形式を確認できませんでした。',
-          provider_response_too_large: 'nRF Cloudの応答が大きすぎました。',
-          provider_redirect: 'nRF Cloudから未確認の接続先へのリダイレクトが返されました。',
-          timeout: 'nRF Cloudからの応答が時間内に届きませんでした。',
-          transport_error: 'nRF Cloudへの通信に失敗しました。',
+          provider_http_error: `${providerName}のHTTP応答に問題があります（${result.http_status ?? '不明'}）。`,
+          provider_response_invalid: `${providerName}の応答形式を確認できませんでした。`,
+          provider_response_too_large: `${providerName}の応答が大きすぎました。`,
+          provider_redirect: `${providerName}から未確認の接続先へのリダイレクトが返されました。`,
+          timeout: `${providerName}からの応答が時間内に届きませんでした。`,
+          transport_error: `${providerName}への通信に失敗しました。`,
         };
         const transportReasons: Record<string, string> = {
           runtime: 'WorkerのAPI接続処理に問題があります。',
           invalid_header: 'OATの入力形式を確認してください。',
-          tls: 'nRF Cloudとの暗号化通信に失敗しました。',
-          response_stream: 'nRF Cloudの応答の読み取りに失敗しました。',
+          tls: `${providerName}との暗号化通信に失敗しました。`,
+          response_stream: `${providerName}の応答の読み取りに失敗しました。`,
         };
         addressStatus =
           transportReasons[result.transport_kind] ??
           reasons[result.reason] ??
           messages[code] ??
           '住所を取得できませんでした。';
-        addressRequery = [
+        addressRequeries[provider] = [
           'requery_required',
           'request_pending',
           'not_found',
           'uncertain',
           'unauthorized',
+          'duplicate_request',
+          'already_processed',
+          'provider_unavailable',
         ].includes(code);
       }
     } catch {
-      addressStatus = '通信結果が不明です。利用履歴を確認してください。';
+      addressStatus = japanese
+        ? '通信結果が不明です。少し時間を空けて再取得してください。'
+        : '通信結果が不明です。利用履歴を確認してください。';
+      addressRequeries[provider] = true;
     } finally {
       addressBusy = false;
     }
@@ -188,22 +214,51 @@
     </div>
     {#if lastGood?.status === 'ok'}
       <div class="address-lookup">
-        <button class="outline" disabled={!addressEligible || addressBusy} onclick={lookupAddress}>
-          {addressBusy
-            ? '取得中…'
-            : addressRecordId === lastGoodRecord?.id && addressRequery
-              ? '住所を再取得'
-              : '住所を取得'}
-        </button>
+        <div class="address-actions">
+          <button
+            class="outline"
+            disabled={!addressEligible || addressBusy}
+            onclick={() => lookupAddress('heartrails')}
+          >
+            {addressBusy && addressProvider === 'heartrails'
+              ? '取得中…'
+              : addressRecordId === lastGoodRecord?.id && addressRequeries.heartrails
+                ? '日本語住所を再取得'
+                : '日本語住所を取得'}
+          </button>
+          <button
+            class="outline"
+            disabled={!addressEligible || addressBusy}
+            onclick={() => lookupAddress('nrf-cloud')}
+          >
+            {addressBusy && addressProvider === 'nrf-cloud' ? '取得中…' : 'nRF Cloudで取得'}
+          </button>
+        </div>
         {#if !addressEligible}<small class="muted">精度50m以内の測位点が対象です。</small>{/if}
         {#if addressRecordId === lastGoodRecord?.id && address}
-          <p>
-            {address.formatted}
-            <small class="muted">住所候補までの距離 {Math.round(address.uncertainty)}m</small>
-          </p>
+          <div class="address-result">
+            <strong>{address.formatted}</strong>
+            {#if addressProvider === 'heartrails'}
+              <small class="muted">
+                町域・施設候補 · 代表地点まで約{Math.round(address.uncertainty)}m ·
+                <a href="https://geoapi.heartrails.com/" target="_blank" rel="noreferrer">
+                  HeartRails Geo API
+                </a>
+              </small>
+            {:else}
+              <small class="muted">
+                住所候補までの距離 {Math.round(address.uncertainty)}m · nRF Cloud
+              </small>
+            {/if}
+          </div>
         {:else if addressRecordId === lastGoodRecord?.id && addressStatus}
           <p role="status" class="muted">{addressStatus}</p>
         {/if}
+        <small class="muted">
+          出典：<a href="https://nlftp.mlit.go.jp/isj/" target="_blank" rel="noreferrer">
+            「位置参照情報ダウンロードサービス」（国土交通省）
+          </a>を加工して作成
+        </small>
       </div>
     {/if}
   </section>
@@ -376,6 +431,24 @@
     color: var(--glk-text, inherit);
     overflow-wrap: anywhere;
   }
+  .address-lookup {
+    display: grid;
+    gap: 10px;
+    margin-top: 16px;
+  }
+  .address-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .address-result {
+    display: grid;
+    gap: 4px;
+    overflow-wrap: anywhere;
+  }
+  .address-lookup p {
+    margin: 0;
+  }
   .coordinates {
     grid-column: 1/-1;
   }
@@ -546,6 +619,24 @@
     }
     .fix-summary {
       grid-template-columns: 1fr;
+    }
+    .address-lookup {
+      display: grid;
+      gap: 10px;
+      margin-top: 16px;
+    }
+    .address-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .address-result {
+      display: grid;
+      gap: 4px;
+      overflow-wrap: anywhere;
+    }
+    .address-lookup p {
+      margin: 0;
     }
     .coordinates {
       grid-column: auto;

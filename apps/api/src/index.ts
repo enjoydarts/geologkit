@@ -16,6 +16,7 @@ import {
 import { routeRecoveryRoutes } from './route-recovery-routes';
 import { archiveRoutes } from './archive-routes';
 import { firmwareReleaseRoutes } from './firmware-releases';
+import { japaneseReverseGeocodeRoutes } from './reverse-geocode-japanese';
 
 export type Env = {
   DB: D1Database;
@@ -449,4 +450,5 @@ app.route('/', nrfCloudC2cRoutes);
 app.route('/', invoiceRoutes);
 app.route('/', passkeyOwnerRoutes);
 app.route('/', firmwareReleaseRoutes);
+app.route('/', japaneseReverseGeocodeRoutes);
 export default app;
