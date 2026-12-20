@@ -53,6 +53,23 @@ describe('SoracomProvider', () => {
     });
     expect(JSON.stringify(s.init)).not.toContain('secret');
   });
+  it('calls the default Workers fetch with its global receiver', async () => {
+    const calls: string[] = [];
+    const receiverFetch = function (this: unknown, input: RequestInfo | URL) {
+      expect(this).toBe(globalThis);
+      const url = new URL(String(input));
+      calls.push(url.pathname);
+      return Promise.resolve(url.pathname === '/v1/auth' ? auth() : response([]));
+    } as typeof fetch;
+    vi.stubGlobal('fetch', receiverFetch);
+    try {
+      const provider = createSoracomProvider({ authKeyId: 'id', authKey: 'key', now: () => now });
+      await provider.getDaily('sim', DAY, DAY * 2);
+      expect(calls).toEqual(['/v1/auth', '/v1/stats/air/sims/sim']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('sums speed classes once, accepts explicit zero, and keeps omitted days missing', async () => {
     const f = fixture((url) =>
       url.pathname === '/v1/auth'

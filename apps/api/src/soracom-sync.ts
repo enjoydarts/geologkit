@@ -237,7 +237,7 @@ async function syncLine(
 
 export async function syncSoracomUsage(
   env: SoracomSyncEnv,
-  dependencies: { clock?: Clock; provider?: SoracomDailyProvider } = {},
+  dependencies: { clock?: Clock; provider?: SoracomDailyProvider; initialOnly?: boolean } = {},
 ) {
   const config = parseSoracomConfig(env);
   if (!config.enabled) return { status: 'disabled', synced: 0, failed: 0 };
@@ -251,9 +251,35 @@ export async function syncSoracomUsage(
     now = clock();
   const month = monthBounds(undefined, now),
     prior = monthBounds(undefined, month.from - 1);
-  const lines = config.lines.filter((line) =>
+  let lines = config.lines.filter((line) =>
     line.assignments.some((a) => a.from_ms < month.to && (a.to_ms ?? Infinity) > prior.from),
   );
+  if (dependencies.initialOnly) {
+    // The quarter-hour cron is a bootstrap retry only. Once a line has ever
+    // synced successfully, leave it to the regular hourly reconciliation.
+    const pending: typeof lines = [];
+    for (const line of lines) {
+      const state = await env.DB.prepare(
+        'SELECT last_success_ms,last_error,lease_until_ms FROM soracom_sync_state WHERE line_key=?',
+      )
+        .bind(line.line_key)
+        .first<{
+          last_success_ms: number | null;
+          last_error: string | null;
+          lease_until_ms: number | null;
+        }>();
+      if (
+        !state ||
+        (state.last_success_ms === null &&
+          (state.last_error === null ||
+            state.last_error === 'provider_unavailable' ||
+            state.last_error === 'rate_limited') &&
+          (state.lease_until_ms === null || state.lease_until_ms <= now))
+      )
+        pending.push(line);
+    }
+    lines = pending;
+  }
   let synced = 0,
     failures = 0;
   for (const line of lines) {

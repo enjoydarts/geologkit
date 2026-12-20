@@ -204,7 +204,10 @@ function mcpPath(path: string) {
 export default {
   async scheduled(event: ScheduledController, env: Env) {
     if (event.cron === '10 * * * *') await syncSoracomUsage(env);
-    else await refreshLocationDays(env.DB);
+    else {
+      await refreshLocationDays(env.DB);
+      if (event.cron === '*/15 * * * *') await syncSoracomUsage(env, { initialOnly: true });
+    }
   },
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);

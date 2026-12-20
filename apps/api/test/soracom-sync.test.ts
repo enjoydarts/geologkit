@@ -104,6 +104,49 @@ describe('SORACOM scheduled synchronization', () => {
     await syncSoracomUsage(env, { clock: () => now, provider });
     expect(calls).toBe(2);
   });
+  it('retries only initial transient failures on the quarter-hour bootstrap path', async () => {
+    const { env, sqlite } = setup();
+    let now = monthStart + DAY + 3_600_000;
+    let calls = 0;
+    const provider: SoracomDailyProvider = {
+      async getDaily(_sim, from, to) {
+        calls++;
+        if (calls === 1) throw new SoracomProviderError('provider_unavailable');
+        return fakeRows(from, to, 100);
+      },
+    };
+    await syncSoracomUsage(env, { clock: () => now, provider });
+    expect(sqlite.prepare('SELECT last_error FROM soracom_sync_state').get()).toMatchObject({
+      last_error: 'provider_unavailable',
+    });
+    now += 15 * 60_000;
+    expect(
+      await syncSoracomUsage(env, { clock: () => now, provider, initialOnly: true }),
+    ).toMatchObject({
+      synced: 1,
+    });
+    expect(calls).toBe(2);
+    now += 15 * 60_000;
+    await syncSoracomUsage(env, { clock: () => now, provider, initialOnly: true });
+    expect(calls).toBe(2);
+  });
+  it('does not quarter-hour retry initial authorization failures', async () => {
+    const { env } = setup();
+    let calls = 0;
+    const provider: SoracomDailyProvider = {
+      async getDaily() {
+        calls++;
+        throw new SoracomProviderError('permission_denied');
+      },
+    };
+    await syncSoracomUsage(env, { clock: () => monthStart + DAY, provider });
+    await syncSoracomUsage(env, {
+      clock: () => monthStart + DAY + 15 * 60_000,
+      provider,
+      initialOnly: true,
+    });
+    expect(calls).toBe(1);
+  });
   it('fences concurrent runs and expired leases so an old result cannot overwrite new data', async () => {
     const { env, sqlite } = setup();
     let now = monthStart + DAY + 3600000;

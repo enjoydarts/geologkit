@@ -81,7 +81,11 @@ export class SoracomProvider implements SoracomDailyProvider {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly random: () => number;
   constructor(private readonly options: SoracomProviderOptions) {
-    this.fetcher = options.fetcher ?? fetch;
+    // Keep the Workers runtime receiver when calling its native fetch. Some
+    // runtimes reject `const f = fetch; f(...)` with Illegal invocation.
+    this.fetcher = options.fetcher
+      ? (input, init) => options.fetcher!(input, init)
+      : (input, init) => globalThis.fetch(input, init);
     this.now = options.now ?? Date.now;
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.random = options.random ?? Math.random;
