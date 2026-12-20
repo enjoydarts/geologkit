@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { date, payloadData, point, accurateFix, movementSegments } from './mcp-location';
+import { locationAggregate } from './mcp-location-rollup';
 
 type Db = D1Database;
 type Range = { device_id: string; from: string; to: string };
@@ -245,8 +247,6 @@ const units: Record<string, string> = {
   current_coverage_ratio: 'ratio',
 };
 const epoch = (value: string) => Date.parse(value);
-const date = (value: number | null | undefined) =>
-  value == null ? null : new Date(value).toISOString();
 const decodeCursor = (
   cursor: string | undefined,
   binding: string,
@@ -289,67 +289,7 @@ async function records(db: Db, id: string, from: number, to: number, kind: strin
       payload_json: string;
     }>();
 }
-const payloadData = (row: { payload_json: string }) => {
-  try {
-    return (JSON.parse(row.payload_json) as { data?: Record<string, unknown> }).data ?? {};
-  } catch {
-    return {};
-  }
-};
 const period = (from: number | null, to: number | null) => ({ from: date(from), to: date(to) });
-function point(row: { observed_at_ms: number | null; payload_json: string }) {
-  const d = payloadData(row);
-  return {
-    observed_at: date(row.observed_at_ms),
-    status: typeof d.status === 'string' ? d.status : 'unknown',
-    lat: typeof d.lat === 'number' ? d.lat : null,
-    lon: typeof d.lon === 'number' ? d.lon : null,
-    altitude_m: typeof d.altitude_m === 'number' ? d.altitude_m : null,
-    accuracy_m: typeof d.accuracy_m === 'number' ? d.accuracy_m : null,
-    speed_mps: typeof d.speed_mps === 'number' ? d.speed_mps : null,
-    source: typeof d.method === 'string' ? d.method : null,
-    altitude_reference:
-      d.altitude_datum === 'ellipsoid' || d.altitude_datum === 'orthometric'
-        ? d.altitude_datum
-        : 'unknown',
-    altitude_accuracy_m: typeof d.altitude_accuracy_m === 'number' ? d.altitude_accuracy_m : null,
-  };
-}
-function haversine(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
-  const rad = Math.PI / 180,
-    dLat = (b.lat - a.lat) * rad,
-    dLon = (b.lon - a.lon) * rad;
-  const h =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLon / 2) ** 2;
-  return 6371008.8 * 2 * Math.asin(Math.sqrt(Math.min(1, h)));
-}
-type LocationPoint = ReturnType<typeof point>;
-function accurateFix(p: LocationPoint, gnssOnly = false) {
-  return (
-    p.status === 'ok' &&
-    p.lat !== null &&
-    p.lon !== null &&
-    p.accuracy_m !== null &&
-    p.accuracy_m >= 0 &&
-    p.accuracy_m <= (gnssOnly ? 30 : 100) &&
-    (!gnssOnly || p.source === 'gnss')
-  );
-}
-function movementSegments(points: LocationPoint[]) {
-  const result: { a: LocationPoint; b: LocationPoint; seconds: number; distance: number }[] = [];
-  for (let i = 1; i < points.length; i++) {
-    const a = points[i - 1],
-      b = points[i];
-    if (!accurateFix(a, true) || !accurateFix(b, true)) continue;
-    const seconds = (Date.parse(b.observed_at ?? '') - Date.parse(a.observed_at ?? '')) / 1000;
-    if (!(seconds > 0 && seconds <= 120)) continue;
-    const distance = haversine({ lat: a.lat!, lon: a.lon! }, { lat: b.lat!, lon: b.lon! });
-    if (distance / seconds > 100 || distance > 2000) continue;
-    result.push({ a, b, seconds, distance });
-  }
-  return result;
-}
 
 async function aggregated(
   db: Db,
@@ -589,60 +529,18 @@ export async function executeMcpTool(
   const from = epoch(args.from as string),
     to = epoch(args.to as string);
   if (
+    name === 'get_trip_summary' ||
+    name === 'get_movement_statistics' ||
+    name === 'get_data_quality'
+  ) {
+    return locationAggregate(db, id, from, to, name, args.bucket as 'hour' | 'day' | undefined);
+  }
+  if (
     name === 'get_environment_summary' ||
     name === 'get_network_quality' ||
-    name === 'get_power_summary' ||
-    name === 'get_movement_statistics'
+    name === 'get_power_summary'
   ) {
     const b = args.bucket as 'hour' | 'day';
-    if (name === 'get_movement_statistics') {
-      const rows = await records(db, id, from, to, 'location', 10001);
-      if (rows.results.length > 10000) throw Error('too_many_location_records_narrow_range');
-      const locations = rows.results.map(point);
-      const good = locations.filter((p) => accurateFix(p, true));
-      const out = [] as {
-        bucket_start: string;
-        distance_m: number;
-        moving_seconds: number;
-        stopped_seconds: number;
-        samples: number;
-      }[];
-      const map = new Map<number, { distance: number; moving: number; samples: number }>();
-      for (const segment of movementSegments(locations)) {
-        const t = Date.parse(segment.b.observed_at!);
-        const size = b === 'day' ? 86400000 : 3600000;
-        const key = Math.floor(t / size) * size;
-        const v = map.get(key) ?? { distance: 0, moving: 0, samples: 0 };
-        v.distance += segment.distance;
-        if (segment.distance >= 20) v.moving += segment.seconds;
-        v.samples++;
-        map.set(key, v);
-      }
-      for (const [t, v] of [...map].sort(([a], [b]) => a - b))
-        out.push({
-          bucket_start: date(t)!,
-          distance_m: v.distance,
-          moving_seconds: v.moving,
-          stopped_seconds: null as unknown as number,
-          samples: v.samples,
-        });
-      return {
-        device_id: id,
-        period: period(from, to),
-        data: out,
-        method:
-          'consecutive GNSS points, accuracy <=30m, interval <=120s, plausible speed and distance',
-        missing:
-          good.length < 2
-            ? [{ field: 'movement', reason: 'insufficient_accurate_points' }]
-            : [
-                {
-                  field: 'stopped_seconds',
-                  reason: 'stationary intervals cannot be reliably inferred from sparse telemetry',
-                },
-              ],
-      };
-    }
     const kind =
       name === 'get_power_summary'
         ? 'power'
@@ -739,12 +637,7 @@ export async function executeMcpTool(
       ],
     };
   }
-  if (
-    name === 'get_trip_summary' ||
-    name === 'get_elevation_profile' ||
-    name === 'get_visited_places' ||
-    name === 'get_data_quality'
-  ) {
+  if (name === 'get_elevation_profile' || name === 'get_visited_places') {
     const max = name === 'get_elevation_profile' ? (args.max_points as number) : 10000;
     const rows = await records(
       db,
@@ -830,87 +723,6 @@ export async function executeMcpTool(
                     'requires consecutive GNSS altitude measurements with matching known datum and <=30m accuracy',
                 },
               ]),
-        ],
-      };
-    }
-    if (name === 'get_trip_summary') {
-      let distance = 0,
-        moving = 0,
-        movingDistance = 0;
-      const segments = movementSegments(pts);
-      for (const segment of segments) {
-        distance += segment.distance;
-        if (segment.distance >= 20) {
-          moving += segment.seconds;
-          movingDistance += segment.distance;
-        }
-      }
-      return {
-        device_id: id,
-        period: period(from, to),
-        data: {
-          distance_m: distance,
-          moving_seconds: moving,
-          stopped_seconds: null,
-          average_speed_mps: moving ? movingDistance / moving : null,
-          max_speed_mps: good.some((p) => p.speed_mps !== null)
-            ? Math.max(...good.map((p) => p.speed_mps ?? 0))
-            : null,
-          valid_points: pts.filter((p) => accurateFix(p, true)).length,
-          accepted_segments: segments.length,
-          accuracy_filter_m: 30,
-          method:
-            'consecutive GNSS haversine; accuracy <=30m; interval <=120s; plausible speed and distance',
-        },
-        missing: [
-          {
-            field: 'stopped_seconds',
-            reason: 'stationary intervals cannot be reliably inferred from sparse telemetry',
-          },
-          ...(segments.length === 0
-            ? [{ field: 'trip_metrics', reason: 'no_consecutive_accurate_gnss_segments' }]
-            : []),
-        ],
-      };
-    }
-    if (name === 'get_data_quality') {
-      const total = pts.length,
-        accuracy = pts.filter((p) => p.accuracy_m !== null).map((p) => p.accuracy_m!),
-        delay = rows.results
-          .map((r) => (r.observed_at_ms === null ? null : r.received_at_ms - r.observed_at_ms))
-          .filter((v): v is number => v !== null);
-      return {
-        device_id: id,
-        period: period(from, to),
-        data: {
-          location_records: total,
-          valid_fixes: good.length,
-          missing_fixes: pts.filter((p) => p.status !== 'ok').length,
-          accuracy: {
-            count: accuracy.length,
-            average_m: accuracy.length
-              ? accuracy.reduce((a, b) => a + b, 0) / accuracy.length
-              : null,
-            max_m: accuracy.length ? Math.max(...accuracy) : null,
-          },
-          ingest_delay_seconds: {
-            count: delay.length,
-            average: delay.length ? delay.reduce((a, b) => a + b, 0) / delay.length / 1000 : null,
-          },
-          duplicate_records: null,
-          estimated_ratio: null,
-        },
-        missing: [
-          ...(total ? [] : [{ field: 'location_quality', reason: 'no_location_records' }]),
-          {
-            field: 'duplicate_records',
-            reason: 'deduplicated records are not retained as telemetry',
-          },
-          {
-            field: 'estimated_ratio',
-            reason:
-              'recovered route segments are stored separately; no point-level spatial estimate count',
-          },
         ],
       };
     }

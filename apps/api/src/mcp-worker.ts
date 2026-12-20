@@ -6,6 +6,7 @@ import {
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { readBoundedJson } from './bounded-json';
+import { refreshLocationDays } from './mcp-location-rollup';
 import app, { type Env } from './index';
 import {
   locationScope,
@@ -198,6 +199,9 @@ function mcpPath(path: string) {
 }
 
 export default {
+  async scheduled(_event: ScheduledController, env: Env) {
+    await refreshLocationDays(env.DB);
+  },
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
     if (!oauthEnabled(env))

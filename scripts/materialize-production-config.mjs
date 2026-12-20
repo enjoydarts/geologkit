@@ -80,6 +80,12 @@ for (const item of configurations) {
     fail(`could not read tracked base config for ${item.app}`);
   }
   const production = parseSecret(item.secretName);
+  if (item.app === 'api') {
+    production.triggers = {
+      ...production.triggers,
+      crons: [...new Set([...(production.triggers?.crons ?? []), ...base.triggers.crons])],
+    };
+  }
   if (item.app === 'api' && process.env.GEOLOGKIT_MCP_KV_ID) {
     const id = process.env.GEOLOGKIT_MCP_KV_ID;
     required(/^[0-9a-f]{32}$/i.test(id), 'GEOLOGKIT_MCP_KV_ID must contain a KV namespace ID');

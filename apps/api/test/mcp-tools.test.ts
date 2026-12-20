@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { executeMcpTool, mcpToolOutputSchemas, mcpToolSchemas } from '../src/mcp-tools';
+import { refreshLocationDays } from '../src/mcp-location-rollup';
 
 const device = '00000000-0000-4000-8000-000000000001';
 const other = '00000000-0000-4000-8000-000000000002';
@@ -46,7 +47,7 @@ function fixture() {
       'boot',
       time,
       quality,
-      'digest',
+      'a'.repeat(64),
       JSON.stringify({ data }),
     );
   record(device, 'location', base, {
@@ -75,7 +76,7 @@ function fixture() {
     rsrp_dbm: -95,
     power: { soc_pct: 76, power_source: 'battery', charging_state: 'not_charging' },
   });
-  return { db, record };
+  return { db, record, sqlite };
 }
 
 describe('MCP data tools', () => {
@@ -154,6 +155,130 @@ describe('MCP data tools', () => {
     })) as any;
     expect(result.data.accepted_segments).toBeLessThanOrEqual(1);
     expect(result.data.moving_seconds).toBeLessThanOrEqual(120);
+  });
+
+  it('materializes large exact daily ranges and refreshes a late cross-day fix', async () => {
+    const { db, record, sqlite } = fixture();
+    const day = 86400000;
+    const start = Date.UTC(2026, 1, 1);
+    const position = (lon: number) => ({
+      status: 'ok',
+      method: 'gnss',
+      lat: 35,
+      lon,
+      accuracy_m: 5,
+      speed_mps: 1,
+    });
+    // Over 10,000 records, with a deliberate 60-second segment crossing midnight.
+    sqlite.exec('BEGIN');
+    for (let d = 0; d < 5; d++) {
+      for (let i = 0; i < 2200; i++) {
+        record(device, 'location', start + d * day + i * 30000, position(139 + (i % 2) * 0.0003));
+      }
+    }
+    record(device, 'location', start + day - 30000, position(139.0003));
+    sqlite.exec('COMMIT');
+    const input = {
+      device_id: device,
+      from: new Date(start).toISOString(),
+      to: new Date(start + 5 * day).toISOString(),
+    };
+    await expect(executeMcpTool(db, 'owner', 'get_trip_summary', input)).rejects.toThrow(
+      'location_rollup_pending',
+    );
+    await refreshLocationDays(db, start + 6 * day);
+    await refreshLocationDays(db, start + 6 * day);
+    const quality = (await executeMcpTool(db, 'owner', 'get_data_quality', input)) as any;
+    expect(quality.data).toMatchObject({
+      location_records: 11001,
+      valid_fixes: 11001,
+      missing_fixes: 0,
+      accuracy: { count: 11001, average_m: 5, max_m: 5 },
+    });
+    const trip = (await executeMcpTool(db, 'owner', 'get_trip_summary', input)) as any;
+    expect(trip.data.accepted_segments).toBe(10996);
+    const movement = (await executeMcpTool(db, 'owner', 'get_movement_statistics', {
+      ...input,
+      bucket: 'day',
+    })) as any;
+    expect(movement.data.reduce((sum: number, row: any) => sum + row.samples, 0)).toBe(
+      trip.data.accepted_segments,
+    );
+    expect(movement.data.reduce((sum: number, row: any) => sum + row.distance_m, 0)).toBeCloseTo(
+      trip.data.distance_m,
+      7,
+    );
+    const second = {
+      ...input,
+      from: new Date(start + day).toISOString(),
+      to: new Date(start + 2 * day).toISOString(),
+    };
+    const secondTrip = (await executeMcpTool(db, 'owner', 'get_trip_summary', second)) as any;
+    expect(secondTrip.data.accepted_segments).toBe(2199); // excludes preceding day
+    record(device, 'location', start + day - 15000, { status: 'no_fix', method: 'gnss' });
+    const updated = (await executeMcpTool(db, 'owner', 'get_trip_summary', input)) as any;
+    expect(updated.data.accepted_segments).toBe(trip.data.accepted_segments - 1);
+    const partial = {
+      ...input,
+      from: new Date(start + day - 30000).toISOString(),
+      to: new Date(start + day + 30001).toISOString(),
+    };
+    const partialQuality = (await executeMcpTool(db, 'owner', 'get_data_quality', partial)) as any;
+    expect(partialQuality.data).toMatchObject({
+      location_records: 4,
+      valid_fixes: 3,
+      missing_fixes: 1,
+    });
+    const partialTrip = (await executeMcpTool(db, 'owner', 'get_trip_summary', partial)) as any;
+    expect(partialTrip.data.accepted_segments).toBe(1);
+  });
+
+  it('preserves a computed full-day summary after archival and rejects incomplete raw scans', async () => {
+    const { db, record, sqlite } = fixture();
+    const day = Date.UTC(2026, 0, 1);
+    const input = {
+      device_id: device,
+      from: new Date(day).toISOString(),
+      to: new Date(day + 86400000).toISOString(),
+    };
+    const before = (await executeMcpTool(db, 'owner', 'get_data_quality', input)) as any;
+    expect(before.data.location_records).toBe(2);
+    sqlite
+      .prepare(
+        `INSERT INTO archived_segments(id,owner_id,device_id,day_ms,generation,object_key,sha256,compressed_bytes,uncompressed_bytes,schema_version,record_count,range_start_ms,range_end_ms,input_fingerprint,created_at_ms,verified_at_ms) VALUES('archive','owner',?, ?,1,'archive-key',?,10,10,1,1,?,?, 'fingerprint',?,?)`,
+      )
+      .run(device, day, 'a'.repeat(64), base, base, base, base);
+    sqlite
+      .prepare("INSERT INTO archived_segment_records VALUES ('owner',?,?,?,'archive',?)")
+      .run(device, `location-${base}`, 'a'.repeat(64), base);
+    sqlite
+      .prepare('DELETE FROM telemetry_records WHERE device_id=? AND record_id=?')
+      .run(device, `location-${base}`);
+    expect(((await executeMcpTool(db, 'owner', 'get_data_quality', input)) as any).data).toEqual(
+      before.data,
+    );
+    await expect(
+      executeMcpTool(db, 'owner', 'get_trip_summary', {
+        ...input,
+        from: new Date(base - 1000).toISOString(),
+      }),
+    ).rejects.toThrow('location_archive_restore_required');
+    record(device, 'location', base + 30000, { status: 'no_fix', method: 'gnss' });
+    await expect(executeMcpTool(db, 'owner', 'get_data_quality', input)).rejects.toThrow(
+      'location_archive_restore_required',
+    );
+    sqlite
+      .prepare("INSERT INTO archive_restore_allowlist VALUES ('owner',?,?, 'archive')")
+      .run(device, `location-${base}`);
+    record(device, 'location', base, {
+      status: 'ok',
+      method: 'gnss',
+      accuracy_m: 5,
+      lat: 35,
+      lon: 139,
+    });
+    const restored = (await executeMcpTool(db, 'owner', 'get_data_quality', input)) as any;
+    expect(restored.data).toMatchObject({ location_records: 3, valid_fixes: 2, missing_fixes: 1 });
   });
 
   it('uses telemetry rollups for environment output and marks unavailable terrain explicitly', async () => {
