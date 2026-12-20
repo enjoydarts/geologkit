@@ -31,3 +31,23 @@ export function originIsValid(event: RequestEvent) {
   const origin = event.request.headers.get('origin');
   return origin === null || origin === event.url.origin;
 }
+
+// Call the owner API with the original browser request context. Server actions
+// use this directly so the Access assertion, Passkey cookie and verified origin
+// survive the Cloudflare service-binding boundary.
+export async function ownerApiFetch(event: RequestEvent, path: string, init: RequestInit = {}) {
+  if (!path.startsWith('/api/')) throw Error('Invalid owner API path');
+  const method = init.method ?? 'GET';
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !originIsValid(event))
+    return Response.json({ code: 'invalid_origin' }, { status: 403 });
+  const headers = apiHeaders(event, new Headers(init.headers));
+  const local = localApi(event);
+  const binding = event.platform?.env?.API as { fetch: typeof fetch } | undefined;
+  if (local) return event.fetch(new URL(path, local.url), { ...init, method, headers });
+  if (binding)
+    return binding.fetch(new Request(`https://geologkit-api${path}`, { ...init, method, headers }));
+  return Response.json(
+    { error: { code: 'API_UNAVAILABLE', message: 'API binding is not configured' } },
+    { status: 503, headers: { 'cache-control': 'private, no-store' } },
+  );
+}

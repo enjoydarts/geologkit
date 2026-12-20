@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { enhance } from '$app/forms';
   let { data, form } = $props();
 </script>
 
@@ -21,7 +22,17 @@
     {#if data.consent.loopback}
       <p>この接続先はローカルアプリです。端末で動作するクライアントを確認してください。</p>
     {/if}
-    <form method="POST">
+    <form
+      method="POST"
+      use:enhance={() =>
+        async ({ result, update }) => {
+          if (result.type === 'redirect') {
+            window.location.assign(result.location);
+            return;
+          }
+          await update();
+        }}
+    >
       <input type="hidden" name="intent" value={data.consent.intent} />
       <p>許可すると、所有デバイスの状態・集計を読み取れます。</p>
       {#if data.consent.scopes.includes('geologkit:location')}

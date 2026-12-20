@@ -10,7 +10,8 @@
     "test": "node --experimental-strip-types --test src/lib/map-focus.test.mjs src/lib/motion.test.mjs src/lib/power-simulation.test.mjs src/lib/track.test.mjs src/lib/gsi-terrain.test.mjs src/lib/geoid.test.mjs",
     "lint": "prettier --check .",
     "typecheck": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-    "test:browser": "node scripts/copy-cesium-assets.mjs && node scripts/3d-browser.test.mjs"
+    "test:browser": "node scripts/copy-cesium-assets.mjs && node scripts/3d-browser.test.mjs",
+    "test:mcp-browser": "node scripts/mcp-consent-browser.test.mjs"
   },
   "dependencies": {
     "@cesium/engine": "26.7.0",

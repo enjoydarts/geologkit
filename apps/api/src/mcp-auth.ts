@@ -87,19 +87,46 @@ const approval = z.strictObject({
   precise_location: z.boolean(),
 });
 
+async function auditConsent(env: Env, owner: string, outcome: string, started: number) {
+  // Fixed outcome codes only; never log authorization URLs, tokens or intent data.
+  await env.DB.prepare(
+    'INSERT INTO mcp_audit(id,owner_id,client_id,tool,outcome,duration_ms,created_at_ms) VALUES(?,?,?,?,?,?,?)',
+  )
+    .bind(
+      crypto.randomUUID(),
+      owner,
+      null,
+      'oauth_consent',
+      outcome,
+      Math.max(0, Date.now() - started),
+      started,
+    )
+    .run()
+    .catch(() => undefined);
+}
+
 mcpAuthRoutes.post('/api/mcp/consent', async (c) => {
   if (!oauthEnabled(c.env)) return c.json({ code: 'mcp_unavailable' }, 503);
-  if (c.req.header('X-GeoLogKit-Origin') !== mcpAppOrigin(c.env))
-    return c.json({ code: 'invalid_origin' }, 403);
-  const data = approval.safeParse(await c.req.json().catch(() => null));
-  if (!data.success) return c.json({ code: 'invalid_request' }, 400);
+  const started = Date.now();
   const owner = c.get('ownerId');
+  if (c.req.header('X-GeoLogKit-Origin') !== mcpAppOrigin(c.env)) {
+    await auditConsent(c.env, owner, 'invalid_origin', started);
+    return c.json({ code: 'invalid_origin' }, 403);
+  }
+  const data = approval.safeParse(await c.req.json().catch(() => null));
+  if (!data.success) {
+    await auditConsent(c.env, owner, 'invalid_request', started);
+    return c.json({ code: 'invalid_request' }, 400);
+  }
   const row = await c.env.DB.prepare(
     'DELETE FROM mcp_consent_intents WHERE id=? AND owner_id=? AND expires_at_ms>? RETURNING request_query',
   )
     .bind(data.data.intent, owner, Date.now())
     .first<{ request_query: string }>();
-  if (!row) return c.json({ code: 'invalid_request' }, 400);
+  if (!row) {
+    await auditConsent(c.env, owner, 'expired_intent', started);
+    return c.json({ code: 'expired_intent' }, 400);
+  }
   try {
     const request = await parse(c.env, row.request_query);
     if (!data.data.allow) {
@@ -107,6 +134,7 @@ mcpAuthRoutes.post('/api/mcp/consent', async (c) => {
       target.searchParams.set('error', 'access_denied');
       if (request.state) target.searchParams.set('state', request.state);
       if (request.issuer) target.searchParams.set('iss', request.issuer);
+      await auditConsent(c.env, owner, 'denied', started);
       return c.json({ redirect: target.href });
     }
     const scope = [readScope];
@@ -119,8 +147,10 @@ mcpAuthRoutes.post('/api/mcp/consent', async (c) => {
       scope,
       props: { ownerId: owner },
     });
+    await auditConsent(c.env, owner, 'allowed', started);
     return c.json({ redirect: redirectTo });
   } catch {
-    return c.json({ code: 'invalid_request' }, 400);
+    await auditConsent(c.env, owner, 'authorization_failed', started);
+    return c.json({ code: 'authorization_failed' }, 400);
   }
 });

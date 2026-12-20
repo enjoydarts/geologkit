@@ -1,5 +1,5 @@
 import type { RequestHandler } from './$types';
-import { apiHeaders, localApi, originIsValid } from '$lib/server/api';
+import { ownerApiFetch, originIsValid } from '$lib/server/api';
 async function boundedBody(request: Request, max: number) {
   if (Number(request.headers.get('content-length') ?? 0) > max) throw new RangeError();
   const reader = request.body?.getReader();
@@ -25,11 +25,10 @@ async function boundedBody(request: Request, max: number) {
   }
 }
 const proxy: RequestHandler = async (event) => {
-  const { request, params, platform, fetch, url } = event;
+  const { request, params, url } = event;
   if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && !originIsValid(event))
     return new Response('Forbidden', { status: 403 });
   const path = `/api/${params.path}${url.search}`;
-  const headers = apiHeaders(event, request.headers);
   let body: string | undefined;
   try {
     body = ['GET', 'HEAD'].includes(request.method)
@@ -38,25 +37,11 @@ const proxy: RequestHandler = async (event) => {
   } catch {
     return new Response('Request body invalid or too large', { status: 413 });
   }
-  const local = localApi(event);
-  const binding = platform?.env?.API as { fetch: typeof fetch } | undefined;
-  let upstream: Response;
-  if (local)
-    upstream = await fetch(new URL(path, local.url), { method: request.method, headers, body });
-  else if (binding)
-    upstream = await binding.fetch(
-      new Request(`https://geologkit-api${path}`, { method: request.method, headers, body }),
-    );
-  else
-    return new Response(
-      JSON.stringify({
-        error: { code: 'API_UNAVAILABLE', message: 'API binding is not configured' },
-      }),
-      {
-        status: 503,
-        headers: { 'content-type': 'application/json', 'cache-control': 'private, no-store' },
-      },
-    );
+  const upstream = await ownerApiFetch(event, path, {
+    method: request.method,
+    headers: request.headers,
+    body,
+  });
   const responseHeaders = new Headers(upstream.headers);
   responseHeaders.set('cache-control', 'private, no-store');
   return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });

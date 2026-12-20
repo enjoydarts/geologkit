@@ -2,7 +2,6 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomBytes } from 'node:crypto';
-import { getOAuthApi } from '@cloudflare/workers-oauth-provider';
 import { describe, expect, it } from 'vitest';
 import { mcpToolSchemas, type McpToolName } from '../src/mcp-tools';
 
@@ -101,28 +100,12 @@ function fixture() {
     MCP_APP_ORIGIN: appOrigin,
     OAUTH_KV,
   };
-  const oauthOptions = {
-    apiRoute: '/mcp',
-    apiHandler: { fetch: async () => new Response('not used') },
-    defaultHandler: { fetch: async () => new Response('not used') },
-    authorizeEndpoint: apiOrigin + '/oauth/authorize',
-    tokenEndpoint: apiOrigin + '/oauth/token',
-    clientRegistrationEndpoint: apiOrigin + '/oauth/register',
-    scopesSupported: ['geologkit:read', 'geologkit:location'],
-    requiredScopes: ['geologkit:read'],
-    resourceMetadata: {
-      resource: apiOrigin + '/mcp',
-      authorization_servers: [apiOrigin],
-      resource_name: 'GeoLogKit',
-    },
-    accessTokenTTL: 3600,
-    refreshTokenTTL: 30 * 86400,
-  };
-  env.OAUTH_PROVIDER = getOAuthApi(oauthOptions as any, env as any) as any;
   const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
   const request = (path: string, init: RequestInit = {}) =>
     mcpWorker.fetch(new Request(apiOrigin + path, init), env as any, ctx);
-  return { sqlite, env, request, kvValues };
+  const ownerRequest = (path: string, init: RequestInit = {}) =>
+    mcpWorker.fetch(new Request('https://geologkit-api' + path, init), env as any, ctx);
+  return { sqlite, env, request, ownerRequest, kvValues };
 }
 
 function pkce() {
@@ -155,13 +138,13 @@ async function authorize(f: ReturnType<typeof fixture>, precise = true) {
   });
   const authorization = await f.request('/oauth/authorize?' + params.toString());
   expect(authorization.status).toBe(303);
-  const consent = await f.request('/api/mcp/consent?' + params.toString(), {
+  const consent = await f.ownerRequest('/api/mcp/consent?' + params.toString(), {
     headers: { Authorization: 'Bearer owner-test-token' },
   });
   expect(consent.status).toBe(200);
   const pending = (await consent.json()) as { intent: string; scopes: string[] };
   expect(pending.scopes).toContain('geologkit:read');
-  const approval = await f.request('/api/mcp/consent', {
+  const approval = await f.ownerRequest('/api/mcp/consent', {
     method: 'POST',
     headers: {
       Authorization: 'Bearer owner-test-token',
