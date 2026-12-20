@@ -7,22 +7,31 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
     const device =
       devices.find((item: { id: string }) => item.id === url.searchParams.get('device')) ??
       devices[0];
-    if (!device) return { device: null, enabled: false, latest: null, summaries: [], events: [] };
+    if (!device)
+      return { device: null, enabled: false, latest: null, summaries: [], events: [], days: 7 };
     const devicePath = `/api/devices/${encodeURIComponent(device.id)}`;
     const capabilityResponse = await fetch(`${devicePath}/capabilities`);
     const capability = capabilityResponse.ok ? await capabilityResponse.json() : null;
     const enabled = capability?.motion_telemetry_enabled === true;
-    if (!enabled) return { device, enabled, latest: null, summaries: [], events: [] };
+    if (!enabled) return { device, enabled, latest: null, summaries: [], events: [], days: 7 };
     const now = Date.now();
+    const days = url.searchParams.get('days') === '30' ? 30 : 7;
     const query = new URLSearchParams({
+      from: String(now - days * 86400000),
+      to: String(now),
+      limit: '1000',
+      order: 'desc',
+    });
+    const eventQuery = new URLSearchParams({
       from: String(now - 7 * 86400000),
       to: String(now),
-      limit: '100',
+      limit: '1000',
+      order: 'desc',
     });
     const [latestResponse, summaryResponse, eventsResponse, unknownResponse] = await Promise.all([
       fetch(`${devicePath}/summary`),
       fetch(`${devicePath}/motion?${query}`),
-      fetch(`${devicePath}/motion/events?${query}`),
+      fetch(`${devicePath}/motion/events?${eventQuery}`),
       fetch(`${devicePath}/unknown-time?kind=motion_summary`),
     ]);
     const latest = latestResponse.ok ? ((await latestResponse.json()).motion ?? null) : null;
@@ -40,9 +49,10 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
       latest,
       summaries,
       events,
+      days,
       unsynced,
     };
   } catch {
-    return { device: null, enabled: false, latest: null, summaries: [], events: [] };
+    return { device: null, enabled: false, latest: null, summaries: [], events: [], days: 7 };
   }
 };

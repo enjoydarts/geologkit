@@ -5,7 +5,13 @@
     rows = [],
     metric = 'temperature_c',
     unit = '°C',
-  }: { rows: Row[]; metric: string; unit: string } = $props();
+    series: seriesInput,
+  }: {
+    rows: Row[];
+    metric: string;
+    unit: string;
+    series?: { metric: string; title: string; color?: string }[];
+  } = $props();
   let host: HTMLDivElement;
   const palette: Record<string, string> = {
     temperature_c: '--glk-temp',
@@ -17,6 +23,11 @@
     rsrp_dbm: '--glk-track',
   };
   const titles: Record<string, string> = {
+    dynamic_rms: '動的RMS',
+    norm_peak: '最大ノルム',
+    accel_x: 'X軸平均',
+    accel_y: 'Y軸平均',
+    accel_z: 'Z軸平均',
     temperature_c: '気温',
     humidity_pct: '相対湿度',
     pressure_hpa: '気圧',
@@ -26,8 +37,9 @@
     rsrp_dbm: '受信電力',
   };
   const title = $derived(titles[metric] ?? metric);
-  const entries = $derived(
-    rows.map((row) => ({ time: row.observed_at_ms, value: row.data?.[metric] ?? null })),
+  const seriesList = $derived(seriesInput ?? [{ metric, title }]);
+  const chartTitle = $derived(
+    seriesList.length > 1 ? seriesList.map((item) => item.title).join(' / ') : title,
   );
   const chartColor = () =>
     getComputedStyle(document.documentElement)
@@ -51,15 +63,34 @@
         const echarts = await import('echarts');
         if (cancelled) return;
         chart = echarts.init(host);
-        const color = chartColor();
+        const colors = ['--glk-track', '--glk-temp', '--glk-humidity', '--glk-battery'];
+        const seriesColor = (index: number, item: (typeof seriesList)[number]) => {
+          const raw =
+            item.color ??
+            (index === 0
+              ? chartColor()
+              : getComputedStyle(document.documentElement)
+                  .getPropertyValue(colors[index % colors.length])
+                  .trim());
+          const variable = raw.match(/^var\((--[^)]+)\)$/)?.[1];
+          return variable
+            ? getComputedStyle(document.documentElement).getPropertyValue(variable).trim()
+            : raw;
+        };
         chart.setOption({
           aria: {
             enabled: true,
             label: {
-              description: `${title}の時系列グラフ。単位は${unit}。欠測値は線で接続していません。`,
+              description: `${chartTitle}の時系列グラフ。単位は${unit}。欠測値は線で接続していません。`,
             },
           },
-          grid: { left: 54, right: 20, top: 24, bottom: 42, containLabel: true },
+          grid: {
+            left: 54,
+            right: 20,
+            top: seriesList.length > 1 ? 46 : 24,
+            bottom: 42,
+            containLabel: true,
+          },
           tooltip: {
             trigger: 'axis',
             valueFormatter: (value: unknown) => (value == null ? '欠測' : `${value} ${unit}`),
@@ -102,21 +133,33 @@
                 .trim(),
             },
           },
-          series: [
-            {
-              name: title,
+          legend:
+            seriesList.length > 1
+              ? {
+                  top: 0,
+                  textStyle: {
+                    color: getComputedStyle(document.documentElement)
+                      .getPropertyValue('--glk-muted')
+                      .trim(),
+                  },
+                }
+              : undefined,
+          series: seriesList.map((item, index) => {
+            const lineColor = seriesColor(index, item);
+            return {
+              name: item.title,
               type: 'line',
               connectNulls: false,
               smooth: false,
-              data: rows.map((row) => row.data?.[metric] ?? null),
+              data: rows.map((row) => row.data?.[item.metric] ?? null),
               showSymbol: rows.length <= 48,
               symbolSize: 6,
-              lineStyle: { width: 2.5, color },
-              itemStyle: { color },
-              areaStyle: { color, opacity: 0.08 },
+              lineStyle: { width: 2.5, color: lineColor },
+              itemStyle: { color: lineColor },
+              areaStyle: seriesList.length === 1 ? { color: lineColor, opacity: 0.08 } : undefined,
               emphasis: { focus: 'series' },
-            },
-          ],
+            };
+          }),
         });
         observer = new MutationObserver(() => {
           if (!chart) return;
@@ -126,17 +169,18 @@
           const border = getComputedStyle(document.documentElement)
             .getPropertyValue('--glk-border')
             .trim();
-          const nextColor = chartColor();
           chart.setOption({
             xAxis: { axisLine: { lineStyle: { color: border } }, axisLabel: { color: text } },
             yAxis: { splitLine: { lineStyle: { color: border } }, axisLabel: { color: text } },
-            series: [
-              {
+            legend: seriesList.length > 1 ? { textStyle: { color: text } } : undefined,
+            series: seriesList.map((item, index) => {
+              const nextColor = seriesColor(index, item);
+              return {
                 lineStyle: { color: nextColor },
                 itemStyle: { color: nextColor },
-                areaStyle: { color: nextColor },
-              },
-            ],
+                areaStyle: seriesList.length === 1 ? { color: nextColor } : undefined,
+              };
+            }),
           });
         });
         observer.observe(document.documentElement, {
@@ -163,20 +207,30 @@
   bind:this={host}
   class="chart"
   role="img"
-  aria-label={`${title}の時系列グラフ。値は下の表で確認できます。`}
+  aria-label={`${chartTitle}の時系列グラフ。値は下の表で確認できます。`}
 ></div>
 <details class="chart-data">
   <summary>グラフの数値を表で確認</summary>
   <div class="table-scroll">
-    <table aria-label={`${title}の測定値`}>
-      <thead><tr><th scope="col">測定時刻</th><th scope="col">{title} ({unit})</th></tr></thead>
+    <table aria-label={`${chartTitle}の測定値`}>
+      <thead>
+        <tr>
+          <th scope="col">測定時刻</th>{#each seriesList as item}<th scope="col">
+              {item.title} ({unit})
+            </th>{/each}
+        </tr>
+      </thead>
       <tbody>
-        {#each entries as entry, i (entry.time + '-' + i)}
+        {#each rows as row, i (row.observed_at_ms + '-' + i)}
           <tr>
-            <td>{new Date(entry.time).toLocaleString('ja-JP')}</td><td>{entry.value ?? '—'}</td>
+            <td>
+              {new Date(row.observed_at_ms).toLocaleString('ja-JP')}
+            </td>{#each seriesList as item}<td>
+                {row.data?.[item.metric] ?? '—'}
+              </td>{/each}
           </tr>
         {:else}
-          <tr><td colspan="2">データがありません</td></tr>
+          <tr><td colspan={seriesList.length + 1}>データがありません</td></tr>
         {/each}
       </tbody>
     </table>

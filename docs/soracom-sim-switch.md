@@ -43,3 +43,7 @@ python3 scripts/provision-device.py \
 バッテリーで起動し直し、USBなしでLTE送信とAPI ACKが継続することを確認します。成功後はSORACOM Air Japanの契約・データ使用量をConsoleで確認してください。
 
 この切り替えはWeb/APIやD1変更を必要としません。SIM、APN、CHAP設定が対象です。認証失敗時は繰り返しSIMや鍵を変更せず、端末の状態とエラーコードを採取してください。
+
+## 実機検証（2026-12-20 JST）
+
+SORACOM Air plan-DのSIMで再登録し、LTE-Mのホーム網登録（PLMN 44010）、HTTPS 200、モデム鍵の再紐付けACK、nRF Cloudの測位支援成功を確認しました。USBを外して通常の電源OFF/ONを行った後も、USB再設定なしでLTE送信とモデム鍵認証が成功し、バッテリー駆動のHealth記録が本番D1に到着しました。実測値はRSRP −100 dBm、RSRQ −11 dB、SNR 3 dBでした。

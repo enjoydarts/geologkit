@@ -1,5 +1,6 @@
 <script lang="ts">
   import MetricChart from '$lib/MetricChart.svelte';
+  import { dynamicRms, motionChartRows } from '$lib/motion';
   let { data } = $props();
   const latest = $derived(data.latest?.data);
   const formatTime = (value: number | null | undefined) =>
@@ -8,13 +9,28 @@
       : new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' }).format(value);
   const axis = (value: number | null | undefined, scale = 1) =>
     value == null || !Number.isFinite(value) ? '—' : (value * scale).toFixed(2);
-  const summaryRows = $derived(
-    data.summaries.map((record: any) => ({
-      observed_at_ms: record.observed_at_ms,
-      data: { dynamic_rms: record.data?.accel_mps2?.dynamic_rms ?? null },
-    })),
-  );
-  const events = $derived([...data.events].reverse());
+  const summaryRows = $derived(motionChartRows(data.summaries));
+  const latestRms = $derived(data.latest ? dynamicRms(data.latest) : null);
+  const events = $derived(data.events);
+  const motionStates: Record<string, string> = {
+    moving: '移動中',
+    stationary: '静止中',
+    unknown: '未判定',
+  };
+  const movementModes: Record<string, string> = {
+    stationary: '静止',
+    walking: '徒歩',
+    road_vehicle: '車両',
+    rail: '鉄道',
+    other: 'その他',
+    unknown: '未判定',
+  };
+  const qualityStates: Record<string, string> = {
+    ok: '正常',
+    partial: '一部欠測',
+    unsupported: '非対応',
+    error: 'エラー',
+  };
 </script>
 
 <section class="intro">
@@ -35,13 +51,13 @@
   <section class="motion-grid">
     <article class="panel motion-state">
       <span class="metric-label">動作状態</span>
-      <strong>{summary?.motion_state ?? 'unknown'}</strong>
-      <p>{summary?.movement_mode ?? '移動手段は未判定'}</p>
+      <strong>{motionStates[summary?.motion_state ?? 'unknown'] ?? '未判定'}</strong>
+      <p>{movementModes[summary?.movement_mode ?? 'unknown'] ?? '未判定'}</p>
       <small>{formatTime(data.latest?.observed_at_ms)}</small>
     </article>
     <article class="panel motion-state">
       <span class="metric-label">観測品質</span>
-      <strong>{summary?.status ?? '観測なし'}</strong>
+      <strong>{qualityStates[summary?.status] ?? '観測なし'}</strong>
       <p>{summary?.quality_flags?.length ? summary.quality_flags.join(' · ') : '品質フラグなし'}</p>
       <small>
         アルゴリズム {summary?.algorithm_version ?? '—'} · frame {summary?.frame_id ?? '—'}
@@ -65,7 +81,7 @@
         {summary?.sample_counts?.accel ?? '—'} samples · ODR {summary?.actual_odr_hz?.accel ?? '—'} Hz
       </p>
       <p>
-        動的RMS <strong>{axis(summary?.accel_mps2?.dynamic_rms)}</strong> m/s² · 最大ノルム
+        動的RMS <strong>{axis(latestRms)}</strong> m/s² · 最大ノルム
         <strong>{axis(summary?.accel_mps2?.norm_peak)}</strong> m/s²
       </p>
     </article>
@@ -76,15 +92,19 @@
           <p>軸平均 · °/s</p>
         </div>
       </div>
-      <div class="axis-values">
-        <span>X <b>{axis(summary?.gyro_rad_s?.mean?.[0], 180 / Math.PI)}</b></span><span>
-          Y <b>{axis(summary?.gyro_rad_s?.mean?.[1], 180 / Math.PI)}</b>
-        </span><span>Z <b>{axis(summary?.gyro_rad_s?.mean?.[2], 180 / Math.PI)}</b></span>
-      </div>
-      <p class="sample-meta">
-        {summary?.sample_counts?.gyro ?? '—'} samples · ODR {summary?.actual_odr_hz?.gyro ?? '—'} Hz
-      </p>
-      <p>最大ノルム <strong>{axis(summary?.gyro_rad_s?.norm_peak, 180 / Math.PI)}</strong> °/s</p>
+      {#if summary?.sensor_ids?.gyro === 'unsupported'}
+        <p class="muted">現行ファームウェアでは未計測です。</p>
+      {:else}
+        <div class="axis-values">
+          <span>X <b>{axis(summary?.gyro_rad_s?.mean?.[0], 180 / Math.PI)}</b></span><span>
+            Y <b>{axis(summary?.gyro_rad_s?.mean?.[1], 180 / Math.PI)}</b>
+          </span><span>Z <b>{axis(summary?.gyro_rad_s?.mean?.[2], 180 / Math.PI)}</b></span>
+        </div>
+        <p class="sample-meta">
+          {summary?.sample_counts?.gyro ?? '—'} samples · ODR {summary?.actual_odr_hz?.gyro ?? '—'} Hz
+        </p>
+        <p>最大ノルム <strong>{axis(summary?.gyro_rad_s?.norm_peak, 180 / Math.PI)}</strong> °/s</p>
+      {/if}
     </article>
     <article class="panel">
       <div class="panel-head">
@@ -93,29 +113,78 @@
           <p>軸平均 · µT</p>
         </div>
       </div>
-      <div class="axis-values">
-        <span>X <b>{axis(summary?.mag_ut?.mean?.[0])}</b></span><span>
-          Y <b>{axis(summary?.mag_ut?.mean?.[1])}</b>
-        </span><span>Z <b>{axis(summary?.mag_ut?.mean?.[2])}</b></span>
-      </div>
-      <p class="sample-meta">
-        {summary?.sample_counts?.mag ?? '—'} samples · ODR {summary?.actual_odr_hz?.mag ?? '—'} Hz
-      </p>
-      <p>平均ノルム <strong>{axis(summary?.mag_ut?.norm_mean)}</strong> µT</p>
+      {#if summary?.sensor_ids?.mag === 'unsupported'}
+        <p class="muted">現行ファームウェアでは未計測です。</p>
+      {:else}
+        <div class="axis-values">
+          <span>X <b>{axis(summary?.mag_ut?.mean?.[0])}</b></span><span>
+            Y <b>{axis(summary?.mag_ut?.mean?.[1])}</b>
+          </span><span>Z <b>{axis(summary?.mag_ut?.mean?.[2])}</b></span>
+        </div>
+        <p class="sample-meta">
+          {summary?.sample_counts?.mag ?? '—'} samples · ODR {summary?.actual_odr_hz?.mag ?? '—'} Hz
+        </p>
+        <p>平均ノルム <strong>{axis(summary?.mag_ut?.norm_mean)}</strong> µT</p>
+      {/if}
     </article>
   </section>
   <section class="panel motion-history">
+    <div class="period-control">
+      <span>表示期間</span>
+      <a
+        href={`?device=${encodeURIComponent(data.device?.id ?? '')}&days=7`}
+        aria-current={data.days === 7 ? 'page' : undefined}
+      >
+        7日
+      </a>
+      <a
+        href={`?device=${encodeURIComponent(data.device?.id ?? '')}&days=30`}
+        aria-current={data.days === 30 ? 'page' : undefined}
+      >
+        30日
+      </a>
+      <small>{data.summaries.length}件</small>
+    </div>
     <div class="panel-head">
       <div>
-        <h3>動的加速度</h3>
-        <p>{data.summaries.length} 観測窓 · m/s²</p>
+        <h3>加速度・振動の推移</h3>
+        <p>記録時刻順 · 最大1,000件 · m/s²</p>
       </div>
     </div>
-    {#if summaryRows.length}<MetricChart
-        rows={summaryRows}
-        metric="dynamic_rms"
-        unit="m/s²"
-      />{:else}<p class="empty">モーション集計はまだありません。</p>{/if}
+    {#if summaryRows.length}
+      {#key `${data.device?.id}-${data.days}-${summaryRows.length}-${summaryRows[0]?.observed_at_ms}-${summaryRows.at(-1)?.observed_at_ms}`}
+        <h4>動的RMS</h4>
+        {#if summaryRows.some((row) => row.data.dynamic_rms != null)}
+          <MetricChart rows={summaryRows} metric="dynamic_rms" unit="m/s²" />
+        {:else}<p class="empty">動的RMSの測定値はありません。</p>{/if}
+        <div class="secondary-charts">
+          <div>
+            <h4>軸平均加速度</h4>
+            {#if summaryRows.some((row) => row.data.accel_x != null || row.data.accel_y != null || row.data.accel_z != null)}<MetricChart
+                rows={summaryRows}
+                metric="accel_x"
+                unit="m/s²"
+                series={[
+                  { metric: 'accel_x', title: 'X', color: 'var(--glk-track)' },
+                  { metric: 'accel_y', title: 'Y', color: 'var(--glk-temp)' },
+                  { metric: 'accel_z', title: 'Z', color: 'var(--glk-humidity)' },
+                ]}
+              />{:else}<p class="empty">軸平均の測定値はありません。</p>{/if}
+          </div>
+          <div>
+            <h4>最大加速度ノルム</h4>
+            {#if summaryRows.some((row) => row.data.norm_peak != null)}<MetricChart
+                rows={summaryRows}
+                metric="norm_peak"
+                unit="m/s²"
+              />{:else}<p class="empty">最大ノルムの測定値はありません。</p>{/if}
+          </div>
+        </div>
+      {/key}
+      <p class="chart-note">
+        動的RMSの端末記録がない場合は各軸の実測分散から算出しています（√(X分散 + Y分散 + Z分散)）。
+      </p>
+    {:else}<p class="empty">モーション集計はまだありません。</p>{/if}
     {#if data.unsynced?.length}
       <h4>受信済み・観測時刻未同期</h4>
       <p>受信時刻順に表示します。観測時刻は不明のまま保持します。</p>
@@ -134,7 +203,7 @@
     <div class="panel-head">
       <div>
         <h3>イベント</h3>
-        <p>{data.events.length} 件</p>
+        <p>直近7日間 · {data.events.length} 件</p>
       </div>
     </div>
     {#if events.length}<ol class="motion-events">
@@ -154,6 +223,38 @@
 <style>
   .motion-notice {
     max-width: 720px;
+  }
+  .period-control {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 10px;
+    color: var(--glk-muted);
+    font-size: 13px;
+  }
+  .period-control a {
+    padding: 5px 10px;
+    border: 1px solid var(--glk-border);
+    border-radius: 999px;
+    color: var(--glk-text);
+    text-decoration: none;
+  }
+  .period-control a[aria-current='page'] {
+    color: white;
+    background: var(--glk-track);
+    border-color: var(--glk-track);
+  }
+  .period-control small {
+    margin-left: auto;
+  }
+  .secondary-charts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+    margin-top: 12px;
+  }
+  .secondary-charts h4 {
+    margin: 8px 0;
   }
   .motion-notice p,
   .motion-state p,
@@ -218,6 +319,9 @@
   }
   @media (max-width: 600px) {
     .motion-grid {
+      grid-template-columns: 1fr;
+    }
+    .secondary-charts {
       grid-template-columns: 1fr;
     }
   }
