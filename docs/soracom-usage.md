@@ -94,3 +94,5 @@ SORACOMの現行公開料金では日本カバレッジ plan-D D-500MB の利用
 - 停止は `SORACOM_USAGE_ENABLED=false` とします。保存済み統計は保持されます。回線契約、SIM停止、速度変更、書き込み系SORACOM APIの権限は不要です。
 
 この機能はローカルとモックで開発・検証しています。実際の回線認証情報、コンソールの通信量照合、本番デプロイはこの実装の範囲外です。
+
+本番への反映を別途承認された場合は、Secretの登録後にGitHubの `production` environment変数 `GEOLOGKIT_SORACOM_USAGE_ENABLED` を `true` にすると、mainの自動デプロイで有効になります。未設定時は `false` です。既存の本番設定Secretに認証情報を混ぜず、Worker Secretsを使用してください。停止時は同じ変数を `false` にします。

@@ -73,6 +73,7 @@ jobs:
         env:
           GEOLOGKIT_API_PRODUCTION_CONFIG: ${{ secrets.GEOLOGKIT_API_PRODUCTION_CONFIG }}
           GEOLOGKIT_MCP_KV_ID: ${{ secrets.GEOLOGKIT_MCP_KV_ID }}
+          GEOLOGKIT_SORACOM_USAGE_ENABLED: ${{ vars.GEOLOGKIT_SORACOM_USAGE_ENABLED }}
           GEOLOGKIT_WEB_PRODUCTION_CONFIG: ${{ secrets.GEOLOGKIT_WEB_PRODUCTION_CONFIG }}
         run: node scripts/materialize-production-config.mjs
       - name: Wrangler dry run

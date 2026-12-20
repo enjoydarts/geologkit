@@ -84,6 +84,11 @@ for (const item of configurations) {
     const secretNames = ['SORACOM_AUTH_KEY_ID', 'SORACOM_AUTH_KEY', 'SORACOM_USAGE_CONFIG'];
     required(secretNames.every((key) => !Object.hasOwn(production.vars ?? {}, key)), 'SORACOM credentials and line mappings must use Worker Secrets');
     production.vars = { SORACOM_USAGE_ENABLED: 'false', ...production.vars };
+    const soracomEnabled = process.env.GEOLOGKIT_SORACOM_USAGE_ENABLED;
+    if (soracomEnabled) {
+      required(['true', 'false'].includes(soracomEnabled), 'GEOLOGKIT_SORACOM_USAGE_ENABLED must be true or false');
+      production.vars.SORACOM_USAGE_ENABLED = soracomEnabled;
+    }
     production.triggers = {
       ...production.triggers,
       crons: [...new Set([...(production.triggers?.crons ?? []), ...base.triggers.crons])],
