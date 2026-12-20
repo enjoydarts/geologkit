@@ -2,6 +2,19 @@
   let { data } = $props();
   let s = $derived(data.summary);
   let health = $derived(s?.health?.data);
+  const pgpsStageLabels: Record<string, string> = {
+    idle: '待機',
+    init: '初期化',
+    request: '取得要求',
+    jwt: '認証',
+    rest: 'クラウド取得',
+    process: '応答処理',
+    ready: '保存準備完了',
+    stored: '保存完了',
+    inject: 'モデム適用',
+    grant: '利用枠確認',
+    ledger: '状態記録',
+  };
   type DeviceConfig = {
     version: number;
     mode: string;
@@ -403,6 +416,33 @@
           .gnss_assistance.provider_uncertain}
       </b>
     </div>
+  {/if}
+  {#if health?.gnss_assistance?.pgps}
+    {@const pgps = health.gnss_assistance.pgps}
+    <div class="status-row">
+      <span>P-GPS処理 / 段階 / 戻り値</span><b>
+        {health.gnss_assistance.pgps_enabled ? '有効' : '無効'} / {pgpsStageLabels[pgps.stage]} / {pgps.code}
+      </b>
+    </div>
+    <div class="status-row">
+      <span>P-GPSデータキャッシュ</span><b>{pgps.cache_ready ? '利用可能' : '未取得'}</b>
+    </div>
+    <div class="status-row">
+      <span>P-GPS取得開始 / 保存成功 / 失敗（起動後累計）</span><b>
+        {pgps.fill_started} / {pgps.fill_stored} / {pgps.fill_failed}
+      </b>
+    </div>
+    <div class="status-row">
+      <span>P-GPS適用成功 / 失敗（起動後累計）</span><b>
+        {pgps.inject_applied} / {pgps.inject_failed}
+      </b>
+    </div>
+    {#if pgps.http_status !== null}
+      <div class="status-row"><span>P-GPS HTTP応答</span><b>{pgps.http_status}</b></div>
+    {/if}
+    {#if pgps.response_bytes !== null}
+      <div class="status-row"><span>P-GPS応答サイズ</span><b>{pgps.response_bytes} bytes</b></div>
+    {/if}
   {/if}
   <div class="status-row">
     <span>モーション記録</span><b>

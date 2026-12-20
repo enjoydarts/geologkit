@@ -222,6 +222,32 @@ const healthData = z.strictObject({
       provider_started: counter,
       assistance_applied: counter,
       provider_uncertain: counter,
+      pgps: z
+        .strictObject({
+          stage: z.enum([
+            'idle',
+            'init',
+            'request',
+            'jwt',
+            'rest',
+            'process',
+            'ready',
+            'stored',
+            'inject',
+            'grant',
+            'ledger',
+          ]),
+          code: z.number().int().min(-2147483648).max(2147483647),
+          cache_ready: z.boolean(),
+          fill_started: counter,
+          fill_stored: counter,
+          fill_failed: counter,
+          inject_applied: counter,
+          inject_failed: counter,
+          http_status: z.number().int().min(0).max(599).nullable(),
+          response_bytes: counter.nullable(),
+        })
+        .optional(),
     })
     .optional(),
 });

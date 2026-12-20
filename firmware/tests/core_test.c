@@ -94,6 +94,14 @@ static void test_telemetry(bool fixture_only) {
  assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, health_json, sizeof health_json, &length) == 0);
  assert(length <= sizeof health_json && strstr(health_json, "\"agnss_enabled\":true") &&
         strstr(health_json, "\"provider_started\":1"));
+ health.gnss_assistance.has_pgps = true;
+ health.gnss_assistance.pgps = (gl_pgps_health){ .stage = "rest", .code = -110,
+   .cache_ready = false, .fill_started = 1, .fill_stored = 0, .fill_failed = 1,
+   .inject_applied = 2, .inject_failed = 1, .http_status = 200, .response_bytes = 4096,
+   .has_http_status = true, .has_response_bytes = true };
+ assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, health_json, sizeof health_json, &length) == 0);
+ assert(length <= sizeof health_json && strstr(health_json, "\"stage\":\"rest\"") &&
+        strstr(health_json, "\"http_status\":200") && strstr(health_json, "\"response_bytes\":4096"));
  gl_batch_encoder envelope_encoder = { .boot_nonce = UINT64_C(0xdecade1234567890), .sequence = 1, .firmware_version = "0.1.9" };
  gl_environment full_environment = { .temperature_c = 25.125, .humidity_pct = 99.9, .pressure_hpa = 1100.0,
    .has_temperature = true, .has_humidity = true, .has_pressure = true, .status = "ok" };
@@ -121,12 +129,17 @@ static void test_telemetry(bool fixture_only) {
    .gnss_assistance = { .agnss_enabled = true, .pgps_enabled = true, .events = UINT32_MAX,
      .read_errors = UINT32_MAX, .queued = UINT32_MAX, .queue_drops = UINT32_MAX,
      .expiry_checks = UINT32_MAX, .expiry_errors = UINT32_MAX, .expiry_requests = UINT32_MAX,
-     .provider_started = UINT32_MAX, .assistance_applied = UINT32_MAX, .provider_uncertain = UINT32_MAX },
+     .provider_started = UINT32_MAX, .assistance_applied = UINT32_MAX, .provider_uncertain = UINT32_MAX,
+     .has_pgps = true, .pgps = { .stage = "ready", .code = -2147483647, .cache_ready = true,
+       .fill_started = UINT32_MAX, .fill_stored = UINT32_MAX, .fill_failed = UINT32_MAX,
+       .inject_applied = UINT32_MAX, .inject_failed = UINT32_MAX, .http_status = 599,
+       .response_bytes = UINT32_MAX, .has_http_status = true, .has_response_bytes = true } },
  };
+ char full_health_json[4096];
  assert(gl_encode_batch(&envelope_encoder, &time, NULL, &full_environment, &full_health,
-                        health_json, sizeof health_json, &length) == 0);
- assert(length <= sizeof health_json && strstr(health_json, "\"environment\"") &&
-        strstr(health_json, "\"power\"") && strstr(health_json, "\"provider_uncertain\":4294967295"));
+                        full_health_json, sizeof full_health_json, &length) == 0);
+ assert(length <= sizeof full_health_json && strstr(full_health_json, "\"environment\"") &&
+        strstr(full_health_json, "\"power\"") && strstr(full_health_json, "\"provider_uncertain\":4294967295"));
 }
 static void test_motion_telemetry(void) {
  gl_batch_encoder encoder = { .boot_nonce = UINT64_C(0xdecade1234567890), .sequence = UINT32_C(0x80000000), .firmware_version = "0.1.5" };

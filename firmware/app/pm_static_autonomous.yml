@@ -146,7 +146,7 @@ geologkit_identity:
   size: 0x4000
   device: DT_CHOSEN(nordic_pm_ext_flash)
   region: external_flash
-geologkit_nrf_cloud_pgps:
+pgps:
   address: 0x6EC000
   size: 0x15000
   device: DT_CHOSEN(nordic_pm_ext_flash)

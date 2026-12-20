@@ -472,6 +472,22 @@ void gl_autonomous_queue_health(gl_health *health)
     health->gnss_assistance.agnss_enabled = true;
 #if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_PGPS)
     health->gnss_assistance.pgps_enabled = true;
+    struct gl_nrf_cloud_pgps_stats pgps;
+    gl_nrf_cloud_pgps_stats_get(&pgps);
+	static const char *const pgps_stages[] = { "idle", "init", "request", "jwt", "rest", "process", "ready", "stored", "inject", "grant", "ledger" };
+    health->gnss_assistance.has_pgps = true;
+    health->gnss_assistance.pgps.stage = pgps_stages[(unsigned int)pgps.stage <= GL_PGPS_LEDGER ? pgps.stage : GL_PGPS_IDLE];
+    health->gnss_assistance.pgps.code = pgps.code;
+    health->gnss_assistance.pgps.cache_ready = pgps.cache_ready;
+    health->gnss_assistance.pgps.fill_started = pgps.fill_started;
+    health->gnss_assistance.pgps.fill_stored = pgps.fill_stored;
+    health->gnss_assistance.pgps.fill_failed = pgps.fill_failed;
+    health->gnss_assistance.pgps.inject_applied = pgps.inject_applied;
+    health->gnss_assistance.pgps.inject_failed = pgps.inject_failed;
+    health->gnss_assistance.pgps.http_status = pgps.http_status;
+    health->gnss_assistance.pgps.response_bytes = pgps.response_bytes;
+    health->gnss_assistance.pgps.has_http_status = pgps.has_http_status;
+    health->gnss_assistance.pgps.has_response_bytes = pgps.has_response_bytes;
 #endif
     health->gnss_assistance.events = stats.events;
     health->gnss_assistance.read_errors = stats.read_errors;
@@ -1123,6 +1139,7 @@ static bool try_pgps_cache_fill(const struct gl_provision_snapshot *provision)
 	    meter->total_reserved >= meter->grant.max_allocation) {
 		int rc = fetch_cloud_grant(provision, GL_CUB_METER_AGNSS, "agnss_pgnss", utc_s);
 		if (rc) {
+			gl_nrf_cloud_pgps_note_stage(GL_PGPS_GRANT, rc);
 			printk("GEOLOGKIT_PGPS {\"status\":\"grant_blocked\",\"code\":%d}\n", rc);
 			return true;
 		}
@@ -1133,11 +1150,11 @@ static bool try_pgps_cache_fill(const struct gl_provision_snapshot *provision)
 	if (!meter || strcmp(meter->grant.device_id, provision->device_uuid)) return true;
 	char attempt_id[GL_CUB_ATTEMPT_ID_MAX + 1];
 	int rc = gl_cloud_store_reserve(GL_CUB_METER_AGNSS, utc_s, attempt_id);
-	if (rc) return true;
+	if (rc) { gl_nrf_cloud_pgps_note_stage(GL_PGPS_LEDGER, rc); return true; }
 	meter = gl_cloud_store_meter(GL_CUB_METER_AGNSS);
 	rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id,
 				  "agnss_pgnss", "reserved");
-	if (rc) return true;
+	if (rc) { gl_nrf_cloud_pgps_note_stage(GL_PGPS_LEDGER, rc); return true; }
 	struct gl_nrf_cloud_pgps_scratch scratch = {
 		.response = response.body,
 		.response_size = sizeof(response.body),
@@ -1147,6 +1164,7 @@ static bool try_pgps_cache_fill(const struct gl_provision_snapshot *provision)
 	int provider_rc = gl_nrf_cloud_pgps_fill(&scratch);
 	rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id,
 				  "agnss_pgnss", provider_rc ? "uncertain" : "succeeded");
+	if (!provider_rc && rc && rc != -EALREADY) gl_nrf_cloud_pgps_note_stage(GL_PGPS_LEDGER, rc);
 	if (!rc || rc == -EALREADY) (void)gl_cloud_store_ack(GL_CUB_METER_AGNSS, attempt_id);
 	printk("GEOLOGKIT_PGPS {\"status\":\"%s\",\"code\":%d,\"ledger\":%d}\n",
 	       provider_rc ? "uncertain" : "stored", provider_rc, rc);

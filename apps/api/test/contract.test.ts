@@ -95,11 +95,35 @@ describe('generated Telemetry v1 JSON Schema', () => {
       provider_started: 1,
       assistance_applied: 1,
       provider_uncertain: 0,
+      pgps: {
+        stage: 'stored',
+        code: 0,
+        cache_ready: true,
+        fill_started: 1,
+        fill_stored: 1,
+        fill_failed: 0,
+        inject_applied: 1,
+        inject_failed: 0,
+        http_status: 200,
+        response_bytes: 4096,
+      },
     };
     for (const validator of [telemetrySchema, jsonSchemaValidator])
       expect(validator.safeParse(batch).success).toBe(true);
     const bad = structuredClone(batch);
     bad.records.find((record) => record.kind === 'health').data.gnss_assistance.secret = 'x';
     expect(telemetrySchema.safeParse(bad).success).toBe(false);
+    const badPgps = structuredClone(batch);
+    badPgps.records.find((record) => record.kind === 'health').data.gnss_assistance.pgps.token =
+      'x';
+    expect(telemetrySchema.safeParse(badPgps).success).toBe(false);
+    const badCode = structuredClone(batch);
+    badCode.records.find((record) => record.kind === 'health').data.gnss_assistance.pgps.code =
+      2147483648;
+    expect(telemetrySchema.safeParse(badCode).success).toBe(false);
+    const oldRecord = structuredClone(batch);
+    delete oldRecord.records.find((record) => record.kind === 'health').data.gnss_assistance.pgps;
+    for (const validator of [telemetrySchema, jsonSchemaValidator])
+      expect(validator.safeParse(oldRecord).success).toBe(true);
   });
 });

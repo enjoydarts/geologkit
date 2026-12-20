@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <nrf_modem_gnss.h>
 
 /* Initialize the SDK cache after modem initialization. Automatic requests on
@@ -22,6 +23,21 @@ struct gl_nrf_cloud_pgps_scratch {
 	char *jwt;
 	size_t jwt_size;
 };
+
+enum gl_pgps_stage { GL_PGPS_IDLE, GL_PGPS_INIT, GL_PGPS_REQUEST, GL_PGPS_JWT,
+	GL_PGPS_REST, GL_PGPS_PROCESS, GL_PGPS_READY, GL_PGPS_STORED,
+	GL_PGPS_INJECT, GL_PGPS_GRANT, GL_PGPS_LEDGER };
+struct gl_nrf_cloud_pgps_stats {
+	enum gl_pgps_stage stage;
+	int32_t code;
+	bool cache_ready;
+	uint32_t fill_started, fill_stored, fill_failed, inject_applied, inject_failed;
+	int http_status;
+	uint32_t response_bytes;
+	bool has_http_status, has_response_bytes;
+};
+void gl_nrf_cloud_pgps_stats_get(struct gl_nrf_cloud_pgps_stats *stats);
+void gl_nrf_cloud_pgps_note_stage(enum gl_pgps_stage stage, int code);
 
 /* One bounded cold-cache fill. Returns only after the SDK reports that the
  * prediction set is fully stored, or a bounded timeout/error occurs. */

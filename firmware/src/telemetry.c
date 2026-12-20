@@ -177,7 +177,10 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
         count > UINT32_MAX - encoder->sequence || !valid_location(location) || !valid_environment(environment) ||
         (health && ((health->has_battery_pct && (health->battery_pct < 0 || health->battery_pct > 100)) ||
                     (health->has_battery_mv && (health->battery_mv < 0 || health->battery_mv > 10000)) ||
-                    !valid_power(&health->power) || !valid_network(&health->network)))) return -1;
+                    !valid_power(&health->power) || !valid_network(&health->network) ||
+                    (health->gnss_assistance.has_pgps && !health->gnss_assistance.pgps_enabled) ||
+                    (health->gnss_assistance.has_pgps && health->gnss_assistance.pgps.has_http_status &&
+                     (health->gnss_assistance.pgps.http_status < 0 || health->gnss_assistance.pgps.http_status > 599))))) return -1;
 
     /* Leave room for the C terminator while keeping JSON below the API body limit. */
     json_writer writer = { output, capacity > 65537 ? 65537 : capacity, 0, false };
@@ -272,11 +275,32 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
             append(&writer, ",\"gnss_assistance\":{\"agnss_enabled\":%s,\"pgps_enabled\":%s,\"events\":%" PRIu32
                    ",\"read_errors\":%" PRIu32 ",\"queued\":%" PRIu32 ",\"queue_drops\":%" PRIu32
                    ",\"expiry_checks\":%" PRIu32 ",\"expiry_errors\":%" PRIu32 ",\"expiry_requests\":%" PRIu32
-                   ",\"provider_started\":%" PRIu32 ",\"assistance_applied\":%" PRIu32 ",\"provider_uncertain\":%" PRIu32 "}",
+                   ",\"provider_started\":%" PRIu32 ",\"assistance_applied\":%" PRIu32 ",\"provider_uncertain\":%" PRIu32,
                    gnss->agnss_enabled ? "true" : "false", gnss->pgps_enabled ? "true" : "false",
                    gnss->events, gnss->read_errors, gnss->queued, gnss->queue_drops,
                    gnss->expiry_checks, gnss->expiry_errors, gnss->expiry_requests,
                    gnss->provider_started, gnss->assistance_applied, gnss->provider_uncertain);
+            if (gnss->has_pgps) {
+                const gl_pgps_health *pgps = &gnss->pgps;
+                static const char *const pgps_stages[] = { "idle", "init", "request", "jwt", "rest", "process", "ready", "stored", "inject", "grant", "ledger" };
+                const bool valid_stage = one_of(pgps->stage, pgps_stages, sizeof pgps_stages / sizeof pgps_stages[0]);
+                if (!valid_stage || (pgps->has_http_status && (pgps->http_status < 0 || pgps->http_status > 599))) writer.failed = true;
+                append(&writer, ",\"pgps\":{\"stage\":");
+                json_string(&writer, valid_stage ? pgps->stage : "idle");
+                append(&writer, ",\"code\":%" PRId32
+                       ",\"cache_ready\":%s,\"fill_started\":%" PRIu32 ",\"fill_stored\":%" PRIu32
+                       ",\"fill_failed\":%" PRIu32 ",\"inject_applied\":%" PRIu32
+                       ",\"inject_failed\":%" PRIu32 ",\"http_status\":",
+                       pgps->code, pgps->cache_ready ? "true" : "false", pgps->fill_started,
+                       pgps->fill_stored, pgps->fill_failed, pgps->inject_applied, pgps->inject_failed);
+                if (pgps->has_http_status) append(&writer, "%d", pgps->http_status);
+                else append(&writer, "null");
+                append(&writer, ",\"response_bytes\":");
+                if (pgps->has_response_bytes) append(&writer, "%" PRIu32, pgps->response_bytes);
+                else append(&writer, "null");
+                append(&writer, "}");
+            }
+            append(&writer, "}");
         }
         if (health->power.enabled) {
             const gl_power_data *power = &health->power;

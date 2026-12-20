@@ -114,10 +114,21 @@ typedef struct {
     bool has_roaming, roaming, has_session_failures, has_byte_totals;
 } gl_network_data;
 typedef struct {
+    const char *stage;
+    int32_t code;
+    bool cache_ready;
+    uint32_t fill_started, fill_stored, fill_failed, inject_applied, inject_failed;
+    int http_status;
+    uint32_t response_bytes;
+    bool has_http_status, has_response_bytes;
+} gl_pgps_health;
+typedef struct {
     bool agnss_enabled, pgps_enabled;
     uint32_t events, read_errors, queued, queue_drops;
     uint32_t expiry_checks, expiry_errors, expiry_requests;
     uint32_t provider_started, assistance_applied, provider_uncertain;
+    bool has_pgps;
+    gl_pgps_health pgps;
 } gl_gnss_assistance;
 typedef struct {
     int battery_pct, battery_mv;

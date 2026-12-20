@@ -1207,6 +1207,97 @@
                         "type": "integer",
                         "minimum": 0,
                         "maximum": 9007199254740991
+                      },
+                      "pgps": {
+                        "type": "object",
+                        "properties": {
+                          "stage": {
+                            "type": "string",
+                            "enum": [
+                              "idle",
+                              "init",
+                              "request",
+                              "jwt",
+                              "rest",
+                              "process",
+                              "ready",
+                              "stored",
+                              "inject",
+                              "grant",
+                              "ledger"
+                            ]
+                          },
+                          "code": {
+                            "type": "integer",
+                            "minimum": -2147483648,
+                            "maximum": 2147483647
+                          },
+                          "cache_ready": {
+                            "type": "boolean"
+                          },
+                          "fill_started": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "fill_stored": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "fill_failed": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "inject_applied": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "inject_failed": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "http_status": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 599
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "response_bytes": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "stage",
+                          "code",
+                          "cache_ready",
+                          "fill_started",
+                          "fill_stored",
+                          "fill_failed",
+                          "inject_applied",
+                          "inject_failed",
+                          "http_status",
+                          "response_bytes"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
