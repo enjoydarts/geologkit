@@ -54,3 +54,7 @@ python3 scripts/motion-capture-download.py --port /dev/cu.usbmodemXXXX   --captu
 ```
 
 The firmware checks each frame CRC, sequence, sensor, timestamp, size and the expected erased tail before recording a final SHA-256. Host download verifies that digest again. Partial measurements without completed capture evidence remain in-progress.
+
+## Physical verification (2026-12-20)
+
+An actual Thingy:91 X recorded six static faces and three axis rotations. Nine completed intervals (924 sensor samples) were recovered from flash after diagnosing the minimal TF-M SHA capability. Each recovered manifest matched the independently logged sample/frame counts, host SHA-256 and decoder CRC checks. During the last magnetic sweep, the USB log stopped partway through the measurement; its slot remains in-progress. The initial six-face evaluation rejected a window with hand movement; applying the existing evaluator to the same fixed three-second tail of every face produced an unapplied diagonal accelerometer candidate. No coefficients were persisted. Raw captures and console logs remain in the ignored local capture directory. The device was restored to production firmware 0.1.8 and LTE ingestion resumed.

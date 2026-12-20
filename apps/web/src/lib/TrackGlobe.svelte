@@ -94,16 +94,41 @@
     const n = model?.height(p.data.lat!, p.data.lon!) ?? null;
     return n === null ? null : p.data.altitude_m! + n;
   }
-  function fit() {
+  let fitGeneration = 0;
+  let previousExaggeration = 1;
+  async function fit() {
     if (!ready || !fixes.length) return;
-    const sphere = C.BoundingSphere.fromPoints(
-      fixes.map((p) => C.Cartesian3.fromDegrees(p.data.lon!, p.data.lat!)),
+    const generation = ++fitGeneration;
+    const route = fixes;
+    const sampled = [route[0], route[Math.floor(route.length / 2)], route.at(-1)!];
+    const measured = route
+      .map(ellipsoid)
+      .filter((height): height is number => height !== null && Number.isFinite(height));
+    const orient = (anchorHeight: number, duration: number) => {
+      const sphere = C.BoundingSphere.fromPoints(
+        route.map((p) => C.Cartesian3.fromDegrees(p.data.lon!, p.data.lat!, anchorHeight)),
+      );
+      sphere.radius = Math.max(100, sphere.radius);
+      viewer.camera.flyToBoundingSphere(sphere, {
+        duration,
+        offset: new C.HeadingPitchRange(0, -Math.PI / 4, Math.max(600, sphere.radius * 3)),
+      });
+    };
+    orient(Math.max(4500, ...measured) * exaggeration, 0);
+    // Ground height is needed to keep the camera above mountainous terrain.
+    // Requests contain only the public DEM tile index, never the raw coordinate.
+    const terrainHeights = await Promise.all(
+      sampled.map(async (p) => {
+        const result = await sampleGsiElevation(p.data.lat!, p.data.lon!);
+        if (!result) return null;
+        return result.altitude_m + (model?.height(p.data.lat!, p.data.lon!) ?? 0);
+      }),
     );
-    sphere.radius = Math.max(100, sphere.radius);
-    viewer.camera.flyToBoundingSphere(sphere, {
-      duration: 0.6,
-      offset: new C.HeadingPitchRange(0, -Math.PI / 4, Math.max(300, sphere.radius * 3)),
-    });
+    if (generation !== fitGeneration || !viewer || viewer.isDestroyed()) return;
+    const ground = terrainHeights.filter((height): height is number => height !== null);
+    const anchorHeight =
+      Math.max(0, ...measured, ...(ground.length ? ground : [9000])) * exaggeration;
+    orient(anchorHeight, 0.6);
   }
   function coverage() {
     if (!regions.length || !viewer || !C) return;
@@ -147,7 +172,8 @@
         viewer.resolutionScale = Math.min(1, 1 / (window.devicePixelRatio || 1));
         viewer.camera.setView({ destination: C.Cartesian3.fromDegrees(138.7, 35.7, 250000) });
         ready = true;
-        fit();
+        await fit();
+        if (cancelled) return;
         status = '3D地図';
         try {
           const url = '/plateau/lod1-20261220.json';
@@ -253,11 +279,14 @@
     if (!ready) return;
     viewer.terrainProvider = showTerrain ? terrain : new C.EllipsoidTerrainProvider();
     viewer.scene.verticalExaggeration = exaggeration;
+    if (exaggeration > previousExaggeration) void fit();
+    previousExaggeration = exaggeration;
     viewer.scene.requestRender();
   });
   $effect(() => {
     if (!ready) return;
-    if (buildings) buildings.show = showBuildings;
+    const visible = showBuildings;
+    if (buildings) buildings.show = visible;
     viewer.scene.requestRender();
   });
   $effect(() => {
@@ -280,7 +309,11 @@
         destination: C.Cartesian3.fromDegrees(
           current.data.lon!,
           current.data.lat!,
-          Math.max(300, viewer.camera.positionCartographic.height),
+          Math.max(
+            500,
+            viewer.camera.positionCartographic.height,
+            (ellipsoid(current) ?? 0) * exaggeration + 500,
+          ),
         ),
       });
     viewer.scene.requestRender();

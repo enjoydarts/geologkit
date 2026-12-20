@@ -23,14 +23,33 @@ const records = [0, 1, 2, 3, 4, 5].map((n) => ({
           altitude_accuracy_m: 4,
         },
 }));
+const mountain = records.map((record, i) => ({
+  ...record,
+  data:
+    record.data.status === 'ok'
+      ? {
+          ...record.data,
+          lat: 35.3606 + i * 0.001,
+          lon: 138.7274 + i * 0.001,
+          altitude_m: 3600 + i * 5,
+        }
+      : record.data,
+}));
 const api = createServer((req, res) => {
   res.setHeader('content-type', 'application/json');
   if (req.url === '/api/devices')
     return res.end(
-      JSON.stringify({ devices: [{ id: 'synthetic-device', name: 'Synthetic device' }] }),
+      JSON.stringify({
+        devices: [
+          { id: 'synthetic-device', name: 'Synthetic city' },
+          { id: 'synthetic-mountain', name: 'Synthetic mountain' },
+        ],
+      }),
     );
   const value = req.url.includes('/locations')
-    ? records
+    ? req.url.includes('synthetic-mountain')
+      ? mountain
+      : records
     : req.url.includes('/environment')
       ? records.map((r, i) => ({
           observed_at_ms: r.observed_at_ms,
@@ -99,6 +118,10 @@ try {
   });
   try {
     await page.locator('.cesium-widget').waitFor({ timeout: 25000 });
+    await page
+      .locator('.map-wrap .status')
+      .filter({ hasText: /^3D地図 · / })
+      .waitFor({ timeout: 45000 });
   } catch (error) {
     console.log('BODY', (await page.locator('body').innerText()).slice(0, 4000));
     await page.screenshot({ path: '/tmp/geologkit-3d-error.png', fullPage: true });
@@ -136,6 +159,23 @@ try {
     await page.locator('canvas').count(),
   );
   console.log('BUTTONS', await page.getByRole('button').allTextContents());
+  await page.goto('http://127.0.0.1:4178/tracks/3d?device=synthetic-mountain&date=2026-12-20', {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.locator('.cesium-widget').waitFor({ timeout: 25000 });
+  await page
+    .locator('.map-wrap .status')
+    .filter({ hasText: /^3D地図 · / })
+    .waitFor({ timeout: 45000 });
+  await page
+    .getByRole('combobox')
+    .filter({ has: page.locator('option[value="comparison"]') })
+    .selectOption('comparison');
+  await page.waitForTimeout(4000);
+  await page.screenshot({ path: '/tmp/geologkit-3d-mountain.png', fullPage: true });
+  assert.equal(await page.locator('.cesium-widget canvas').count(), 1);
+  console.log('MOUNTAIN_STATUS', await page.locator('.map-wrap .status').innerText());
+  assert.equal(liveTiles.ion, 0);
 } finally {
   await browser?.close();
   child.kill('SIGTERM');
