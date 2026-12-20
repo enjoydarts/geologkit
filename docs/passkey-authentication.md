@@ -4,6 +4,10 @@ The API uses SimpleWebAuthn server v13.3.0 and the web app uses its matching bro
 
 Production uses `GEOLOGKIT_OWNER_AUTH_MODE=passkey` in the GitHub `production` environment to select passkey-only owner authorization. The API rejects Access JWTs and local owner tokens in this mode. The dashboard redirects unauthenticated requests to `/login`, and the owner can continue to register additional credentials from **認証設定**. There is no public account-registration route.
 
+For a completely fresh installation with no passkey, use a one-time setup code. From the repository root, run `node scripts/create-passkey-setup.mjs apps/api/wrangler.remote.local.jsonc`. The script creates a random 256-bit code, stores only its SHA-256 hash and a 30-minute expiry in the production Worker Secret `PASSKEY_SETUP_CONFIG`, then prints the code once. Enter it on the initial setup form at `https://app.geologkit.com/login`. The setup route accepts only the first credential while the credential table has never contained a passkey. After registration, normal setup codes cannot enroll another owner. Existing databases can pass an explicit owner UUID as the optional second command argument.
+
+The setup secret is available only when production owner authentication is in passkey mode. Remove `PASSKEY_SETUP_CONFIG` from the production Worker after the first credential is registered. Do not put the displayed code in shell history, chat, or a URL.
+
 Before disabling the Access gate, confirm that an enrolled passkey has successfully authenticated and that an owner session exists. A backup passkey provides recovery from loss of the first authenticator. For emergency administrative recovery, restore the original restricted Access policy before switching `GEOLOGKIT_OWNER_AUTH_MODE` back to `access` and redeploying. Once passkey enrollment is repaired, verify login and repeat the cutover.
 
 Owner sessions and device LTE authentication use separate database records and credentials. Device `/v1` endpoints remain authenticated by their existing device identity/token contract.

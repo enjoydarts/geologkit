@@ -86,8 +86,8 @@ for (const item of configurations) {
   }
   const production = parseSecret(item.secretName);
   if (item.app === 'api') {
-    const secretNames = ['SORACOM_AUTH_KEY_ID', 'SORACOM_AUTH_KEY', 'SORACOM_USAGE_CONFIG'];
-    required(secretNames.every((key) => !Object.hasOwn(production.vars ?? {}, key)), 'SORACOM credentials and line mappings must use Worker Secrets');
+    const secretNames = ['SORACOM_AUTH_KEY_ID', 'SORACOM_AUTH_KEY', 'SORACOM_USAGE_CONFIG', 'PASSKEY_SETUP_CONFIG'];
+    required(secretNames.every((key) => !Object.hasOwn(production.vars ?? {}, key)), 'SORACOM credentials, line mappings, and passkey setup configuration must use Worker Secrets');
     production.vars = { SORACOM_USAGE_ENABLED: 'false', ...production.vars };
     const authMode = process.env.GEOLOGKIT_OWNER_AUTH_MODE || 'access';
     required(['access', 'passkey'].includes(authMode), 'GEOLOGKIT_OWNER_AUTH_MODE must be access or passkey');

@@ -1,7 +1,17 @@
 import type { LayoutServerLoad } from './$types';
-export const load: LayoutServerLoad = async ({ fetch }) => {
+import { redirect } from '@sveltejs/kit';
+export const load: LayoutServerLoad = async ({ fetch, url }) => {
+  if (url.pathname === '/login') return { devices: [], apiError: null };
+  let response: Response;
   try {
-    const response = await fetch('/api/devices');
+    response = await fetch('/api/devices');
+  } catch {
+    return { devices: [], apiError: 'APIに接続できません' };
+  }
+  if (response.status === 401) {
+    redirect(303, `/login?returnTo=${encodeURIComponent(url.pathname + url.search)}`);
+  }
+  try {
     if (!response.ok)
       return {
         devices: [],

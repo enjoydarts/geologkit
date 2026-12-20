@@ -46,6 +46,7 @@ export type Env = {
   NRF_CLOUD_ORGANIZATION?: string;
   NRF_CLOUD_PROJECT?: string;
   PASSKEY_ORIGIN?: string;
+  PASSKEY_SETUP_CONFIG?: string;
   FOTA_ENABLED?: string;
   FOTA_RELEASE_PUBLIC_KEY?: string;
   SORACOM_USAGE_ENABLED?: string;

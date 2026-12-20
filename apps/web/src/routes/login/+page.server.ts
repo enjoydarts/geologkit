@@ -19,8 +19,9 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
       returnTo,
       passkeyEnabled: status.enabled === true,
       accessEnabled: status.access_enabled === true,
+      setupEnabled: status.setup_enabled === true,
     };
   } catch {
-    return { returnTo, passkeyEnabled: false, accessEnabled: false };
+    return { returnTo, passkeyEnabled: false, accessEnabled: false, setupEnabled: false };
   }
 };

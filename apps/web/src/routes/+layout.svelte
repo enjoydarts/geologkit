@@ -56,98 +56,113 @@
 </script>
 
 <a class="skip-link" href="#main-content">本文へ移動</a>
-<div class="shell">
-  <aside class="sidebar" aria-label="アプリナビゲーション">
-    <a class="brand" href={path('/')} aria-label="GeoLogKit 概要">
-      <img class="brand-wordmark brand-light" src="/brand/wordmark.svg" alt="GeoLogKit" />
-      <img class="brand-wordmark brand-dark" src="/brand/wordmark-on-dark.svg" alt="" />
-      <img class="brand-mark" src="/brand/mark.svg" alt="" />
-    </a>
-    <div class="device-chip">
-      <label class="device-label" for="device-select">デバイス</label>
-      <select
-        id="device-select"
-        aria-label="表示するデバイス"
-        value={selected?.id ?? ''}
-        onchange={(event) => selectDevice(event.currentTarget.value)}
-      >
-        {#if !devices.length}<option value="">デバイスなし</option>{/if}
-        {#each devices as device (device.id)}
-          <option value={device.id}>{device.name ?? device.id}</option>
+{#if page.url.pathname === '/login'}
+  <main class="auth-page" id="main-content">{@render children()}</main>
+{:else}
+  <div class="shell">
+    <aside class="sidebar" aria-label="アプリナビゲーション">
+      <a class="brand" href={path('/')} aria-label="GeoLogKit 概要">
+        <img class="brand-wordmark brand-light" src="/brand/wordmark.svg" alt="GeoLogKit" />
+        <img class="brand-wordmark brand-dark" src="/brand/wordmark-on-dark.svg" alt="" />
+        <img class="brand-mark" src="/brand/mark.svg" alt="" />
+      </a>
+      <div class="device-chip">
+        <label class="device-label" for="device-select">デバイス</label>
+        <select
+          id="device-select"
+          aria-label="表示するデバイス"
+          value={selected?.id ?? ''}
+          onchange={(event) => selectDevice(event.currentTarget.value)}
+        >
+          {#if !devices.length}<option value="">デバイスなし</option>{/if}
+          {#each devices as device (device.id)}
+            <option value={device.id}>{device.name ?? device.id}</option>
+          {/each}
+        </select>
+        <small>{devices.length}台</small>
+      </div>
+      <nav class="side-nav" aria-label="メインメニュー">
+        {#each links as item (item.href)}
+          <a
+            class:active={page.url.pathname === item.href}
+            aria-current={page.url.pathname === item.href ? 'page' : undefined}
+            aria-label={item.label}
+            data-short={item.short}
+            href={path(item.href)}
+          >
+            {item.label}
+          </a>
         {/each}
-      </select>
-      <small>{devices.length}台</small>
-    </div>
-    <nav class="side-nav" aria-label="メインメニュー">
-      {#each links as item (item.href)}
+        {#if selected}
+          <a
+            class:active={page.url.pathname.startsWith('/devices/')}
+            aria-current={page.url.pathname.startsWith('/devices/') ? 'page' : undefined}
+            href={path(`/devices/${selected.id}`)}
+          >
+            端末設定
+          </a>
+        {/if}
+      </nav>
+      <div class="side-bottom">
+        {#if data.apiError}<a href="/login">ログイン</a>{/if}
+      </div>
+    </aside>
+
+    <main id="main-content">
+      <header class="page-header">
+        <h1>{heading}</h1>
+        <div class="header-right">
+          <span class="privacy"><i aria-hidden="true"></i>非公開</span>
+          <button
+            class="theme-toggle"
+            type="button"
+            aria-label={`テーマを${theme === 'dark' ? 'ライト' : 'ダーク'}に切り替え`}
+            title={`テーマを${theme === 'dark' ? 'ライト' : 'ダーク'}に切り替え`}
+            onclick={toggleTheme}
+          >
+            テーマ: {theme === 'dark' ? 'Dark' : 'Light'}
+          </button>
+        </div>
+      </header>
+      {#if data.apiError}
+        <div class="notice" role="status">{data.apiError}。認証後に最新データを表示します。</div>
+      {/if}
+      {@render children()}
+    </main>
+
+    <nav class="mobile-nav" aria-label="メインメニュー">
+      {#each links.slice(0, 3) as item (item.href)}
         <a
           class:active={page.url.pathname === item.href}
           aria-current={page.url.pathname === item.href ? 'page' : undefined}
-          aria-label={item.label}
-          data-short={item.short}
           href={path(item.href)}
         >
           {item.label}
         </a>
       {/each}
-      {#if selected}
-        <a
-          class:active={page.url.pathname.startsWith('/devices/')}
-          aria-current={page.url.pathname.startsWith('/devices/') ? 'page' : undefined}
-          href={path(`/devices/${selected.id}`)}
-        >
-          端末設定
-        </a>
-      {/if}
+      <details class="mobile-more" bind:open={moreOpen}>
+        <summary aria-label="その他のメニュー">その他</summary>
+        <div class="mobile-more-menu">
+          {#each links.slice(3) as item (item.href)}
+            <a href={path(item.href)}>{item.label}</a>
+          {/each}
+          {#if selected}<a href={path(`/devices/${selected.id}`)}>端末設定</a>{/if}
+          <button type="button" onclick={toggleTheme}>
+            テーマ: {theme === 'dark' ? 'Dark' : 'Light'}
+          </button>
+        </div>
+      </details>
     </nav>
-    <div class="side-bottom">
-      {#if data.apiError}<a href="/login">ログイン</a>{/if}
-    </div>
-  </aside>
+  </div>
+{/if}
 
-  <main id="main-content">
-    <header class="page-header">
-      <h1>{heading}</h1>
-      <div class="header-right">
-        <span class="privacy"><i aria-hidden="true"></i>非公開</span>
-        <button
-          class="theme-toggle"
-          type="button"
-          aria-label={`テーマを${theme === 'dark' ? 'ライト' : 'ダーク'}に切り替え`}
-          title={`テーマを${theme === 'dark' ? 'ライト' : 'ダーク'}に切り替え`}
-          onclick={toggleTheme}
-        >
-          テーマ: {theme === 'dark' ? 'Dark' : 'Light'}
-        </button>
-      </div>
-    </header>
-    {#if data.apiError}
-      <div class="notice" role="status">{data.apiError}。認証後に最新データを表示します。</div>
-    {/if}
-    {@render children()}
-  </main>
-
-  <nav class="mobile-nav" aria-label="メインメニュー">
-    {#each links.slice(0, 3) as item (item.href)}
-      <a
-        class:active={page.url.pathname === item.href}
-        aria-current={page.url.pathname === item.href ? 'page' : undefined}
-        href={path(item.href)}
-      >
-        {item.label}
-      </a>
-    {/each}
-    <details class="mobile-more" bind:open={moreOpen}>
-      <summary aria-label="その他のメニュー">その他</summary>
-      <div class="mobile-more-menu">
-        {#each links.slice(3) as item (item.href)}
-          <a href={path(item.href)}>{item.label}</a>
-        {/each}
-        {#if selected}<a href={path(`/devices/${selected.id}`)}>端末設定</a>{/if}
-        <button type="button" onclick={toggleTheme}>
-          テーマ: {theme === 'dark' ? 'Dark' : 'Light'}
-        </button>
-      </div>
-    </details>
-  </nav>
-</div>
+<style>
+  .auth-page {
+    display: grid;
+    width: 100%;
+    min-height: 100dvh;
+    margin: 0;
+    place-items: center;
+    padding: 24px;
+  }
+</style>
