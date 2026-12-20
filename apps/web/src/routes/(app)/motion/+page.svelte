@@ -376,6 +376,9 @@
     gap: 16px;
     margin-bottom: 16px;
   }
+  .motion-history + .motion-history {
+    margin-top: 16px;
+  }
   .motion-sensors {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
@@ -411,15 +414,21 @@
   }
   .motion-events li {
     display: grid;
-    grid-template-columns: 1fr auto;
-    padding: 12px 0;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 16px;
+    padding: 16px 0;
     border-bottom: 1px solid var(--glk-border);
   }
+  .motion-events li:last-child {
+    border-bottom: 0;
+  }
   .motion-events small {
+    grid-column: 1 / -1;
     color: var(--glk-muted);
   }
   .motion-footnote {
     font-size: 12px;
+    margin-top: 12px;
   }
   @media (max-width: 900px) {
     .motion-sensors {
@@ -431,6 +440,9 @@
       grid-template-columns: 1fr;
     }
     .secondary-charts {
+      grid-template-columns: 1fr;
+    }
+    .motion-events li {
       grid-template-columns: 1fr;
     }
   }
