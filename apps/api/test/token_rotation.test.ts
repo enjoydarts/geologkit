@@ -1164,6 +1164,22 @@ describe('network comparison', () => {
         },
       ]);
       expect(body.comparisons[0].battery_discharge_mah_estimate).toBeCloseTo(130 / 3600);
+      const automatic = await request(
+        `/api/devices/${device}/network/compare?auto=true`,
+        'owner-token',
+      );
+      expect(automatic.status).toBe(200);
+      expect(await automatic.json()).toMatchObject({
+        comparison_mode: 'auto',
+        auto_selection: { selected_modes: ['A-GNSS + P-GPS'], missing_modes: ['A-GNSS単独'] },
+        comparisons: [
+          {
+            test_run_id: 'A-GNSS + P-GPS',
+            pgps_cache_ready_observed: true,
+            pgps_inject_applied_max: 2,
+          },
+        ],
+      });
       const windows = [
         { label: 'First window', from_ms: time + 1000, to_ms: time + 11000 },
         { label: 'Second window', from_ms: time + 11000, to_ms: time + 13000 },
@@ -1238,6 +1254,58 @@ describe('network comparison', () => {
           )
         ).status,
       ).toBe(404);
+      const agnssOnly = { ...assistance, pgps_enabled: false, pgps: undefined };
+      const automaticRecords = {
+        schema_version: 1,
+        batch_id: 'automatic-comparison',
+        firmware_version: 'simulator',
+        records: [
+          ...[60, 660, 1260, 1860].map((index) => ({
+            ...health(index, { gnss_assistance: agnssOnly }, 'boot-agnss'),
+            test_run_id: undefined,
+          })),
+          ...[3600, 4200, 4800].map((index) => ({
+            ...health(index, { gnss_assistance: assistance }, 'boot-pgps'),
+            test_run_id: undefined,
+          })),
+          // A new boot with only one sample cannot replace an earlier eligible period.
+          { ...health(6000, { gnss_assistance: assistance }, 'boot-new'), test_run_id: undefined },
+          { ...location(700, 'gnss', 'ok'), boot_id: 'boot-agnss', test_run_id: undefined },
+          { ...location(3900, 'gnss', 'ok'), boot_id: 'boot-pgps', test_run_id: undefined },
+          { ...location(3910, 'gnss', 'ok'), boot_id: 'boot-unrelated', test_run_id: undefined },
+        ],
+      };
+      expect(
+        (await request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', automaticRecords))
+          .status,
+      ).toBe(200);
+      const both = await request(`/api/devices/${device}/network/compare?auto=true`, 'owner-token');
+      expect(both.status).toBe(200);
+      expect(await both.json()).toMatchObject({
+        comparison_mode: 'auto',
+        auto_selection: { selected_modes: ['A-GNSS単独', 'A-GNSS + P-GPS'], missing_modes: [] },
+        comparisons: [
+          {
+            test_run_id: 'A-GNSS単独',
+            observation_from_ms: time + 660000,
+            observation_to_ms: time + 1860001,
+            health_records: 3,
+            pgps_enabled: false,
+            ttff_sample_count: 1,
+            ttff_ms_median: 70000,
+          },
+          {
+            test_run_id: 'A-GNSS + P-GPS',
+            observation_from_ms: time + 3600000,
+            observation_to_ms: time + 4800001,
+            health_records: 3,
+            pgps_cache_ready_observed: true,
+            ttff_sample_count: 1,
+            ttff_ms_median: 390000,
+          },
+        ],
+      });
+      expect((await request(intervalPath + '&auto=true', 'owner-token')).status).toBe(422);
     } finally {
       sqlite.close();
     }

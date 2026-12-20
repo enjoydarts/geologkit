@@ -1067,7 +1067,7 @@ const comparisonWindowSchema = z
     to_ms: z.number().int().min(0).max(253402300799999),
   })
   .refine((window) => window.to_ms > window.from_ms && window.to_ms - window.from_ms <= 30 * day);
-type ComparisonWindow = z.infer<typeof comparisonWindowSchema>;
+type ComparisonWindow = z.infer<typeof comparisonWindowSchema> & { boot_id?: string };
 
 async function comparisonSimDays(c: Context, id: string, from: number | null, to: number | null) {
   if (from === null || to === null || to <= from || to - from > 30 * day) return [];
@@ -1167,6 +1167,7 @@ ownerRoutes.get('/api/devices/:id/network/compare', async (c) => {
   const sampleLimit = Number(c.req.query('sample_limit') ?? 5000);
   if (!Number.isInteger(sampleLimit) || sampleLimit < 1 || sampleLimit > 20000)
     return err(c, 422, 'invalid_sample_limit');
+  const auto = c.req.query('auto') === 'true';
   const windowsInput = c.req.query('windows');
   let windows: ComparisonWindow[] | null = null;
   if (windowsInput !== undefined) {
@@ -1186,6 +1187,96 @@ ownerRoutes.get('/api/devices/:id/network/compare', async (c) => {
       return err(c, 422, 'invalid_comparison_windows');
     windows = parsed.data;
   }
+  let autoSelection: Record<string, unknown> | null = null;
+  if (auto) {
+    if (windowsInput !== undefined || c.req.query('test_run_ids') !== undefined)
+      return err(c, 422, 'invalid_comparison_mode');
+    const now = Date.now();
+    const cutoff = now - 30 * day;
+    const modes = [
+      { key: 'agnss_only', label: 'A-GNSS単独', pgps: 0 },
+      { key: 'pgps_enabled', label: 'A-GNSS + P-GPS', pgps: 1 },
+    ];
+    const candidates = await Promise.all(
+      modes.map(async (mode) => {
+        const rows = await c.env.DB.prepare(
+          "SELECT boot_id,observed_at_ms FROM telemetry_records WHERE device_id=? AND kind='health' AND observed_at_ms>=? AND observed_at_ms<=? AND json_extract(payload_json,'$.data.gnss_assistance.agnss_enabled')=1 AND json_extract(payload_json,'$.data.gnss_assistance.pgps_enabled')=? ORDER BY observed_at_ms DESC,record_id DESC LIMIT ?",
+        )
+          .bind(id, cutoff, now, mode.pgps, sampleLimit)
+          .all<{ boot_id: string; observed_at_ms: number }>();
+        return { key: mode.key, label: mode.label, records: rows.results };
+      }),
+    );
+    const spans = candidates.map((candidate) => {
+      const byBoot = new Map<string, typeof candidate.records>();
+      for (const record of candidate.records) {
+        const records = byBoot.get(record.boot_id) ?? [];
+        records.push(record);
+        byBoot.set(record.boot_id, records);
+      }
+      const runs: (typeof candidate.records)[] = [];
+      for (const bootRecords of byBoot.values()) {
+        bootRecords.sort((a, b) => a.observed_at_ms - b.observed_at_ms);
+        let span: typeof bootRecords = [];
+        for (const record of bootRecords) {
+          // Health is normally recorded every 10–15 minutes; a 30-minute hole marks a new period.
+          if (span.length && record.observed_at_ms - span.at(-1)!.observed_at_ms > 30 * 60_000) {
+            runs.push(span);
+            span = [];
+          }
+          span.push(record);
+        }
+        if (span.length) runs.push(span);
+      }
+      const records =
+        runs
+          .filter((run) => run.length >= 2 && run.at(-1)!.observed_at_ms > run[0].observed_at_ms)
+          .sort((a, b) => b.at(-1)!.observed_at_ms - a.at(-1)!.observed_at_ms)[0] ?? [];
+      return {
+        ...candidate,
+        records,
+        from: records[0]?.observed_at_ms,
+        to: records.at(-1)?.observed_at_ms,
+      };
+    });
+    const available = spans.filter(
+      (span) => span.records.length >= 2 && Number.isFinite(span.from) && Number.isFinite(span.to),
+    );
+    const rule =
+      '直近30日の各構成から、同一起動内で30分以内の間隔で続く2件以上のヘルス観測を選びます。両構成があれば最新の適格期間を同じ長さ（最大24時間）に揃えます。異なる日時・環境での参考比較です。';
+    if (available.length) {
+      const duration = Math.min(
+        24 * 60 * 60_000,
+        ...available.map((span) => Math.max(1, span.to! - span.from! + 1)),
+      );
+      windows = available.map((span) => ({
+        label: span.label,
+        from_ms: Math.max(span.from!, span.to! - duration + 1),
+        to_ms: span.to! + 1,
+        boot_id: span.records[0].boot_id,
+      }));
+      autoSelection = {
+        rule,
+        lookback_days: 30,
+        max_duration_ms: 24 * 60 * 60_000,
+        selected_modes: windows.map((window) => window.label),
+        missing_modes: modes
+          .filter((mode) => !available.some((span) => span.key === mode.key))
+          .map((mode) => mode.label),
+        minimum_health_records: 2,
+      };
+    } else {
+      autoSelection = {
+        rule,
+        lookback_days: 30,
+        selected_modes: [],
+        missing_modes: modes.map((mode) => mode.label),
+        minimum_health_records: 2,
+        empty_reason: '比較対象となる連続したhealth観測が見つかりません。',
+      };
+      windows = [];
+    }
+  }
   const runIds = windows?.map((window) => window.label) ?? [
     ...new Set(
       (c.req.query('test_run_ids') ?? '')
@@ -1194,7 +1285,11 @@ ownerRoutes.get('/api/devices/:id/network/compare', async (c) => {
         .filter(Boolean),
     ),
   ];
-  if (runIds.length < 2 || runIds.length > 8 || runIds.some((value) => value.length > 128))
+  if (
+    (!auto && runIds.length < 2) ||
+    runIds.length > 8 ||
+    runIds.some((value) => value.length > 128)
+  )
     return err(c, 422, 'invalid_test_runs');
   const testRun =
     "COALESCE(json_extract(payload_json,'$.test_run_id'),json_extract(payload_json,'$.data.test_run_id'))";
@@ -1224,14 +1319,22 @@ ownerRoutes.get('/api/devices/:id/network/compare', async (c) => {
           .bind(id, window.from_ms, window.to_ms, sampleLimit - receiptCount + 1)
           .all<ComparisonReceipt>(),
         c.env.DB.prepare(
-          "SELECT payload_json FROM telemetry_records WHERE device_id=? AND kind='health' AND observed_at_ms>=? AND observed_at_ms<? ORDER BY boot_id,monotonic_ms,record_id LIMIT ?",
+          `SELECT payload_json FROM telemetry_records WHERE device_id=? AND kind='health' AND observed_at_ms>=? AND observed_at_ms<? ${window.boot_id ? 'AND boot_id=?' : ''} ORDER BY boot_id,monotonic_ms,record_id LIMIT ?`,
         )
-          .bind(id, window.from_ms, window.to_ms, sampleLimit - healthCount + 1)
+          .bind(
+            ...(window.boot_id
+              ? [id, window.from_ms, window.to_ms, window.boot_id, sampleLimit - healthCount + 1]
+              : [id, window.from_ms, window.to_ms, sampleLimit - healthCount + 1]),
+          )
           .all<{ payload_json: string }>(),
         c.env.DB.prepare(
-          "SELECT payload_json FROM telemetry_records WHERE device_id=? AND kind='location' AND observed_at_ms>=? AND observed_at_ms<? LIMIT ?",
+          `SELECT payload_json FROM telemetry_records WHERE device_id=? AND kind='location' AND observed_at_ms>=? AND observed_at_ms<? ${window.boot_id ? 'AND boot_id=?' : ''} LIMIT ?`,
         )
-          .bind(id, window.from_ms, window.to_ms, sampleLimit - locationCount + 1)
+          .bind(
+            ...(window.boot_id
+              ? [id, window.from_ms, window.to_ms, window.boot_id, sampleLimit - locationCount + 1]
+              : [id, window.from_ms, window.to_ms, sampleLimit - locationCount + 1]),
+          )
           .all<{ payload_json: string }>(),
       ]);
       receiptCount += receiptRows.results.length;
@@ -1470,7 +1573,8 @@ ownerRoutes.get('/api/devices/:id/network/compare', async (c) => {
   }
   return c.json({
     test_run_ids: runIds,
-    comparison_mode: windows ? 'windows' : 'test_runs',
+    comparison_mode: auto ? 'auto' : windows ? 'windows' : 'test_runs',
+    ...(auto ? { auto_selection: autoSelection } : {}),
     comparisons,
   });
 });
