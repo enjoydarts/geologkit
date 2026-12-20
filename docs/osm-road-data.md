@@ -54,7 +54,7 @@ Two more Tokyo regional graphs, one road-vehicle graph (1,588 nodes, 3,392 direc
 
 ## Spatial catalogues for wider coverage
 
-The existing catalogue stays available for explicit dataset selection. Automatic selection reads the public OSM manifests for both measured anchors’ spatial cells from `roads/osm/v2/cells/<longitude-index>_<latitude-index>.json`. Indices are floor(longitude × 20) and floor(latitude × 20). Each manifest is indexed into every cell touched by its bounds. The API validates graph bytes and chooses a covering dataset of the requested movement mode, preferring complete search and wider boundary clearance. Each automatically selected graph retains the existing coverage and ambiguity safeguards. A request is bounded to eight cell catalogues and eight loaded graphs.
+The existing catalogue stays available for explicit dataset selection. Automatic selection supports the v2 spatial cells at `roads/osm/v2/cells/<longitude-index>_<latitude-index>.json` and the packed v3 region index. V3 uses cells of 0.025 degrees inside half-degree regions. Each manifest is indexed into every cell touched by its bounds. The API validates graph bytes and chooses a covering dataset of the requested movement mode, preferring complete search and wider boundary clearance. Each automatically selected graph retains the existing coverage and ambiguity safeguards. A request can consult up to eight v2 cells, 32 corresponding fine cells and eight loaded graphs.
 
 The national importer indexes the source once using an on-disk node-location index and a SQLite R-tree; region graph builds no longer reopen the national PBF. Both vehicle and walking graphs share the source index. Overlapping public rectangles are recursively subdivided when their graph exceeds the existing limits. The graph builder retains the original restrictions, access checks, provenance and SHA-256 verification. An oversized minimum-size rectangle is counted as excluded. A publisher `.poly` file is checked for full rectangle coverage; regions outside it remain incomplete. The catalogue builder rejects a spatial cell exceeding 256 manifests or 256 KiB.
 
@@ -67,11 +67,15 @@ The national importer indexes the source once using an on-disk node-location ind
 .geologkit-osm/venv/bin/python scripts/osm/build-spatial-graphs.py \
   --database .geologkit-osm/japan-spatial.sqlite \
   --coverage-poly .geologkit-osm/japan.poly \
-  --output .geologkit-osm/r2-national
-python3 scripts/osm/publish-spatial-graphs.py .geologkit-osm/r2-national \
+  --output .geologkit-osm/r2-national --skip-catalog
+python3 scripts/osm/pack-spatial-graphs.py .geologkit-osm/r2-national/manifests \
+  .geologkit-osm/r2-national .geologkit-osm/r2-packed-national
+python3 scripts/osm/publish-packed-graphs.py .geologkit-osm/r2-packed-national \
   --bucket geologkit-prod-exports --jobs 4
 ```
 
-Confirm the publisher checksum and matching extract boundary before staging. The local index may be restarted with the same source bytes; region builds keep completed grid-cell progress. The publisher checks local manifests, uses `cf` dry-run for each mutation, verifies immutable graph bytes, merges existing cell manifests, and then uploads and verifies the cells. Run one publisher at a time per target dataset.
+Confirm the publisher checksum and matching extract boundary before staging. The local index may be restarted with the same source bytes; region builds keep completed grid-cell progress. The packer validates raw graph checksums and compresses each graph and cell catalogue into independent gzip members within content-addressed packs of at most 32 MiB. The API retrieves the required members with R2 byte-range requests, validates their lengths and raw SHA-256 hashes, and bounds decompression. The publisher validates all referenced packs, checks every raw graph and catalogue, uses `cf` dry-run for each mutation, reads back immutable packs, and only then updates regional pointers. Run one publisher at a time per target dataset.
+
+To update the nationwide index, download a new dated Geofabrik extract and its matching boundary, verify the source checksum, and use distinct output directories for the new snapshot. Publish only after the build and validation steps complete. Previously published immutable objects remain available. This procedure supports periodic refreshes; automated national refresh scheduling is not configured.
 
 On 2026-12-20, the spatial pipeline indexed the public Tokyo extract (279,069 eligible ways and 1,645 restrictions). It emitted two bounded Tokyo Bay East graphs spanning two spatial cells; all four objects were added to the private production R2 and read back byte-for-byte. The national Geofabrik PBF download completed and matched its official MD5. Nationwide graph generation and publication are separate from source acquisition.

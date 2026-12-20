@@ -2,6 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import app from '../src/index';
 import { digest } from '../src/digest';
@@ -37,12 +38,15 @@ async function fixture(before: [number, number] = [139, 35]) {
   };
   const objects = new Map<string, Uint8Array>();
   const EXPORTS = {
-    async get(key: string) {
+    async get(key: string, options?: { range?: { offset: number; length: number } }) {
       const bytes = objects.get(key);
       if (!bytes) return null;
-      const copy = bytes.slice();
+      const fullSize = bytes.byteLength;
+      const copy = options?.range
+        ? bytes.slice(options.range.offset, options.range.offset + options.range.length)
+        : bytes.slice();
       return {
-        size: copy.byteLength,
+        size: fullSize,
         body: new Response(copy).body,
         arrayBuffer: async () => copy.slice().buffer,
       };
@@ -162,6 +166,90 @@ const graph = {
 };
 
 describe('owner route recovery jobs', () => {
+  it('loads a v3 packed graph with a range read and fails closed when packed bytes are corrupt', async () => {
+    const { sqlite, request, objects } = await fixture();
+    try {
+      const packedGraph = {
+        ...graph,
+        provenance: { ...graph.provenance, dataset_id: 'fixture-osm-v3' },
+      };
+      const raw = new TextEncoder().encode(JSON.stringify(packedGraph));
+      const rawSha = createHash('sha256').update(raw).digest('hex');
+      const compressed = new Uint8Array(gzipSync(raw));
+      const prefix = new Uint8Array([1, 2, 3]);
+      const suffix = new Uint8Array([4, 5]);
+      const packed = new Uint8Array(prefix.length + compressed.length + suffix.length);
+      packed.set(prefix);
+      packed.set(compressed, prefix.length);
+      packed.set(suffix, prefix.length + compressed.length);
+      const packedSha = createHash('sha256').update(packed).digest('hex');
+      const packKey = `roads/osm/v3/graphs/${packedSha}.bin`;
+      objects.set(packKey, packed);
+      const dataset = {
+        schema_version: 1,
+        dataset_id: 'fixture-osm-v3',
+        mode: 'road_vehicle',
+        bounds: [138, 34, 140, 36],
+        graph_sha256: rawSha,
+        graph_pack: {
+          sha256: packedSha,
+          bytes: packed.length,
+          offset: prefix.length,
+          length: compressed.length,
+        },
+        graph_bytes: raw.length,
+        source_sha256: 'b'.repeat(64),
+        provenance: packedGraph.provenance,
+      };
+      const catalogRaw = new TextEncoder().encode(
+        JSON.stringify({ schema_version: 1, datasets: [dataset] }),
+      );
+      const catalogCompressed = new Uint8Array(gzipSync(catalogRaw));
+      const catalogSha = createHash('sha256').update(catalogCompressed).digest('hex');
+      objects.set(`roads/osm/v3/catalogs/${catalogSha}.bin`, catalogCompressed);
+      const cell = '5560_1400';
+      objects.set(
+        'roads/osm/v3/regions/278_70.json',
+        new TextEncoder().encode(
+          JSON.stringify({
+            schema_version: 3,
+            cells: {
+              [cell]: {
+                sha256: catalogSha,
+                bytes: catalogCompressed.length,
+                offset: 0,
+                length: catalogCompressed.length,
+                raw_bytes: catalogRaw.length,
+                raw_sha256: createHash('sha256').update(catalogRaw).digest('hex'),
+              },
+            },
+          }),
+        ),
+      );
+      const input = { from_ms: 0, to_ms: 500000, mode: 'road_vehicle', automatic: true };
+      const success = await (
+        await request(`/api/devices/${device}/route-recovery/jobs`, 'owner-token', 'POST', input)
+      ).json();
+      expect(success.gaps[0].reconstruction_state).toBe('accepted');
+      objects.set(
+        packKey,
+        new Uint8Array([
+          ...packed.slice(0, prefix.length),
+          ...new Uint8Array(compressed.length).fill(0),
+          ...suffix,
+        ]),
+      );
+      sqlite.exec('DELETE FROM route_reconstruction');
+      sqlite.exec('DELETE FROM route_recovery_job');
+      const corrupt = await (
+        await request(`/api/devices/${device}/route-recovery/jobs`, 'owner-token', 'POST', input)
+      ).json();
+      expect(corrupt.gaps[0].reconstruction_state).toBe('unresolved');
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('automatically selects a bounded sharded graph across a cell boundary and keeps provenance', async () => {
     const { sqlite, request, objects } = await fixture([138.9999, 35]);
     try {

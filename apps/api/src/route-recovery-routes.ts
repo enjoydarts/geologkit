@@ -7,6 +7,13 @@ import {
   type RouteCandidate,
 } from './route-recovery';
 import { digest } from './digest';
+import {
+  getPackedCatalog,
+  getPackedGraph,
+  packedCellKey,
+  packedGraphSchema,
+  type PackedRegionCache,
+} from './osm-packed';
 
 type Bindings = { DB: D1Database; EXPORTS?: R2Bucket };
 type Variables = { ownerId: string };
@@ -17,6 +24,8 @@ const DATASET_CATALOG_KEY = 'roads/osm/v1/catalog.json';
 const MAX_CATALOG_BYTES = 256 * 1024;
 const MAX_GRAPH_BYTES = 2 * 1024 * 1024;
 const MAX_AUTO_CELLS = 8;
+// V3 uses four times as many cells per degree-square as the v2 index.
+const MAX_PACKED_CELLS = MAX_AUTO_CELLS * 4;
 const MAX_AUTO_GRAPHS = 8;
 // Twenty cells per degree. Catalogues are public geometry stored privately in R2.
 const autoCellKey = ([lon, lat]: [number, number]) =>
@@ -154,6 +163,7 @@ const datasetSchema = z.strictObject({
     z.number().finite().min(-90).max(90),
   ]),
   graph_sha256: z.string().regex(sha256Hex),
+  graph_pack: packedGraphSchema.optional(),
   graph_bytes: z.number().int().positive().max(MAX_GRAPH_BYTES),
   source_sha256: z.string().regex(sha256Hex),
   provenance: provenanceSchema,
@@ -205,26 +215,28 @@ async function loadDatasetCatalog(c: Context, key = DATASET_CATALOG_KEY) {
     const object = await c.env.EXPORTS.get(key);
     const bytes = await readR2Bytes(object, MAX_CATALOG_BYTES);
     if (!bytes) return null;
-    const parsed = catalogSchema.safeParse(
-      JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)),
-    );
-    if (!parsed.success) return null;
-    const ids = new Set<string>();
-    if (
-      parsed.data.datasets.some((entry) => {
-        if (ids.has(entry.dataset_id) || entry.provenance.dataset_id !== entry.dataset_id)
-          return true;
-        const [minLon, minLat, maxLon, maxLat] = entry.bounds;
-        if (minLon >= maxLon || minLat >= maxLat) return true;
-        ids.add(entry.dataset_id);
-        return false;
-      })
-    )
-      return null;
-    return parsed.data.datasets;
+    return validateCatalog(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
   } catch {
     return null;
   }
+}
+
+function validateCatalog(value: unknown) {
+  const parsed = catalogSchema.safeParse(value);
+  if (!parsed.success) return null;
+  const ids = new Set<string>();
+  if (
+    parsed.data.datasets.some((entry) => {
+      if (ids.has(entry.dataset_id) || entry.provenance.dataset_id !== entry.dataset_id)
+        return true;
+      const [minLon, minLat, maxLon, maxLat] = entry.bounds;
+      if (minLon >= maxLon || minLat >= maxLat) return true;
+      ids.add(entry.dataset_id);
+      return false;
+    })
+  )
+    return null;
+  return parsed.data.datasets;
 }
 
 const graphObjectKey = (id: string, sha: string) => `roads/osm/v1/${id}/${sha}.json`;
@@ -232,10 +244,17 @@ const graphObjectKey = (id: string, sha: string) => `roads/osm/v1/${id}/${sha}.j
 async function loadRoadGraph(c: Context, manifest: RoadDataset) {
   if (!c.env.EXPORTS) return null;
   try {
-    const bytes = await readR2Bytes(
-      await c.env.EXPORTS.get(graphObjectKey(manifest.dataset_id, manifest.graph_sha256)),
-      MAX_GRAPH_BYTES,
-    );
+    const bytes = manifest.graph_pack
+      ? await getPackedGraph(
+          c.env.EXPORTS,
+          manifest.graph_pack,
+          manifest.graph_bytes,
+          manifest.graph_sha256,
+        )
+      : await readR2Bytes(
+          await c.env.EXPORTS.get(graphObjectKey(manifest.dataset_id, manifest.graph_sha256)),
+          MAX_GRAPH_BYTES,
+        );
     if (
       !bytes ||
       bytes.byteLength !== manifest.graph_bytes ||
@@ -689,6 +708,8 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
   const reasonCodes = failed.length ? [] : ['no_failed_gnss_records'];
   if (withoutAnchor) reasonCodes.push('failed_gnss_without_prior_anchor');
   const autoCells = new Map<string, RoadDataset[]>();
+  const oldCells = new Map<string, RoadDataset[]>();
+  const packedRegions: PackedRegionCache = new Map();
   const autoGraphs = new Map<string, Graph | null>();
   const legacyDatasets = input.automatic ? ((await loadDatasetCatalog(c)) ?? []) : [];
   const autoFingerprints: string[] = [];
@@ -722,10 +743,25 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
     if (input.automatic && (input.mode === 'road_vehicle' || input.mode === 'walking')) {
       const cells: RoadDataset[] = [];
       let cellLimitReached = false;
-      for (const key of new Set([autoCellKey(before.coordinate), autoCellKey(after.coordinate)])) {
+      for (const coordinate of [before.coordinate, after.coordinate]) {
+        const key = packedCellKey(coordinate);
+        const oldKey = autoCellKey(coordinate);
         let cell = autoCells.get(key);
-        if (!cell && autoCells.size < MAX_AUTO_CELLS) {
-          cell = (await loadDatasetCatalog(c, key)) ?? [];
+        if (
+          !cell &&
+          autoCells.size < MAX_PACKED_CELLS &&
+          (oldCells.has(oldKey) || oldCells.size < MAX_AUTO_CELLS)
+        ) {
+          const packed = c.env.EXPORTS
+            ? (validateCatalog(await getPackedCatalog(c.env.EXPORTS, coordinate, packedRegions)) ??
+              [])
+            : [];
+          let old = oldCells.get(oldKey);
+          if (!old) {
+            old = (await loadDatasetCatalog(c, oldKey)) ?? [];
+            oldCells.set(oldKey, old);
+          }
+          cell = [...packed, ...old];
           autoCells.set(key, cell);
         }
         if (cell) cells.push(...cell);
@@ -754,6 +790,7 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
           Number(Boolean(a.incomplete_reasons?.length)) -
             Number(Boolean(b.incomplete_reasons?.length)) ||
           margin(b) - margin(a) ||
+          Number(Boolean(b.graph_pack)) - Number(Boolean(a.graph_pack)) ||
           a.dataset_id.localeCompare(b.dataset_id),
       );
       selectedDataset = candidates[0] ?? null;

@@ -382,6 +382,12 @@ def run(args):
         graphs, skipped = progress.execute(
             "SELECT coalesce(sum(graphs),0),coalesce(sum(skipped),0) FROM done"
         ).fetchone()
+        if args.skip_catalog:
+            print(
+                f"Complete: {graphs} bounded graphs, {skipped} oversized subregions excluded",
+                flush=True,
+            )
+            return
         shards = catalog(args.output)
         print(
             f"Complete: {graphs} bounded graphs, {shards} cells, {skipped} oversized subregions excluded",
@@ -402,6 +408,10 @@ def main():
     )
     parser.add_argument("--grid-size", type=float, default=0.05)
     parser.add_argument("--min-size", type=float, default=0.003125)
+    parser.add_argument(
+        "--skip-catalog", action="store_true",
+        help="generate verified graph manifests for the packed v3 catalogue builder",
+    )
     coverage = parser.add_mutually_exclusive_group()
     coverage.add_argument("--coverage-poly", type=pathlib.Path)
     coverage.add_argument(
