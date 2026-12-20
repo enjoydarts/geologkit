@@ -374,7 +374,13 @@ bool gl_motion_state_snapshot(gl_motion_state_snapshot_data *snapshot)
     return fresh;
 }
 
+#if defined(CONFIG_GEOLOGKIT_MOTION_BMM350)
+/* The three-sensor capture holds a third stats accumulator and serializes
+ * three vectors; reserve stack headroom for the BMM350 RTIO call chain. */
+K_THREAD_STACK_DEFINE(motion_stack, 4608);
+#else
 K_THREAD_STACK_DEFINE(motion_stack, 3072);
+#endif
 static struct k_thread motion_thread;
 static gl_batch_encoder motion_encoder;
 
