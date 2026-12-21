@@ -988,6 +988,102 @@ describe('telemetry ingestion against SQLite', () => {
       enabled.sqlite.close();
     }
   });
+
+  it('groups observed effective power modes by time bucket without filling missing data', async () => {
+    const enabled = await fixture(false, true);
+    const bucket = 5 * 60_000;
+    const from = Math.floor((Date.now() - 3600_000) / bucket) * bucket;
+    const to = from + 3 * bucket;
+    try {
+      const observations = [
+        { offset: 0, power: { requested_mode: 'normal_moving', effective_mode: 'walking' } },
+        { offset: 1000, power: { effective_mode: 'stationary' } },
+        { offset: 2000, power: { effective_mode: 'walking' } },
+        { offset: 3000, power: { requested_mode: 'normal_moving' } },
+        { offset: bucket + 1000, power: undefined },
+        { offset: 2 * bucket, power: { effective_mode: 'long_stationary' } },
+        { offset: 3 * bucket, power: { effective_mode: 'vehicle' } },
+      ];
+      const records = observations.map(({ offset, power }, i) => ({
+        id: `power-mode-history-${i}`,
+        kind: 'health',
+        observed_at_ms: from + offset,
+        boot_id: 'power-mode-history-boot',
+        monotonic_ms: offset,
+        time_quality: 'network',
+        data: power ? { power: { ...power, soc_pct: 80 } } : { battery_pct: 90 },
+      }));
+      expect(
+        (
+          await enabled.request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', {
+            schema_version: 1,
+            batch_id: 'power-mode-history',
+            firmware_version: 'test',
+            records,
+          })
+        ).status,
+      ).toBe(200);
+      const endpoint = `/api/devices/${device}/power/modes?from=${from}&to=${to}`;
+      const result = await (
+        await enabled.request(`${endpoint}&resolution=5min`, 'owner-token')
+      ).json();
+      expect(result).toEqual({
+        resolution: '5min',
+        bucket_ms: bucket,
+        records: [
+          {
+            bucket_ms: from,
+            mode_counts: { walking: 2, stationary: 1, unknown: 1 },
+            sample_count: 4,
+          },
+          { bucket_ms: from + 2 * bucket, mode_counts: { long_stationary: 1 }, sample_count: 1 },
+        ],
+      });
+      for (const resolution of ['hour', 'day']) {
+        const grouped = await (
+          await enabled.request(`${endpoint}&resolution=${resolution}`, 'owner-token')
+        ).json();
+        expect(
+          grouped.records.reduce(
+            (sum: number, record: { sample_count: number }) => sum + record.sample_count,
+            0,
+          ),
+        ).toBe(5);
+        const rollup = await (
+          await enabled.request(
+            `/api/devices/${device}/power?from=${from}&to=${to}&resolution=${resolution}`,
+            'owner-token',
+          )
+        ).json();
+        const firstBucketSize = resolution === 'hour' ? 3600_000 : 86400_000;
+        expect(rollup.records[0].bucket_ms).toBe(
+          Math.floor(from / firstBucketSize) * firstBucketSize,
+        );
+        expect(rollup.records[0].soc_pct.count).toBeGreaterThan(0);
+      }
+      expect((await enabled.request(`${endpoint}&resolution=invalid`, 'owner-token')).status).toBe(
+        422,
+      );
+      expect(
+        (
+          await enabled.request(
+            `/api/devices/${device}/power/modes?from=${from - 2 * 86400000}&to=${to}&resolution=5min`,
+            'owner-token',
+          )
+        ).status,
+      ).toBe(422);
+      expect(
+        (
+          await enabled.request(
+            `/api/devices/${otherDevice}/power/modes?from=${from}&to=${to}`,
+            'owner-token',
+          )
+        ).status,
+      ).toBe(404);
+    } finally {
+      enabled.sqlite.close();
+    }
+  });
 });
 
 describe('network history pagination', () => {

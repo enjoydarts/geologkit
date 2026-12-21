@@ -69,14 +69,29 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
 
     const query = `from=${from}&to=${to}&limit=1000`;
     const recentFrom = now - 24 * 60 * 60_000;
-    const [historyResponse, recentResponse, eventResponse, estimateResponse] = await Promise.all([
-      fetch(`${base}/power?resolution=${resolution}&${query}`),
-      fetch(`${base}/power?resolution=raw&from=${recentFrom}&to=${now}&limit=1000`),
-      fetch(`${base}/power/events?${query}`),
-      fetch(`${base}/power/estimate?from=${now - 12 * 60 * 60_000}&to=${now}&reserve_soc_pct=5`),
-    ]);
+    const modeResolution = period === '24h' ? '5min' : resolution;
+    const [historyResponse, modeResponse, recentResponse, eventResponse, estimateResponse] =
+      await Promise.all([
+        fetch(`${base}/power?resolution=${resolution}&${query}`),
+        fetch(`${base}/power/modes?resolution=${modeResolution}&from=${from}&to=${to}`).catch(
+          () => null,
+        ),
+        fetch(`${base}/power?resolution=raw&from=${recentFrom}&to=${now}&limit=1000`),
+        fetch(`${base}/power/events?${query}`),
+        fetch(`${base}/power/estimate?from=${now - 12 * 60 * 60_000}&to=${now}&reserve_soc_pct=5`),
+      ]);
     const history = historyResponse.ok
       ? ((await historyResponse.json()) as { records?: unknown[] })
+      : null;
+    const modeHistory = modeResponse?.ok
+      ? ((await modeResponse.json().catch(() => null)) as {
+          records?: Array<{
+            bucket_ms: number;
+            mode_counts: Record<string, number>;
+            sample_count: number;
+          }>;
+          bucket_ms?: number;
+        } | null)
       : null;
     const recent = recentResponse.ok
       ? ((await recentResponse.json()) as { records?: unknown[]; next_cursor?: string | null })
@@ -104,6 +119,9 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
       device,
       summary,
       records: history?.records ?? [],
+      modeRecords: modeHistory?.records ?? [],
+      modeBucketMs: modeHistory?.bucket_ms ?? (period === '24h' ? 5 * 60_000 : bucketMs),
+      modeHistoryAvailable: modeHistory !== null,
       recentRecords,
       events: eventPage?.records ?? [],
       estimate: estimateResponse.ok ? await estimateResponse.json() : null,

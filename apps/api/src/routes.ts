@@ -863,11 +863,11 @@ ownerRoutes.get('/api/devices/:id/power', async (c) => {
   const interval = powerPageRange(c, resolution === 'day' ? 366 : 31);
   if (!interval) return err(c, 422, 'invalid_range');
   const { from, to, limit } = interval;
+  const bucket = resolution === 'day' ? day : 3600000;
+  const startBucket = Math.floor(from / bucket) * bucket;
   let start = from,
     recordId = '',
-    afterBucket =
-      Math.floor(from / (resolution === 'day' ? day : 3600000)) *
-      (resolution === 'day' ? day : 3600000);
+    afterBucket = startBucket - bucket;
   const cursor = c.req.query('cursor');
   if (cursor) {
     try {
@@ -882,7 +882,7 @@ ownerRoutes.get('/api/devices/:id/power', async (c) => {
         !Number.isSafeInteger(decoded.time) ||
         (resolution === 'raw' &&
           (typeof decoded.recordId !== 'string' || decoded.time < from || decoded.time >= to)) ||
-        (resolution !== 'raw' && (decoded.time < afterBucket || decoded.time >= to))
+        (resolution !== 'raw' && (decoded.time < startBucket || decoded.time >= to))
       )
         return err(c, 422, 'invalid_cursor');
       if (resolution === 'raw') {
@@ -923,16 +923,14 @@ ownerRoutes.get('/api/devices/:id/power', async (c) => {
           : null,
     });
   }
-  const bucket = resolution === 'hour' ? 3600000 : day;
-  const startBucket = Math.floor(from / bucket) * bucket;
   const endBucket = Math.ceil(to / bucket) * bucket;
   const rows = await c.env.DB.prepare(
     `WITH grouped AS (
-       SELECT ((bucket_ms / ?)*?) AS bucket_ms,metric,SUM(count) AS count,MIN(min) AS min,MAX(max) AS max,SUM(sum)/SUM(count) AS average
+       SELECT (CAST(bucket_ms / ? AS INTEGER)*?) AS bucket_ms,metric,SUM(count) AS count,MIN(min) AS min,MAX(max) AS max,SUM(sum)/SUM(count) AS average
        FROM hourly_rollup WHERE device_id=? AND kind IN ('health','power')
          AND metric IN ('battery_pct','battery_mv','soc_pct','battery_current_ma','battery_temp_c','current_coverage_ratio')
-         AND bucket_ms>=? AND bucket_ms<? AND ((bucket_ms / ?)*?)>?
-       GROUP BY ((bucket_ms / ?)*?),metric
+         AND bucket_ms>=? AND bucket_ms<? AND (CAST(bucket_ms / ? AS INTEGER)*?)>?
+       GROUP BY (CAST(bucket_ms / ? AS INTEGER)*?),metric
      ), buckets AS (SELECT DISTINCT bucket_ms FROM grouped ORDER BY bucket_ms LIMIT ?)
      SELECT grouped.bucket_ms,grouped.metric,grouped.count,grouped.min,grouped.max,grouped.average
      FROM grouped JOIN buckets USING(bucket_ms) ORDER BY grouped.bucket_ms,grouped.metric`,
@@ -988,6 +986,50 @@ ownerRoutes.get('/api/devices/:id/power', async (c) => {
           )
         : null,
   });
+});
+
+ownerRoutes.get('/api/devices/:id/power/modes', async (c) => {
+  const id = c.req.param('id');
+  if (!(await own(c, id))) return err(c, 404, 'device_not_found');
+  const resolution = c.req.query('resolution') ?? '5min';
+  const resolutions = {
+    '5min': { bucketMs: 5 * 60_000, maxDays: 1 },
+    hour: { bucketMs: 60 * 60_000, maxDays: 7 },
+    day: { bucketMs: day, maxDays: 31 },
+  } as const;
+  if (!Object.hasOwn(resolutions, resolution)) return err(c, 422, 'invalid_resolution');
+  const { bucketMs, maxDays } = resolutions[resolution as keyof typeof resolutions];
+  const interval = powerPageRange(c, maxDays);
+  if (!interval) return err(c, 422, 'invalid_range');
+  const { from, to } = interval;
+  // A mode is known only at the observation time. Keep sample counts, including
+  // unreported modes, without estimating how long a device stayed in a mode.
+  const rows = await c.env.DB.prepare(
+    `SELECT CAST(observed_at_ms / ? AS INTEGER) * ? AS bucket_ms,
+       COALESCE(json_extract(payload_json,'$.data.power.effective_mode'),'unknown') AS mode,
+       COUNT(*) AS sample_count
+     FROM telemetry_records
+     WHERE device_id=? AND kind='health' AND observed_at_ms>=? AND observed_at_ms<?
+       AND json_type(payload_json,'$.data.power')='object'
+     GROUP BY bucket_ms,mode ORDER BY bucket_ms,mode`,
+  )
+    .bind(bucketMs, bucketMs, id, from, to)
+    .all<{ bucket_ms: number; mode: string; sample_count: number }>();
+  const records = new Map<
+    number,
+    { bucket_ms: number; mode_counts: Record<string, number>; sample_count: number }
+  >();
+  for (const row of rows.results) {
+    const record = records.get(row.bucket_ms) ?? {
+      bucket_ms: row.bucket_ms,
+      mode_counts: {},
+      sample_count: 0,
+    };
+    record.mode_counts[row.mode] = row.sample_count;
+    record.sample_count += row.sample_count;
+    records.set(row.bucket_ms, record);
+  }
+  return c.json({ resolution, bucket_ms: bucketMs, records: [...records.values()] });
 });
 
 ownerRoutes.get('/api/devices/:id/power/events', async (c) => {

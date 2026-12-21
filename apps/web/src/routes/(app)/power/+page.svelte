@@ -51,6 +51,38 @@
   ] as const;
   const period = $derived(periods.find((item) => item.id === data.period) ?? periods[0]);
   const rollups = $derived((data.records ?? []) as Rollup[]);
+  const modeHistory = $derived.by(() => {
+    const bucketMs = data.modeBucketMs;
+    if (typeof bucketMs !== 'number' || bucketMs <= 0) return [];
+    const counts = new Map((data.modeRecords ?? []).map((item) => [item.bucket_ms, item]));
+    const buckets = [];
+    for (let time = data.from ?? 0; time < (data.to ?? 0); time += bucketMs) {
+      const row = counts.get(time);
+      buckets.push({
+        from: time,
+        to: time + bucketMs,
+        counts: row?.mode_counts ?? null,
+        samples: row?.sample_count ?? 0,
+      });
+    }
+    return buckets;
+  });
+  let selectedModeBucket = $state<number | null>(null);
+  const selectedModeIndex = $derived.by(() => {
+    const index = modeHistory.findIndex((item) => item.from === selectedModeBucket);
+    return index < 0 ? modeHistory.findLastIndex((item) => item.samples > 0) : index;
+  });
+  const selectedMode = $derived(modeHistory[selectedModeIndex]);
+  const modeLegend = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const segment of modeHistory)
+      for (const [mode, count] of Object.entries(segment.counts ?? {}))
+        counts.set(mode, (counts.get(mode) ?? 0) + count);
+    const total = [...counts.values()].reduce((sum, value) => sum + value, 0);
+    return [...counts]
+      .sort((a, b) => b[1] - a[1])
+      .map(([mode, count]) => ({ mode, count, share: total ? count / total : 0 }));
+  });
   const chartRows = $derived.by(() => {
     const byTime = new Map(rollups.map((row) => [row.bucket_ms, row]));
     const rows = [];
@@ -360,6 +392,89 @@
           </section>
         {/each}
       </div>
+      <section class="mode-history" aria-label="省電力モード履歴">
+        <div class="mode-history-heading">
+          <h4>省電力モード履歴</h4>
+          <p>
+            {data.period === '24h'
+              ? '5分'
+              : data.period === '7d'
+                ? '1時間'
+                : '1日'}ごとの観測件数の割合
+          </p>
+        </div>
+        {#if !data.modeHistoryAvailable}
+          <p class="empty">モード履歴を取得できませんでした。</p>
+        {:else if !modeHistory.some((segment) => segment.counts)}
+          <p class="empty">この期間のモード観測がありません。</p>
+        {:else if modeHistory.length}
+          <div class="mode-timeline" aria-label="選択期間中の省電力モード観測">
+            {#each modeHistory as segment (`${segment.from}-${segment.to}`)}
+              <button
+                type="button"
+                class="mode-bucket"
+                class:missing={!segment.samples}
+                title={`${formatTime(segment.from)} · ${segment.samples}件`}
+                aria-label={`${formatTime(segment.from)} · ${segment.samples}件のモード観測`}
+                tabindex="-1"
+                aria-pressed={selectedMode?.from === segment.from}
+                onclick={() => (selectedModeBucket = segment.from)}
+              >
+                {#if segment.counts && segment.samples > 0}
+                  {#each Object.entries(segment.counts) as [mode, count] (mode)}
+                    <span
+                      class={`mode-segment ${mode}`}
+                      style:height={`${(count / segment.samples) * 100}%`}
+                    ></span>
+                  {/each}
+                {/if}
+              </button>
+            {/each}
+          </div>
+          <div class="mode-timeline-axis">
+            <span>{formatTime(data.from)}</span><span>{formatTime(data.to)}</span>
+          </div>
+          {#if selectedMode}
+            <label class="mode-selector">
+              <span>観測時間帯を選択</span>
+              <input
+                type="range"
+                min="0"
+                max={modeHistory.length - 1}
+                step="1"
+                value={selectedModeIndex}
+                aria-valuetext={`${formatTime(selectedMode.from)} 〜 ${formatTime(selectedMode.to)}`}
+                oninput={(event) => {
+                  selectedModeBucket = modeHistory[event.currentTarget.valueAsNumber]?.from ?? null;
+                }}
+              />
+            </label>
+            <div class="selected-mode-detail" aria-live="polite">
+              <strong>{formatTime(selectedMode.from)} 〜 {formatTime(selectedMode.to)}</strong>
+              {#if selectedMode.counts && selectedMode.samples > 0}
+                <span>{selectedMode.samples}件の観測</span>
+                {#each Object.entries(selectedMode.counts) as [mode, count] (mode)}
+                  <span><i class={`mode-swatch ${mode}`}></i>{powerModeLabel(mode)} {count}件</span>
+                {/each}
+              {:else}
+                <span>観測なし</span>
+              {/if}
+            </div>
+          {/if}
+          <ul class="mode-legend">
+            {#each modeLegend as item (item.mode)}
+              <li>
+                <i class={`mode-swatch ${item.mode}`}></i>{powerModeLabel(item.mode)} · {item.count}件
+                ({Math.round(item.share * 100)}%)
+              </li>
+            {/each}
+            <li><i class="mode-swatch missing"></i>観測なし</li>
+          </ul>
+          <p class="measurement-note">
+            各色の割合は観測件数に基づきます。モードごとの実際の滞在時間は未確定です。
+          </p>
+        {/if}
+      </section>
       {#if !rollups.some((row) => row.soc_pct || row.battery_pct || row.battery_mv || row.battery_current_ma)}
         <p class="empty">この期間に表示できる電源サンプルがありません。</p>
       {/if}
@@ -588,6 +703,160 @@
   }
   .power-chart-panel :global(.chart) {
     height: 220px;
+  }
+  .mode-history {
+    margin-top: 18px;
+    padding-top: 14px;
+    border-top: 1px solid var(--glk-border);
+  }
+  .mode-history-heading h4,
+  .mode-history-heading p {
+    margin: 0 0 6px;
+  }
+  .mode-history-heading p,
+  .mode-timeline-axis {
+    color: var(--glk-muted);
+    font-size: 12px;
+  }
+  .mode-timeline {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    height: 58px;
+    margin-top: 12px;
+    overflow: hidden;
+    border-radius: 7px;
+    background: var(--glk-sunken);
+    border: 1px solid var(--glk-border);
+  }
+  .mode-bucket {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    overflow: hidden;
+    background: var(--glk-sunken);
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    cursor: pointer;
+  }
+  .mode-bucket[aria-pressed='true'] {
+    outline: 2px solid var(--glk-text);
+    outline-offset: -2px;
+    z-index: 1;
+  }
+  .mode-bucket.missing,
+  .mode-swatch.missing {
+    background: repeating-linear-gradient(
+      135deg,
+      var(--glk-sunken),
+      var(--glk-sunken) 4px,
+      var(--glk-border) 4px,
+      var(--glk-border) 6px
+    );
+  }
+  .mode-segment,
+  .mode-swatch {
+    background: #9099a8;
+  }
+  .mode-segment.normal_moving,
+  .mode-swatch.normal_moving {
+    background: #4779c5;
+  }
+  .mode-segment.walking,
+  .mode-swatch.walking {
+    background: #17a8b1;
+  }
+  .mode-segment.stationary,
+  .mode-swatch.stationary {
+    background: #7eab62;
+  }
+  .mode-segment.long_stationary,
+  .mode-swatch.long_stationary {
+    background: #286a4c;
+  }
+  .mode-segment.cycling,
+  .mode-swatch.cycling {
+    background: #d29a35;
+  }
+  .mode-segment.vehicle,
+  .mode-swatch.vehicle {
+    background: #925cc4;
+  }
+  .mode-segment.high_accuracy,
+  .mode-swatch.high_accuracy {
+    background: #dc6a8b;
+  }
+  .mode-segment.eco_moving,
+  .mode-swatch.eco_moving {
+    background: #b0a534;
+  }
+  .mode-segment.low_power,
+  .mode-swatch.low_power {
+    background: #59a9d2;
+  }
+  .mode-segment.usb_power,
+  .mode-swatch.usb_power {
+    background: #53667c;
+  }
+  .mode-segment.critical_reserve,
+  .mode-swatch.critical_reserve {
+    background: #ae3849;
+  }
+  .mode-timeline-axis,
+  .mode-legend {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 6px;
+  }
+  .mode-legend {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    padding: 0;
+    list-style: none;
+  }
+  .mode-legend li {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+  }
+  .mode-swatch {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    flex-shrink: 0;
+  }
+  .mode-selector {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 12px;
+    color: var(--glk-muted);
+    font-size: 12px;
+  }
+  .mode-selector input {
+    width: 100%;
+    margin: 0;
+    accent-color: var(--glk-track);
+  }
+  .selected-mode-detail {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+    padding: 10px 12px;
+    margin: 8px 0 12px;
+    border: 1px solid var(--glk-border);
+    border-radius: 6px;
+    font-size: 12px;
+  }
+  .selected-mode-detail span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
   }
   .power-detail-grid {
     display: grid;
