@@ -13,6 +13,7 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
         device: null,
         enabled: false,
         latest: null,
+        latestHealth: null,
         movementEstimate: null,
         summaries: [],
         events: [],
@@ -28,6 +29,7 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
         device,
         enabled,
         latest: null,
+        latestHealth: null,
         movementEstimate: null,
         summaries: [],
         events: [],
@@ -61,7 +63,9 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
       fetch(`${devicePath}/unknown-time?kind=motion_summary`),
       fetch(`${devicePath}/unknown-time?kind=motion_event`),
     ]);
-    const latest = latestResponse.ok ? ((await latestResponse.json()).motion ?? null) : null;
+    const deviceSummary = latestResponse.ok ? await latestResponse.json() : null;
+    const latest = deviceSummary?.motion ?? null;
+    const latestHealth = deviceSummary?.health ?? null;
     const summaries = summaryResponse.ok ? ((await summaryResponse.json()).records ?? []) : [];
     const unknownMotionPage = unknownResponse.ok ? await unknownResponse.json() : null;
     const unknownMotionRecords = unknownMotionPage?.records ?? [];
@@ -135,6 +139,7 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
       device,
       enabled,
       latest,
+      latestHealth,
       movementEstimate,
       summaries,
       events,
@@ -152,6 +157,7 @@ export const load: PageServerLoad = async ({ fetch, url }) => {
       device: null,
       enabled: false,
       latest: null,
+      latestHealth: null,
       movementEstimate: null,
       summaries: [],
       events: [],

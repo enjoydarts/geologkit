@@ -1,8 +1,10 @@
 <script lang="ts">
   import MetricChart from '$lib/MetricChart.svelte';
   import { dynamicRms, motionChartRows } from '$lib/motion';
+  import { powerModeLabel } from '$lib/power-mode';
   let { data } = $props();
   const latest = $derived(data.latest?.data);
+  const latestPowerMode = $derived(data.latestHealth?.data?.power?.effective_mode);
   const formatTime = (value: number | null | undefined) =>
     value == null
       ? '時刻未取得'
@@ -123,9 +125,21 @@
   <section class="motion-grid">
     <article class="panel motion-state">
       <span class="metric-label">動作状態</span>
-      <strong>{motionStates[summary?.motion_state ?? 'unknown'] ?? '未判定'}</strong>
-      <p>{movementModes[summary?.movement_mode ?? 'unknown'] ?? '未判定'}</p>
-      <small>{formatTime(data.latest?.observed_at_ms)}</small>
+      {#if latestPowerMode}
+        <strong>{powerModeLabel(latestPowerMode)}</strong>
+        <small>省電力制御 · {formatTime(data.latestHealth?.observed_at_ms)}</small>
+        <p>センサー・GNSS判定: {motionStates[summary?.motion_state ?? 'unknown'] ?? '未判定'}</p>
+      {:else}
+        <strong>{motionStates[summary?.motion_state ?? 'unknown'] ?? '未判定'}</strong>
+        <p>センサー・GNSS判定</p>
+      {/if}
+      <small>モーション観測 · {formatTime(data.latest?.observed_at_ms)}</small>
+      {#if summary?.motion_state === 'unknown'}
+        <small>静止の確定判定には静かなセンサー観測と新しいGNSS速度が必要です。</small>
+      {/if}
+      {#if summary?.movement_mode && summary.movement_mode !== 'unknown'}
+        <p>移動手段: {movementModes[summary.movement_mode] ?? '未判定'}</p>
+      {/if}
     </article>
     <article class="panel motion-state">
       <span class="metric-label">観測品質</span>
