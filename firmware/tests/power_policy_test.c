@@ -15,8 +15,111 @@ static gl_power_policy_result update(gl_power_policy_state *state, bool automati
 	return result;
 }
 
+static void begin_vehicle(gl_power_policy_state *state, gl_power_policy_input *input)
+{
+	*state = (gl_power_policy_state){0};
+	*input = (gl_power_policy_input){
+		.automatic_enabled = true, .requested_mode = "normal_moving",
+		.soc_known = true, .soc_pct = 90.0, .motion_fresh = true,
+		.motion_state = GL_POWER_MOTION_MOVING, .activity_irq_available = true,
+		.speed_available = true, .speed_mps = 12.0,
+		.monotonic_ms = 1000, .speed_observed_ms = 1000,
+	};
+	gl_power_policy_result result;
+	assert(gl_power_policy_update(state, input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+	input->monotonic_ms = input->speed_observed_ms = 2000;
+	assert(gl_power_policy_update(state, input, &result) == 0);
+	assert(strcmp(result.effective_mode, "vehicle") == 0);
+}
+
+static void test_vehicle_hold_precedence(void)
+{
+	gl_power_policy_state state;
+	gl_power_policy_input input;
+	gl_power_policy_result result;
+	begin_vehicle(&state, &input);
+	/* A new PVT inside the vehicle hysteresis margin renews the bound. */
+	input.speed_mps = 7.0;
+	input.monotonic_ms = input.speed_observed_ms = 30000;
+	assert(gl_power_policy_update(&state, &input, &result) == 0);
+	assert(strcmp(result.mode_reason, "automatic_speed_class") == 0);
+	input.monotonic_ms = 65001; /* same PVT has aged past 35s */
+	assert(gl_power_policy_update(&state, &input, &result) == 0);
+	assert(strcmp(result.mode_reason, "automatic_vehicle_hold") == 0);
+	input.speed_available = false;
+	input.monotonic_ms = 119999;
+	assert(gl_power_policy_update(&state, &input, &result) == 0);
+	assert(strcmp(result.effective_mode, "vehicle") == 0);
+	input.monotonic_ms = 120000;
+	assert(gl_power_policy_update(&state, &input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+
+	begin_vehicle(&state, &input);
+	input.speed_available = false;
+	input.motion_fresh = false;
+	input.monotonic_ms = 3000;
+	assert(gl_power_policy_update(&state, &input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+	input.motion_fresh = true;
+	input.monotonic_ms = 4000;
+	assert(gl_power_policy_update(&state, &input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+
+	begin_vehicle(&state, &input);
+	input.speed_available = false;
+	input.motion_state = GL_POWER_MOTION_UNKNOWN;
+	input.stationary_quiet_confirmed = true;
+	input.quiet_duration_s = 1800;
+	input.monotonic_ms = 3000;
+	assert(gl_power_policy_update(&state, &input, &result) == 0);
+	assert(strcmp(result.effective_mode, "long_stationary") == 0 && !result.gnss_allowed);
+	input.stationary_quiet_confirmed = false;
+	input.motion_state = GL_POWER_MOTION_MOVING;
+	input.monotonic_ms = 4000;
+	assert(gl_power_policy_update(&state, &input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+
+	begin_vehicle(&state, &input);
+	input.speed_available = false;
+	input.requested_mode = "eco_moving";
+	input.monotonic_ms = 3000;
+	assert(gl_power_policy_update(&state, &input, &result) == 0);
+	assert(strcmp(result.effective_mode, "eco_moving") == 0);
+	input.requested_mode = "normal_moving";
+	input.monotonic_ms = 4000;
+	assert(gl_power_policy_update(&state, &input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+
+	begin_vehicle(&state, &input);
+	input.speed_available = false;
+	input.soc_pct = 10.0;
+	for (unsigned i = 0; i < 3; ++i) {
+		input.monotonic_ms += 1000;
+		assert(gl_power_policy_update(&state, &input, &result) == 0);
+	}
+	assert(strcmp(result.effective_mode, "low_power") == 0);
+	input.soc_pct = 15.0;
+	for (unsigned i = 0; i < 3; ++i) {
+		input.monotonic_ms += 1000;
+		assert(gl_power_policy_update(&state, &input, &result) == 0);
+	}
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+
+	begin_vehicle(&state, &input);
+	input.speed_available = false;
+	input.soc_pct = 5.0;
+	for (unsigned i = 0; i < 3; ++i) {
+		input.monotonic_ms += 1000;
+		assert(gl_power_policy_update(&state, &input, &result) == 0);
+	}
+	assert(strcmp(result.effective_mode, "critical_reserve") == 0 &&
+	       !result.gnss_allowed && !result.upload_allowed);
+}
+
 int main(void)
 {
+	test_vehicle_hold_precedence();
 	gl_power_policy_state state = {0};
 	gl_power_policy_state warning_state = {0};
 	gl_power_policy_result result;
@@ -165,18 +268,104 @@ int main(void)
 	motion_input.speed_observed_ms = 6000;
 	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
 	assert(strcmp(result.effective_mode, "vehicle") == 0 && result.gnss_interval_s == 2);
+	assert(strcmp(result.mode_reason, "automatic_speed_class") == 0);
 	motion_input.speed_available = false;
 	motion_input.monotonic_ms = 7000;
 	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
-	assert(strcmp(result.effective_mode, "normal_moving") == 0 && result.gnss_interval_s == 30);
+	assert(strcmp(result.effective_mode, "vehicle") == 0 && result.gnss_interval_s == 2 &&
+	       strcmp(result.mode_reason, "automatic_vehicle_hold") == 0);
+	/* A duplicate qualifying PVT cannot renew the hold's timestamp. */
+	motion_input.speed_available = true;
+	motion_input.speed_mps = 12.0;
+	motion_input.speed_observed_ms = 6000;
+	motion_input.monotonic_ms = 12000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "vehicle") == 0);
+	/* Fresh slow/unknown samples preserve the committed vehicle cadence, while
+	 * repeating the same PVT timestamp cannot extend its 90 second lease. */
+	motion_input.speed_available = true;
+	motion_input.speed_mps = 2.0;
+	motion_input.monotonic_ms = 13000;
+	motion_input.speed_observed_ms = 13000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "vehicle") == 0 &&
+	       strcmp(result.mode_reason, "automatic_vehicle_hold") == 0);
+	motion_input.speed_available = false;
+	motion_input.monotonic_ms = 95000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "vehicle") == 0);
+	motion_input.monotonic_ms = 96000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0 && result.gnss_interval_s == 30 &&
+	       strcmp(result.mode_reason, "automatic_moving") == 0);
+	/* Expiry requires two fresh, distinct PVTs before a slower class can commit. */
+	motion_input.speed_available = true;
+	motion_input.speed_mps = 5.0;
+	motion_input.monotonic_ms = 97000;
+	motion_input.speed_observed_ms = 7000; /* stale prior observation */
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+	motion_input.speed_observed_ms = 97000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+	motion_input.monotonic_ms = 98000;
+	motion_input.speed_observed_ms = 98000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "cycling") == 0 && result.gnss_interval_s == 7);
+	/* Two fresh vehicle observations start a new bounded hold. */
+	motion_input.speed_mps = 12.0;
+	motion_input.monotonic_ms = 99000;
+	motion_input.speed_observed_ms = 99000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	motion_input.monotonic_ms = 100000;
+	motion_input.speed_observed_ms = 100000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "vehicle") == 0);
+	/* Confirmed stationary and stale motion override/reset the vehicle hold. */
+	motion_input.speed_available = false;
+	motion_input.motion_state = GL_POWER_MOTION_STATIONARY;
+	motion_input.stationary_quiet_confirmed = true;
+	motion_input.stationary_duration_s = 60;
+	motion_input.quiet_duration_s = 60;
+	motion_input.monotonic_ms = 101000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "stationary") == 0);
+	motion_input.stationary_quiet_confirmed = false;
+	motion_input.motion_state = GL_POWER_MOTION_MOVING;
+	motion_input.motion_fresh = false;
+	motion_input.motion_age_s = 71;
+	motion_input.monotonic_ms = 102000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+	/* A fresh unknown-motion interval may hold cadence after a real vehicle PVT. */
+	motion_input.motion_fresh = true;
+	motion_input.motion_age_s = 1;
+	motion_input.motion_state = GL_POWER_MOTION_MOVING;
+	motion_input.speed_available = true;
+	motion_input.speed_mps = 12.0;
+	motion_input.monotonic_ms = 103000;
+	motion_input.speed_observed_ms = 103000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	motion_input.monotonic_ms = 104000;
+	motion_input.speed_observed_ms = 104000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	motion_input.speed_available = false;
+	motion_input.motion_state = GL_POWER_MOTION_UNKNOWN;
+	motion_input.monotonic_ms = 105000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "vehicle") == 0 &&
+	       strcmp(result.mode_reason, "automatic_vehicle_hold") == 0);
 	motion_input.usb_powered = true;
 	motion_input.controlled_stationary_sleep = true;
+	motion_input.monotonic_ms = 106000;
 	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
 	assert(strcmp(result.effective_mode, "normal_moving") == 0);
 	motion_input.usb_powered = false;
 	motion_input.controlled_stationary_sleep = false;
 	motion_input.gnss_fresh = true;
 	motion_input.motion_state = GL_POWER_MOTION_MOVING;
+	motion_input.speed_available = false;
+	motion_input.monotonic_ms = 107000;
 	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
 	assert(strcmp(result.effective_mode, "normal_moving") == 0 &&
 	       strcmp(result.mode_reason, "automatic_moving") == 0 && !result.automatic_override);

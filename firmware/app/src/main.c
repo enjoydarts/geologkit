@@ -35,7 +35,7 @@
 #if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
 #define FIRMWARE_VERSION CONFIG_MCUBOOT_IMGTOOL_SIGN_VERSION
 #elif defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS) || (defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY) && defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY) && defined(CONFIG_GEOLOGKIT_STATUS_LED))
-#define FIRMWARE_VERSION "0.1.19"
+#define FIRMWARE_VERSION "0.1.20"
 #elif defined(CONFIG_GEOLOGKIT_STATUS_LED) || defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
 #define FIRMWARE_VERSION "0.1.5"
 #elif defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
@@ -113,7 +113,7 @@ static void power_initialize(gl_power_data *power)
     power->effective_mode = "normal_moving";
     power->mode_reason = "automatic_policy_disabled";
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED) && defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
-    power->policy_version = 5;
+    power->policy_version = 6;
 #else
     power->policy_version = 4;
 #endif

@@ -51,6 +51,7 @@ typedef struct {
 	const char *motion_candidate_mode;
 	const char *motion_committed_mode;
 	uint64_t motion_last_observed_ms;
+	uint64_t vehicle_last_speed_ms;
 	uint8_t motion_candidate_count;
 } gl_power_policy_state;
 
@@ -72,7 +73,8 @@ typedef struct {
  * required at a threshold and at its +5pp recovery threshold. Automatic mode
  * is opt-in; unknown SOC never creates a low-battery state. Automatic stationary
  * uses confirmed accelerometer quiet windows and activity IRQ wake; GNSS speed
- * selects movement cadence when fresh and unambiguous. */
+ * selects movement cadence when fresh and unambiguous. A confirmed vehicle
+ * class tolerates a bounded speed gap while motion evidence is still fresh. */
 int gl_power_policy_update(gl_power_policy_state *state,
 			   const gl_power_policy_input *input,
 			   gl_power_policy_result *result);

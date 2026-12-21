@@ -145,12 +145,61 @@ static const char *speed_mode(double speed)
 	return "vehicle";
 }
 
-static const char *stable_speed_mode(gl_power_policy_state *state,
-				     const gl_power_policy_input *input)
+#define VEHICLE_SPEED_HOLD_MS UINT64_C(90000)
+
+static void reset_speed_class(gl_power_policy_state *state)
 {
-	if (!input->speed_available || !isfinite(input->speed_mps) || input->speed_mps < 0.0 ||
-	    !input->speed_observed_ms || input->speed_observed_ms > input->monotonic_ms ||
-	    input->monotonic_ms - input->speed_observed_ms > UINT64_C(35000)) {
+	state->motion_candidate_mode = NULL;
+	state->motion_candidate_count = 0;
+	state->motion_committed_mode = "normal_moving";
+	state->motion_last_observed_ms = 0;
+	state->vehicle_last_speed_ms = 0;
+}
+
+static bool vehicle_committed(const gl_power_policy_state *state)
+{
+	return state->motion_committed_mode && !strcmp(state->motion_committed_mode, "vehicle");
+}
+
+static const char *stable_speed_mode(gl_power_policy_state *state,
+				     const gl_power_policy_input *input, bool *vehicle_held)
+{
+	*vehicle_held = false;
+	const bool fresh_speed = input->speed_available && isfinite(input->speed_mps) &&
+		input->speed_mps >= 0.0 && input->speed_mps <= 100.0 &&
+		input->speed_observed_ms && input->speed_observed_ms <= input->monotonic_ms &&
+		input->monotonic_ms - input->speed_observed_ms <= UINT64_C(35000) &&
+		input->speed_observed_ms >= state->motion_last_observed_ms;
+	const bool new_speed = fresh_speed && input->speed_observed_ms > state->motion_last_observed_ms;
+	if (new_speed) state->motion_last_observed_ms = input->speed_observed_ms;
+
+	/* A vehicle keeps its 15% lower speed margin. For temporary low speeds
+	 * or missing PVTs, retain its cadence for at most 90 seconds from the
+	 * timestamp of the last supporting GNSS observation, never from a poll. */
+	if (vehicle_committed(state)) {
+		if (fresh_speed && input->speed_mps >= 6.8) {
+			if (new_speed) state->vehicle_last_speed_ms = input->speed_observed_ms;
+			state->motion_candidate_mode = NULL;
+			state->motion_candidate_count = 0;
+			return "vehicle";
+		}
+		if (input->motion_state != GL_POWER_MOTION_STATIONARY &&
+		    state->vehicle_last_speed_ms &&
+		    input->monotonic_ms >= state->vehicle_last_speed_ms &&
+		    input->monotonic_ms - state->vehicle_last_speed_ms < VEHICLE_SPEED_HOLD_MS) {
+			state->motion_candidate_mode = NULL;
+			state->motion_candidate_count = 0;
+			*vehicle_held = true;
+			return "vehicle";
+		}
+		/* The hold is bounded even if lower speed is persistent or missing.
+		 * Re-enter any speed band through the usual distinct PVT debounce. */
+		state->motion_committed_mode = "normal_moving";
+		state->motion_candidate_mode = NULL;
+		state->motion_candidate_count = 0;
+		state->vehicle_last_speed_ms = 0;
+	}
+	if (!fresh_speed) {
 		state->motion_candidate_mode = NULL;
 		state->motion_candidate_count = 0;
 		state->motion_committed_mode = "normal_moving";
@@ -161,7 +210,6 @@ static const char *stable_speed_mode(gl_power_policy_state *state,
 	if (state->motion_committed_mode) {
 		if (!strcmp(state->motion_committed_mode, "walking") && input->speed_mps >= 2.125 && input->speed_mps <= 2.875) raw = "walking";
 		else if (!strcmp(state->motion_committed_mode, "cycling") && input->speed_mps >= 2.125 && input->speed_mps <= 9.2) raw = "cycling";
-		else if (!strcmp(state->motion_committed_mode, "vehicle") && input->speed_mps >= 6.8) raw = "vehicle";
 	}
 	if (!state->motion_committed_mode) state->motion_committed_mode = "normal_moving";
 	if (!strcmp(raw, state->motion_committed_mode)) {
@@ -169,8 +217,7 @@ static const char *stable_speed_mode(gl_power_policy_state *state,
 		state->motion_candidate_count = 0;
 		return state->motion_committed_mode;
 	}
-	if (input->speed_observed_ms != state->motion_last_observed_ms) {
-		state->motion_last_observed_ms = input->speed_observed_ms;
+	if (new_speed) {
 		if (state->motion_candidate_mode && !strcmp(state->motion_candidate_mode, raw)) {
 			if (state->motion_candidate_count < 2U) ++state->motion_candidate_count;
 		} else {
@@ -181,6 +228,7 @@ static const char *stable_speed_mode(gl_power_policy_state *state,
 			state->motion_committed_mode = raw;
 			state->motion_candidate_mode = NULL;
 			state->motion_candidate_count = 0;
+			if (vehicle_committed(state)) state->vehicle_last_speed_ms = input->speed_observed_ms;
 		}
 	}
 	return state->motion_committed_mode;
@@ -197,9 +245,7 @@ int gl_power_policy_update(gl_power_policy_state *state,
 	    input->motion_state > GL_POWER_MOTION_STATIONARY) return -EINVAL;
 	if (!input->automatic_enabled || input->usb_powered ||
 	    !input->requested_mode || strcmp(input->requested_mode, "normal_moving") != 0) {
-		state->motion_candidate_mode = NULL;
-		state->motion_candidate_count = 0;
-		state->motion_committed_mode = "normal_moving";
+		reset_speed_class(state);
 	}
 	update_battery_state(state, input);
 	const char *requested = input->requested_mode ? input->requested_mode : "normal_moving";
@@ -217,6 +263,7 @@ int gl_power_policy_update(gl_power_policy_state *state,
 		    input->activity_irq_available && input->motion_state != GL_POWER_MOTION_MOVING;
 		if (input->speed_available && input->speed_mps > 0.30) quiet_confirmed = false;
 		if (quiet_confirmed) {
+			reset_speed_class(state);
 			uint32_t quiet_s = input->quiet_duration_s > input->stationary_duration_s ?
 				input->quiet_duration_s : input->stationary_duration_s;
 			const uint32_t long_stationary_after = input->adaptive_long_stationary_after_s >= 1800U &&
@@ -228,24 +275,32 @@ int gl_power_policy_update(gl_power_policy_state *state,
 		    input->quiet_motion && input->activity_irq_available &&
 		    input->motion_state != GL_POWER_MOTION_MOVING &&
 		    (!input->speed_available || input->speed_mps <= 0.30)) {
+			reset_speed_class(state);
 			result->effective_mode = "stationary";
 			result->mode_reason = "automatic_stationary_hold";
 			result->automatic_override = true;
-		} else if (fresh_motion && (input->motion_state == GL_POWER_MOTION_MOVING || input->speed_available)) {
-			result->effective_mode = stable_speed_mode(state, input);
-			result->mode_reason = strcmp(result->effective_mode, "normal_moving") == 0 ?
+		} else if (fresh_motion && (input->motion_state == GL_POWER_MOTION_MOVING ||
+		    input->speed_available || (vehicle_committed(state) && input->motion_state != GL_POWER_MOTION_STATIONARY))) {
+			bool vehicle_held;
+			result->effective_mode = stable_speed_mode(state, input, &vehicle_held);
+			result->mode_reason = vehicle_held ? "automatic_vehicle_hold" :
+				strcmp(result->effective_mode, "normal_moving") == 0 ?
 				"automatic_moving" : "automatic_speed_class";
 			result->automatic_override = strcmp(result->effective_mode, "normal_moving") != 0;
+		} else {
+			reset_speed_class(state);
 		}
 	}
 	if (state->warning_active && !strcmp(result->mode_reason, "manual_mode"))
 		result->mode_reason = "battery_warning_20_percent";
 	if (input->automatic_enabled && state->stage == 2U) {
+		reset_speed_class(state);
 		result->effective_mode = "critical_reserve";
 		result->mode_reason = "battery_critical_5_percent";
 		result->critical = true;
 		result->automatic_override = true;
 	} else if (input->automatic_enabled && state->stage == 1U) {
+		reset_speed_class(state);
 		result->effective_mode = "low_power";
 		result->mode_reason = "battery_low_10_percent";
 		result->automatic_override = true;
