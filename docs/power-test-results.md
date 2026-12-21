@@ -1,6 +1,12 @@
 # Power extension test results
 
-Device: Nordic Thingy:91 X, PCA20065. SDK: nRF Connect SDK v3.2.0. Existing production image: autonomous firmware 0.1.3 (Onomondo production profile).
+## Latest device validation (2026-12-21 JST)
+
+- Firmware 0.1.19 was observed live at 16:26 JST after the application-only USB update. Its 16:16:31 health sample reported battery power, stationary mode, 99.75% estimated SOC, 21.256 mA average current for the preceding health window, 299 battery-only seconds, and 0.99 current coverage. This is one five-minute health window and does not establish calibrated board current or remaining runtime.
+- Earlier 0.1.18 battery-only stationary and long-stationary observations from 15:04 through 15:54 reported SOC from 98.98% to 98.90%. Five-minute current windows ranged from 1.237 to 6.506 mA. The 0.1.18 queue was between 29 and 60 pending batches across these observations, with nominal 15-minute long-stationary uploads. This sample does not establish a stable queue drain rate or long-term battery life.
+- The production estimate of remaining hours is still unavailable from these short windows. Continue the documented 24-hour battery-only run with the normal cadence before drawing a runtime conclusion.
+
+Device: Nordic Thingy:91 X, PCA20065. SDK: nRF Connect SDK v3.2.0. Initial production image: autonomous firmware 0.1.3 (Onomondo production profile).
 
 ## Measurements before v1.3
 
