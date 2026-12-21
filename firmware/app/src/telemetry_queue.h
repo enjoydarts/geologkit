@@ -21,10 +21,7 @@
 
 struct gl_telemetry_queue {
     struct nvs_fs fs;
-    struct k_mutex lock;
     const struct flash_area *area;
-    /* One serialized scratch record avoids several kilobytes of Zephyr thread stack. */
-    uint8_t scratch[GL_TQ_STORAGE_RECORD_MAX];
     /* Rebuilt from validated NVS records at mount; avoids repeated flash scans. */
     uint32_t slot_sequence[GL_TQ_CAPACITY];
     uint16_t slot_fingerprint[GL_TQ_CAPACITY];
@@ -61,7 +58,7 @@ int gl_telemetry_queue_peek(struct gl_telemetry_queue *queue,
 int gl_telemetry_queue_peek_after(struct gl_telemetry_queue *queue, uint32_t sequence,
                                  struct gl_telemetry_batch *batch);
 /* Visit up to limit oldest items selected from the RAM slot index. The queue lock is
- * held during callbacks. Return 0 to continue, 1 to stop successfully, or a
+ * held during callbacks for all queue instances. Return 0 to continue, 1 to stop successfully, or a
  * negative errno to stop with failure. Visitors must not call queue APIs. */
 int gl_telemetry_queue_visit_oldest(struct gl_telemetry_queue *queue, size_t limit,
                                     struct gl_telemetry_batch *scratch,

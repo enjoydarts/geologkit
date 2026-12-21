@@ -2,6 +2,7 @@
 #define GEOLOGKIT_QUEUE_MOCK_H
 
 #include <stdbool.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -18,8 +19,9 @@ struct flash_area {
     size_t fa_size;
 };
 struct flash_pages_info { size_t size; };
-struct k_mutex { bool locked; };
+struct k_mutex { pthread_mutex_t mutex; };
 #define K_FOREVER 0
+#define K_MUTEX_DEFINE(name) struct k_mutex name = {PTHREAD_MUTEX_INITIALIZER}
 
 int nvs_mount(struct nvs_fs *fs);
 ssize_t nvs_read(struct nvs_fs *fs, uint16_t id, void *data, size_t len);

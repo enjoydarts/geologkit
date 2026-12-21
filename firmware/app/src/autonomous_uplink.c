@@ -87,10 +87,14 @@
 #endif
 
 static struct gl_telemetry_queue queue, trial_queue;
-static struct gl_telemetry_batch pending_batch;
-static struct gl_lte_response response;
+/* The uplink worker finishes copying queue data before starting a transport
+ * request. Share these two large buffers; neither is used by other threads. */
+static union {
+    struct gl_telemetry_batch pending_batch;
+    struct gl_lte_response response;
+} uplink_workspace;
 static char upload_payload[UPLOAD_PAYLOAD_MAX];
-BUILD_ASSERT(sizeof(response.body) >= 2048U, "A-GNSS REST RX scratch needs 2048 bytes");
+BUILD_ASSERT(sizeof(uplink_workspace.response.body) >= 2048U, "A-GNSS REST RX scratch needs 2048 bytes");
 BUILD_ASSERT(sizeof(upload_payload) >= 4096U + 600U,
 	     "A-GNSS data and JWT scratch need 4696 bytes");
 static struct {
@@ -319,10 +323,10 @@ static int fota_poll_and_download(const struct gl_provision_snapshot *provision)
         .api_path = GL_LTE_API_FOTA_OFFER,
         .identity_auth = true,
     };
-    int rc = gl_lte_transport_post(&request, &response);
+    int rc = gl_lte_transport_post(&request, &uplink_workspace.response);
     if (rc) return rc;
-    if (response.http_status == 404) return 0;
-    if (response.http_status != 200 || response.body_len != GL_FOTA_MANIFEST_WIRE_SIZE) {
+    if (uplink_workspace.response.http_status == 404) return 0;
+    if (uplink_workspace.response.http_status != 200 || uplink_workspace.response.body_len != GL_FOTA_MANIFEST_WIRE_SIZE) {
         return -EPROTO;
     }
     int64_t now_ms = 0;
@@ -333,7 +337,7 @@ static int fota_poll_and_download(const struct gl_provision_snapshot *provision)
     if (rc) return rc;
 
     k_sem_reset(&fota_state_sem);
-    rc = gl_secure_fota_start((const uint8_t *)response.body,
+    rc = gl_secure_fota_start((const uint8_t *)uplink_workspace.response.body,
                               (uint64_t)now_ms / 1000u, running_version,
                               atomic_get(&usb_powered) != 0);
     if (rc) return rc;
@@ -552,8 +556,12 @@ static int make_upload_payload(const struct gl_provision_snapshot *provision, si
     upload_record_count = 0;
     size_t offset = 0;
     int rc;
-    if (provision->trial_only) rc = append_upload_batch(&pending_batch, &offset);
-    else rc = gl_telemetry_queue_visit_oldest(&queue, UPLOAD_BATCH_MAX, &pending_batch,
+    if (provision->trial_only) {
+        /* A transport response may have reused the workspace since peek_next. */
+        rc = gl_telemetry_queue_peek_run(&trial_queue, provision->test_run_id,
+                                         &uplink_workspace.pending_batch);
+        if (!rc) rc = append_upload_batch(&uplink_workspace.pending_batch, &offset);
+    } else rc = gl_telemetry_queue_visit_oldest(&queue, UPLOAD_BATCH_MAX, &uplink_workspace.pending_batch,
                                             append_upload_batch, &offset);
     if (rc < 0) return rc;
     if (!upload_batch_count) return -ENOENT;
@@ -627,8 +635,8 @@ static int begin_trial(const struct gl_provision_snapshot *provision)
 static int peek_next(const struct gl_provision_snapshot *provision)
 {
     if (provision->trial_only)
-        return gl_telemetry_queue_peek_run(&trial_queue, provision->test_run_id, &pending_batch);
-    return gl_telemetry_queue_peek(&queue, &pending_batch);
+        return gl_telemetry_queue_peek_run(&trial_queue, provision->test_run_id, &uplink_workspace.pending_batch);
+    return gl_telemetry_queue_peek(&queue, &uplink_workspace.pending_batch);
 }
 
 static int upload_one(const struct gl_provision_snapshot *provision, bool attach,
@@ -640,6 +648,9 @@ static int upload_one(const struct gl_provision_snapshot *provision, bool attach
         extra_deadline - prepare_start_ms < 1000)) return -EINTR;
     size_t upload_len;
     int rc = make_upload_payload(provision, &upload_len);
+    /* Queue scratch is no longer live, including on preparation failure.
+     * Keep the response stage/status clear until transport actually starts. */
+    memset(&uplink_workspace.response, 0, sizeof(uplink_workspace.response));
     if (rc) return rc;
     printk("GEOLOGKIT_UPLINK {\"status\":\"payload_ready\",\"batches\":%u,\"bytes\":%u,\"prepare_ms\":%" PRId64 "}\n",
            (unsigned)upload_batch_count, (unsigned)upload_len, k_uptime_get() - prepare_start_ms);
@@ -676,45 +687,45 @@ static int upload_one(const struct gl_provision_snapshot *provision, bool attach
         .identity_auth = provision->identity_auth,
     };
     const int64_t transport_start_ms = k_uptime_get();
-    rc = gl_lte_transport_post(&request, &response);
+    rc = gl_lte_transport_post(&request, &uplink_workspace.response);
     const int64_t transport_end_ms = k_uptime_get();
     k_mutex_lock(&network_lock, K_FOREVER);
     /* Count completed telemetry HTTP payloads, excluding protocol overhead. */
     if (!rc) {
         network_tx_bytes += upload_len;
-        network_rx_bytes += response.body_len;
+        network_rx_bytes += uplink_workspace.response.body_len;
     }
     if (attach) {
         last_network = (gl_network_data){0};
         last_network.profile_id = provision->trial_only ? "onomondo_trial" :
             provision->profile == GL_PROVISION_PROFILE_ONOMONDO_PRODUCTION ? "onomondo_production" : "soracom_air_jp";
-        last_network.rat = response.serving_rat == GL_LTE_RAT_LTEM ? "lte-m" :
-            response.serving_rat == GL_LTE_RAT_NBIOT ? "nb-iot" : NULL;
-        memcpy(last_network.serving_plmn, response.serving_plmn, sizeof last_network.serving_plmn);
-        last_network.has_rsrp = response.has_rsrp;
-        last_network.rsrp_dbm = response.rsrp_dbm;
-        last_network.has_rsrq = response.has_rsrq;
-        last_network.rsrq_db = response.rsrq_db;
-        last_network.has_snr = response.has_snr;
-        last_network.snr_db = response.snr_db;
-        last_network.has_roaming = response.registration == GL_LTE_REGISTRATION_HOME ||
-            response.registration == GL_LTE_REGISTRATION_ROAMING;
-        last_network.roaming = response.registration == GL_LTE_REGISTRATION_ROAMING;
-        last_network.has_attach_ms = response.attach_duration_ms > 0 && last_network.has_roaming;
-        last_network.attach_ms = response.attach_duration_ms;
-        if ((rc || response.http_status != 200) && network_failures < UINT32_MAX) network_failures++;
+        last_network.rat = uplink_workspace.response.serving_rat == GL_LTE_RAT_LTEM ? "lte-m" :
+            uplink_workspace.response.serving_rat == GL_LTE_RAT_NBIOT ? "nb-iot" : NULL;
+        memcpy(last_network.serving_plmn, uplink_workspace.response.serving_plmn, sizeof last_network.serving_plmn);
+        last_network.has_rsrp = uplink_workspace.response.has_rsrp;
+        last_network.rsrp_dbm = uplink_workspace.response.rsrp_dbm;
+        last_network.has_rsrq = uplink_workspace.response.has_rsrq;
+        last_network.rsrq_db = uplink_workspace.response.rsrq_db;
+        last_network.has_snr = uplink_workspace.response.has_snr;
+        last_network.snr_db = uplink_workspace.response.snr_db;
+        last_network.has_roaming = uplink_workspace.response.registration == GL_LTE_REGISTRATION_HOME ||
+            uplink_workspace.response.registration == GL_LTE_REGISTRATION_ROAMING;
+        last_network.roaming = uplink_workspace.response.registration == GL_LTE_REGISTRATION_ROAMING;
+        last_network.has_attach_ms = uplink_workspace.response.attach_duration_ms > 0 && last_network.has_roaming;
+        last_network.attach_ms = uplink_workspace.response.attach_duration_ms;
+        if ((rc || uplink_workspace.response.http_status != 200) && network_failures < UINT32_MAX) network_failures++;
         network_sample_ms = k_uptime_get();
     }
     k_mutex_unlock(&network_lock);
     printk("GEOLOGKIT_LTE {\"stage\":%d,\"code\":%d,\"registration\":%d,\"rat\":%d,\"attach_ms\":%u,\"http\":%d,\"transport_ms\":%" PRId64 "}\n",
-           response.stage, rc, response.registration, response.serving_rat,
-           response.attach_duration_ms, response.http_status, transport_end_ms - transport_start_ms);
+           uplink_workspace.response.stage, rc, uplink_workspace.response.registration, uplink_workspace.response.serving_rat,
+           uplink_workspace.response.attach_duration_ms, uplink_workspace.response.http_status, transport_end_ms - transport_start_ms);
     if (rc) return rc;
-    if (response.http_status != 200) return -EPROTO;
+    if (uplink_workspace.response.http_status != 200) return -EPROTO;
     const char *record_ids[UPLOAD_RECORD_MAX];
     for (size_t i = 0; i < upload_record_count; ++i) record_ids[i] = upload_record_ids[i];
     uint64_t acknowledged_time = 0;
-    rc = gl_telemetry_ack_validate(response.body, response.body_len, upload_batches[0].batch_id,
+    rc = gl_telemetry_ack_validate(uplink_workspace.response.body, uplink_workspace.response.body_len, upload_batches[0].batch_id,
                                    record_ids, upload_record_count, &acknowledged_time);
     if (rc) return rc;
     if (acknowledged_time >= EPOCH_2020_MS && acknowledged_time < UINT64_C(4102444800000)) {
@@ -791,11 +802,11 @@ static void enroll_identity(const struct gl_provision_snapshot *provision)
             .profile = GL_LTE_PROFILE_LTEM, .operation_budget_ms = 25000,
             .allow_network_attach = false, .keep_gnss_active = true, .api_path = GL_LTE_API_IDENTITY,
         };
-        rc = gl_lte_transport_post(&request, &response);
-        if (!rc && response.http_status != 200 && response.http_status != 201) rc = -EACCES;
+        rc = gl_lte_transport_post(&request, &uplink_workspace.response);
+        if (!rc && uplink_workspace.response.http_status != 200 && uplink_workspace.response.http_status != 201) rc = -EACCES;
         if (!rc) {
             struct identity_enrollment_ack ack = {0};
-            int64_t fields = json_obj_parse(response.body, response.body_len, identity_ack_descr,
+            int64_t fields = json_obj_parse(uplink_workspace.response.body, uplink_workspace.response.body_len, identity_ack_descr,
                                              ARRAY_SIZE(identity_ack_descr), &ack);
             if (fields != ((INT64_C(1) << ARRAY_SIZE(identity_ack_descr)) - 1) ||
                 !ack.ok || !ack.key_version || strcmp(ack.auth_method, "modem_es256")) rc = -EBADMSG;
@@ -846,7 +857,7 @@ static bool safe_cloud_id(const char *value, size_t size)
 static int cloud_post(const struct gl_provision_snapshot *provision,
                       enum gl_lte_api_path api_path, const char *body)
 {
-    response.http_status = 0;
+    uplink_workspace.response.http_status = 0;
     if (!gl_provision_is_started() || !atomic_get(&power_upload_allowed) || provision->trial_only)
         return -ECANCELED;
     const struct gl_lte_request request = {
@@ -862,9 +873,9 @@ static int cloud_post(const struct gl_provision_snapshot *provision,
         .api_path = api_path,
         .identity_auth = provision->identity_auth,
     };
-    int rc = gl_lte_transport_post(&request, &response);
+    int rc = gl_lte_transport_post(&request, &uplink_workspace.response);
     if (rc) return rc;
-    return (response.http_status == 200 || response.http_status == 201) ? 0 : -EACCES;
+    return (uplink_workspace.response.http_status == 200 || uplink_workspace.response.http_status == 201) ? 0 : -EACCES;
 }
 
 static int fetch_cloud_grant(const struct gl_provision_snapshot *provision,
@@ -877,7 +888,7 @@ static int fetch_cloud_grant(const struct gl_provision_snapshot *provision,
 	int rc = cloud_post(provision, GL_LTE_API_CLOUD_BUDGET, body);
     if (rc) return rc;
     struct grant_wire wire = {0};
-    int64_t fields = json_obj_parse(response.body, response.body_len, grant_descr, ARRAY_SIZE(grant_descr), &wire);
+    int64_t fields = json_obj_parse(uplink_workspace.response.body, uplink_workspace.response.body_len, grant_descr, ARRAY_SIZE(grant_descr), &wire);
     if (fields != ((INT64_C(1) << ARRAY_SIZE(grant_descr)) - 1) ||
 	    strcmp(wire.device_id, provision->device_uuid) || strcmp(wire.meter, meter_name) ||
         !safe_cloud_id(wire.grant_id, sizeof(wire.grant_id)) || !safe_cloud_id(wire.period_id, sizeof(wire.period_id)))
@@ -912,7 +923,7 @@ static const struct json_obj_descr attempt_descr[] = {
 static int report_cloud_attempt(const struct gl_provision_snapshot *provision, const char *grant_id,
 				const char *request_id, const char *meter, const char *result)
 {
-    response.http_status = 0;
+    uplink_workspace.response.http_status = 0;
     if (!safe_cloud_id(grant_id, GL_CUB_GRANT_ID_MAX + 1) ||
 	    !safe_cloud_id(request_id, GL_CUB_ATTEMPT_ID_MAX + 1) ||
 	    !safe_cloud_id(meter, 16U)) return -EINVAL;
@@ -924,11 +935,11 @@ static int report_cloud_attempt(const struct gl_provision_snapshot *provision, c
     int rc = cloud_post(provision, GL_LTE_API_CLOUD_ATTEMPT, body);
     if (rc) {
 		printk("GEOLOGKIT_CLOUD_LEDGER {\"status\":\"http_error\",\"code\":%d,\"http\":%d}\n",
-               rc, response.http_status);
+               rc, uplink_workspace.response.http_status);
         return rc;
     }
     struct attempt_wire wire = {0};
-    int64_t fields = json_obj_parse(response.body, response.body_len, attempt_descr, ARRAY_SIZE(attempt_descr), &wire);
+    int64_t fields = json_obj_parse(uplink_workspace.response.body, uplink_workspace.response.body_len, attempt_descr, ARRAY_SIZE(attempt_descr), &wire);
     if (fields != ((INT64_C(1) << ARRAY_SIZE(attempt_descr)) - 1) ||
         strcmp(wire.grant_id, grant_id) || strcmp(wire.request_id, request_id)) return -EBADMSG;
     if (strcmp(wire.status, result) == 0) return 0;
@@ -943,7 +954,7 @@ static int reconcile_pending_cloud_attempt(const struct gl_provision_snapshot *p
 					    bool *ack_failed)
 {
 	if (ack_failed) *ack_failed = false;
-	response.http_status = 0;
+	uplink_workspace.response.http_status = 0;
 	if (!state || !state->pending || strcmp(state->grant.device_id, provision->device_uuid))
 		return -EINVAL;
 	int rc = report_cloud_attempt(provision, state->grant.grant_id,
@@ -958,7 +969,7 @@ static int reconcile_pending_cloud_attempt(const struct gl_provision_snapshot *p
 		return ack_rc;
 	}
 	printk("GEOLOGKIT_CLOUD_LEDGER {\"status\":\"reconcile_error\",\"code\":%d,\"http\":%d}\n",
-	       rc, response.http_status);
+	       rc, uplink_workspace.response.http_status);
 	return rc;
 }
 
@@ -1104,7 +1115,7 @@ static bool try_agnss_assistance(const struct gl_provision_snapshot *provision)
 	meter = gl_cloud_store_meter(GL_CUB_METER_AGNSS);
 	if (!meter || strcmp(meter->grant.device_id, provision->device_uuid)) return true;
 	struct gl_nrf_cloud_agnss_scratch scratch = {
-		.response = response.body,
+		.response = uplink_workspace.response.body,
 		.response_size = 2048U,
 		.data = upload_payload,
 		.data_size = 4096U,
@@ -1179,7 +1190,7 @@ static bool try_pgps_cache_fill(const struct gl_provision_snapshot *provision)
 	if (meter && meter->pending) {
 		bool ack_failed;
 		int rc = reconcile_pending_cloud_attempt(provision, GL_CUB_METER_AGNSS, "agnss_pgnss", meter, &ack_failed);
-		gl_nrf_cloud_pgps_note_ledger_http(response.http_status);
+		gl_nrf_cloud_pgps_note_ledger_http(uplink_workspace.response.http_status);
 		gl_nrf_cloud_pgps_note_stage(ack_failed ? GL_PGPS_LEDGER_ACK : GL_PGPS_LEDGER_RECONCILE, rc);
 		return true;
 	}
@@ -1206,7 +1217,7 @@ static bool try_pgps_cache_fill(const struct gl_provision_snapshot *provision)
 	meter = gl_cloud_store_meter(GL_CUB_METER_AGNSS);
 	rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id,
 				  "agnss_pgnss", "reserved");
-	gl_nrf_cloud_pgps_note_ledger_http(response.http_status);
+	gl_nrf_cloud_pgps_note_ledger_http(uplink_workspace.response.http_status);
 	if (rc) {
 		if (rc == -EALREADY) {
 			int ack_rc = gl_cloud_store_ack(GL_CUB_METER_AGNSS, attempt_id);
@@ -1217,15 +1228,15 @@ static bool try_pgps_cache_fill(const struct gl_provision_snapshot *provision)
 		return true;
 	}
 	struct gl_nrf_cloud_pgps_scratch scratch = {
-		.response = response.body,
-		.response_size = sizeof(response.body),
+		.response = uplink_workspace.response.body,
+		.response_size = sizeof(uplink_workspace.response.body),
 		.jwt = upload_payload + 4096U,
 		.jwt_size = 600U,
 	};
 	int provider_rc = gl_nrf_cloud_pgps_fill(&scratch);
 	rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id,
 				  "agnss_pgnss", provider_rc ? "uncertain" : "succeeded");
-	gl_nrf_cloud_pgps_note_ledger_http(response.http_status);
+	gl_nrf_cloud_pgps_note_ledger_http(uplink_workspace.response.http_status);
 	if (!provider_rc && rc && rc != -EALREADY) gl_nrf_cloud_pgps_note_stage(GL_PGPS_LEDGER_REPORT, rc);
 	if (!rc || rc == -EALREADY) {
 		int ack_rc = gl_cloud_store_ack(GL_CUB_METER_AGNSS, attempt_id);
@@ -1382,36 +1393,36 @@ static void uplink_worker(void *a, void *b, void *c)
                 int64_t remaining = catchup_deadline - now;
                 if (remaining < 1000) break;
             }
-            memset(&response, 0, sizeof(response));
+            memset(&uplink_workspace.response, 0, sizeof(uplink_workspace.response));
             printk("GEOLOGKIT_UPLINK {\"status\":\"upload_begin\"}\n");
             rc = upload_one(&provision, sent == 0, catchup_deadline);
-            http_status = response.http_status;
-            retry_after = response.retry_after_s;
+            http_status = uplink_workspace.response.http_status;
+            retry_after = uplink_workspace.response.retry_after_s;
             /* The production visitor already selects the oldest prefix.
              * An empty queue before transport starts is a successful drain. */
-            if (limit > normal_limit && sent > 0 && rc == -ENOENT && response.stage == GL_LTE_STAGE_NONE) {
+            if (limit > normal_limit && sent > 0 && rc == -ENOENT && uplink_workspace.response.stage == GL_LTE_STAGE_NONE) {
                 rc = 0;
                 break;
             }
-            if (catchup_deadline && rc == -EINTR && response.stage == GL_LTE_STAGE_NONE) {
+            if (catchup_deadline && rc == -EINTR && uplink_workspace.response.stage == GL_LTE_STAGE_NONE) {
                 rc = 0;
                 break;
             }
             if (rc) break;
 #if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
-            if (!provision.trial_only && provision.identity_auth && response.http_status == 200)
+            if (!provision.trial_only && provision.identity_auth && uplink_workspace.response.http_status == 200)
                 atomic_set(&fota_authenticated_ack_ready, 1);
 #endif
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED)
             /* Apply owner controls once during a successful LTE session, even
              * when a large backlog requires additional upload batches. */
             if (sent == 0 && !provision.trial_only && gl_provision_is_started() && atomic_get(&power_upload_allowed)) {
-                int config_rc = gl_device_config_remote_sync(&provision, &response, active_boot_nonce);
+                int config_rc = gl_device_config_remote_sync(&provision, &uplink_workspace.response, active_boot_nonce);
                 struct gl_device_config applied;
                 gl_device_config_get(&applied);
                 printk("GEOLOGKIT_CONFIG {\"status\":\"sync\",\"code\":%d,\"version\":%u}\n", config_rc, applied.applied_version);
                 if (atomic_get(&power_upload_allowed) && gl_provision_is_started())
-                    (void)gl_led_remote_sync(&provision, &response);
+                    (void)gl_led_remote_sync(&provision, &uplink_workspace.response);
             }
 #endif
             if (sent + 1 == limit) break;

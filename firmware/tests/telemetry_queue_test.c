@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
+#include <sched.h>
 #include <string.h>
 
 /* Exercise the actual queue implementation against an in-memory NVS adapter.
@@ -54,6 +55,7 @@ ssize_t nvs_read(struct nvs_fs *fs, uint16_t id, void *data, size_t len)
     struct stored_record *record = get_record(s, id);
     if (!record->len) return -ENOENT;
     memcpy(data, record->bytes, len < record->len ? len : record->len);
+    sched_yield();
     return (ssize_t)record->len;
 }
 
@@ -63,6 +65,7 @@ ssize_t nvs_write(struct nvs_fs *fs, uint16_t id, const void *data, size_t len)
     struct stored_record *record = get_record(s, id);
     assert(len <= sizeof(record->bytes));
     if (record->len == len && !memcmp(record->bytes, data, len)) return 0;
+    sched_yield();
     memcpy(record->bytes, data, len);
     record->len = len;
     if (id >= SLOT_BASE && s->fail_next_slot_write) {
@@ -95,13 +98,13 @@ int flash_get_page_info_by_offs(const void *device, size_t offset, struct flash_
     info->size = 4096;
     return 0;
 }
-void k_mutex_init(struct k_mutex *mutex) { mutex->locked = false; }
+void k_mutex_init(struct k_mutex *mutex) { assert(pthread_mutex_init(&mutex->mutex, NULL) == 0); }
 void k_mutex_lock(struct k_mutex *mutex, int timeout)
 {
-    assert(!mutex->locked && timeout == K_FOREVER);
-    mutex->locked = true;
+    assert(timeout == K_FOREVER);
+    assert(pthread_mutex_lock(&mutex->mutex) == 0);
 }
-void k_mutex_unlock(struct k_mutex *mutex) { assert(mutex->locked); mutex->locked = false; }
+void k_mutex_unlock(struct k_mutex *mutex) { assert(pthread_mutex_unlock(&mutex->mutex) == 0); }
 int64_t k_uptime_get(void) { return uptime_ms; }
 
 static int append(struct gl_telemetry_queue *q, const char *id, const char *payload)
@@ -322,6 +325,48 @@ static void test_sequence_limit(void)
     gl_telemetry_queue_close(&q);
 }
 
+struct concurrent_queue {
+    struct gl_telemetry_queue *queue;
+    unsigned partition;
+};
+
+static void *exercise_queue(void *context)
+{
+    struct concurrent_queue *input = context;
+    struct gl_telemetry_queue *q = input->queue;
+    struct gl_telemetry_batch batch;
+    char id[GL_TQ_ID_MAX + 1];
+    char payload[GL_TQ_PAYLOAD_MAX + 1];
+    memset(payload, input->partition ? 'T' : 'N', sizeof(payload) - 1);
+    payload[sizeof(payload) - 1] = '\0';
+    for (unsigned i = 0; i < 100; ++i) {
+        snprintf(id, sizeof(id), "queue-%u-%u", input->partition, i);
+        assert(append(q, id, payload) == 0);
+        assert(count(q) == 1);
+        assert(gl_telemetry_queue_peek(q, &batch) == 0);
+        assert(!strcmp(batch.id, id) && !strcmp(batch.payload, payload));
+        assert(gl_telemetry_queue_ack(q, batch.queue_sequence, batch.id) == 0);
+    }
+    return NULL;
+}
+
+static void test_shared_workspace(void)
+{
+    memset(storage, 0, sizeof(storage));
+    struct gl_telemetry_queue queues[2];
+    pthread_t threads[2];
+    struct concurrent_queue inputs[2] = {{ &queues[0], 0 }, { &queues[1], 1 }};
+    for (unsigned i = 0; i < 2; ++i) {
+        assert(gl_telemetry_queue_init(&queues[i], i) == 0);
+        assert(pthread_create(&threads[i], NULL, exercise_queue, &inputs[i]) == 0);
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        assert(pthread_join(threads[i], NULL) == 0);
+        assert(count(&queues[i]) == 0);
+        gl_telemetry_queue_close(&queues[i]);
+    }
+}
+
 int main(void)
 {
     test_index_and_reads();
@@ -329,6 +374,7 @@ int main(void)
     test_trial_isolation();
     test_legacy_record_and_capacity();
     test_sequence_limit();
+    test_shared_workspace();
     puts("telemetry_queue_test: OK (count 0 slot reads; visit/ACK 10 reads for 10 batches)");
     return 0;
 }

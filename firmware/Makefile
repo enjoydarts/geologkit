@@ -28,7 +28,7 @@ motion_capture_store_test: src/motion_capture.c src/motion_capture_store.c tests
 telemetry_ack_test: app/src/telemetry_ack.c app/src/telemetry_ack.h app/tests/telemetry_ack_test.c
 	$(CC) $(CFLAGS) -Iapp/src app/src/telemetry_ack.c app/tests/telemetry_ack_test.c -o $@
 telemetry_queue_test: app/src/telemetry_queue.c app/src/telemetry_queue.h tests/telemetry_queue_test.c tests/queue_mock/queue_mock.h
-	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L -Iapp/src -Itests/queue_mock app/src/telemetry_queue.c tests/telemetry_queue_test.c -o $@
+	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L -pthread -Iapp/src -Itests/queue_mock app/src/telemetry_queue.c tests/telemetry_queue_test.c -o $@
 lte_http_parser_test: app/src/lte_http_parser.c app/src/lte_http_parser.h app/tests/lte_http_parser_test.c
 	$(CC) $(CFLAGS) -Iapp/src app/src/lte_http_parser.c app/tests/lte_http_parser_test.c -o $@
 power_policy_test: app/src/power_policy.c app/src/power_policy.h tests/power_policy_test.c
