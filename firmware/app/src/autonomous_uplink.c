@@ -213,11 +213,14 @@ int gl_autonomous_init(uint64_t boot_nonce)
     settings_rc = settings_load();
     if (settings_rc) return settings_rc;
 #endif
+    const int64_t mount_start_ms = k_uptime_get();
     int rc = gl_telemetry_queue_init(&queue, PM_GEOLOGKIT_QUEUE_ID);
+    const int64_t normal_mount_end_ms = k_uptime_get();
     queue_ready = rc == 0;
     int trial_rc = gl_telemetry_queue_init(&trial_queue, PM_GEOLOGKIT_TRIAL_QUEUE_ID);
     trial_queue_ready = trial_rc == 0;
-    printk("GEOLOGKIT_UPLINK {\"status\":\"storage\",\"normal\":%d,\"trial\":%d}\n", rc, trial_rc);
+    printk("GEOLOGKIT_UPLINK {\"status\":\"storage\",\"normal\":%d,\"trial\":%d,\"normal_mount_ms\":%" PRId64 ",\"trial_mount_ms\":%" PRId64 "}\n",
+           rc, trial_rc, normal_mount_end_ms - mount_start_ms, k_uptime_get() - normal_mount_end_ms);
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED)
     if (rc || trial_rc) gl_status_led_set_condition(GL_STATUS_LED_ERROR, true);
 #endif
@@ -632,11 +635,15 @@ static int upload_one(const struct gl_provision_snapshot *provision, bool attach
                       int64_t extra_deadline)
 {
     if (!atomic_get(&power_upload_allowed)) return -EAGAIN;
+    const int64_t prepare_start_ms = k_uptime_get();
+    if (extra_deadline && ((!atomic_get(&usb_powered) && !atomic_get(&battery_catchup_allowed)) ||
+        extra_deadline - prepare_start_ms < 1000)) return -EINTR;
     size_t upload_len;
     int rc = make_upload_payload(provision, &upload_len);
     if (rc) return rc;
-    printk("GEOLOGKIT_UPLINK {\"status\":\"payload_ready\",\"batches\":%u,\"bytes\":%u}\n",
-           (unsigned)upload_batch_count, (unsigned)upload_len);
+    printk("GEOLOGKIT_UPLINK {\"status\":\"payload_ready\",\"batches\":%u,\"bytes\":%u,\"prepare_ms\":%" PRId64 "}\n",
+           (unsigned)upload_batch_count, (unsigned)upload_len, k_uptime_get() - prepare_start_ms);
+    if (!atomic_get(&power_upload_allowed)) return -EAGAIN;
     uint32_t operation_budget = UPLOAD_OPERATION_BUDGET_MS;
     if (extra_deadline) {
         int64_t remaining = extra_deadline - k_uptime_get();
@@ -668,7 +675,9 @@ static int upload_one(const struct gl_provision_snapshot *provision, bool attach
         .keep_gnss_active = true,
         .identity_auth = provision->identity_auth,
     };
+    const int64_t transport_start_ms = k_uptime_get();
     rc = gl_lte_transport_post(&request, &response);
+    const int64_t transport_end_ms = k_uptime_get();
     k_mutex_lock(&network_lock, K_FOREVER);
     /* Count completed telemetry HTTP payloads, excluding protocol overhead. */
     if (!rc) {
@@ -697,9 +706,9 @@ static int upload_one(const struct gl_provision_snapshot *provision, bool attach
         network_sample_ms = k_uptime_get();
     }
     k_mutex_unlock(&network_lock);
-    printk("GEOLOGKIT_LTE {\"stage\":%d,\"code\":%d,\"registration\":%d,\"rat\":%d,\"attach_ms\":%u,\"http\":%d}\n",
+    printk("GEOLOGKIT_LTE {\"stage\":%d,\"code\":%d,\"registration\":%d,\"rat\":%d,\"attach_ms\":%u,\"http\":%d,\"transport_ms\":%" PRId64 "}\n",
            response.stage, rc, response.registration, response.serving_rat,
-           response.attach_duration_ms, response.http_status);
+           response.attach_duration_ms, response.http_status, transport_end_ms - transport_start_ms);
     if (rc) return rc;
     if (response.http_status != 200) return -EPROTO;
     const char *record_ids[UPLOAD_RECORD_MAX];
@@ -717,6 +726,7 @@ static int upload_one(const struct gl_provision_snapshot *provision, bool attach
         if (time_rc && time_rc != -EAGAIN)
             printk("GEOLOGKIT_TIME {\"status\":\"ack_clock_sync\",\"code\":%d}\n", time_rc);
     }
+    const int64_t retire_start_ms = k_uptime_get();
     if (provision->trial_only) {
         rc = gl_telemetry_queue_ack_run(&trial_queue, provision->test_run_id,
                                        upload_batches[0].sequence, upload_batches[0].batch_id);
@@ -730,8 +740,10 @@ static int upload_one(const struct gl_provision_snapshot *provision, bool attach
         rc = gl_telemetry_queue_ack_many(&queue, sequences, batch_ids, upload_batch_count);
     }
     if (rc) return rc;
-    printk("GEOLOGKIT_UPLINK {\"status\":\"acknowledged\",\"records\":%u,\"batches\":%u}\n",
-           (unsigned)upload_record_count, (unsigned)upload_batch_count);
+    const int64_t retire_end_ms = k_uptime_get();
+    printk("GEOLOGKIT_UPLINK {\"status\":\"acknowledged\",\"records\":%u,\"batches\":%u,\"ack_ms\":%" PRId64 ",\"retire_ms\":%" PRId64 "}\n",
+           (unsigned)upload_record_count, (unsigned)upload_batch_count,
+           retire_end_ms - transport_end_ms, retire_end_ms - retire_start_ms);
     return 0;
 }
 

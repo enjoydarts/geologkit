@@ -35,7 +35,7 @@
 #if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
 #define FIRMWARE_VERSION CONFIG_MCUBOOT_IMGTOOL_SIGN_VERSION
 #elif defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS) || (defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY) && defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY) && defined(CONFIG_GEOLOGKIT_STATUS_LED))
-#define FIRMWARE_VERSION "0.1.17"
+#define FIRMWARE_VERSION "0.1.18"
 #elif defined(CONFIG_GEOLOGKIT_STATUS_LED) || defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
 #define FIRMWARE_VERSION "0.1.5"
 #elif defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
@@ -760,7 +760,7 @@ int main(void)
     (void)gl_autonomous_init(boot_nonce);
 #endif
 
-    uint32_t seconds_until_report = 0;
+    int64_t last_report_ms = k_uptime_get();
     gl_health health = {0};
     for (;;) {
         health = sample_health();
@@ -773,23 +773,25 @@ int main(void)
             report(&encoder, &groundfix, NULL, NULL, 0);
 #endif
 #endif
-        seconds_until_report += FUEL_GAUGE_PERIOD_SECONDS;
 #if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
         uint32_t report_interval = power_policy.environment_interval_s;
         if (report_interval == 0) report_interval = SAMPLE_PERIOD_SECONDS;
 #else
         const uint32_t report_interval = SAMPLE_PERIOD_SECONDS;
 #endif
-        if (seconds_until_report < report_interval) {
+        const int64_t now_ms = k_uptime_get();
+        if (now_ms - last_report_ms < (int64_t)report_interval * 1000) {
             k_sleep(K_SECONDS(FUEL_GAUGE_PERIOD_SECONDS));
             continue;
         }
+        /* Flash or modem work may delay a loop iteration. Base the next
+         * observation on elapsed uptime, without generating catch-up samples. */
+        last_report_ms = now_ms;
         gl_environment next_environment = sample_environment();
 #if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
         power_finish_window(&health);
 #endif
         report(&encoder, NULL, &next_environment, &health, 0);
-        seconds_until_report = 0;
         k_sleep(K_SECONDS(FUEL_GAUGE_PERIOD_SECONDS));
     }
     return 0;

@@ -50,15 +50,6 @@ struct trial_state {
     uint64_t cumulative_estimated_bytes;
 };
 
-struct queue_state {
-    uint32_t max_sequence;
-    uint32_t oldest_sequence;
-    size_t count;
-    unsigned oldest_slot;
-    unsigned free_slot;
-    unsigned duplicate_slot;
-};
-
 static int usable(const struct gl_telemetry_queue *q)
 {
     return q && q->initialized ? 0 : -EINVAL;
@@ -123,33 +114,72 @@ static int slot_read(struct gl_telemetry_queue *q, unsigned slot, uint8_t *raw,
     return 0;
 }
 
-static int scan(struct gl_telemetry_queue *q, const char *find_id, const char *filter_run,
-                uint32_t after_sequence,
-                struct queue_state *state)
+static uint16_t id_fingerprint(const char *id)
 {
-    uint8_t *raw = q->scratch;
-    memset(state, 0, sizeof(*state));
-    state->oldest_slot = GL_TQ_CAPACITY;
-    state->free_slot = GL_TQ_CAPACITY;
-    state->duplicate_slot = GL_TQ_CAPACITY;
-    for (unsigned i = 0; i < GL_TQ_CAPACITY; ++i) {
+    uint16_t hash = 0x811cU;
+    while (*id) hash = (uint16_t)((hash ^ (uint8_t)*id++) * 0x0193U);
+    return hash ? hash : 1U;
+}
+
+static void index_clear(struct gl_telemetry_queue *q)
+{
+    q->index_valid = false;
+}
+
+static int index_rebuild(struct gl_telemetry_queue *q)
+{
+    q->indexed_count = 0;
+    memset(q->slot_sequence, 0, sizeof(q->slot_sequence));
+    memset(q->slot_fingerprint, 0, sizeof(q->slot_fingerprint));
+    for (unsigned slot = 0; slot < GL_TQ_CAPACITY; ++slot) {
         struct slot_info info = {0};
-        int rc = slot_read(q, i, raw, &info);
-        if (rc == -ENOENT) {
-            if (state->free_slot == GL_TQ_CAPACITY) state->free_slot = i;
-            continue;
-        }
-        if (rc) return rc;
-        if (find_id && !strcmp(info.id, find_id)) state->duplicate_slot = i;
-        if (info.sequence > state->max_sequence) state->max_sequence = info.sequence;
-        if (info.sequence > after_sequence && (!filter_run || !strcmp(info.run_id, filter_run)) &&
-            (state->oldest_slot == GL_TQ_CAPACITY || info.sequence < state->oldest_sequence)) {
-            state->oldest_slot = i;
-            state->oldest_sequence = info.sequence;
-        }
-        ++state->count;
+        int rc = slot_read(q, slot, q->scratch, &info);
+        if (rc == -ENOENT) continue;
+        if (rc) { index_clear(q); return rc; }
+        q->slot_sequence[slot] = info.sequence;
+        q->slot_fingerprint[slot] = id_fingerprint(info.id);
+        ++q->indexed_count;
     }
+    q->index_valid = true;
     return 0;
+}
+
+static int index_ensure(struct gl_telemetry_queue *q)
+{
+    return q->index_valid ? 0 : index_rebuild(q);
+}
+
+/* Caller holds the queue mutex and has reconstructed the index if needed. */
+static int indexed_slot_read(struct gl_telemetry_queue *q, unsigned slot, struct slot_info *info)
+{
+    int rc = slot_read(q, slot, q->scratch, info);
+    if (!rc && (info->sequence != q->slot_sequence[slot] ||
+                id_fingerprint(info->id) != q->slot_fingerprint[slot])) rc = -EILSEQ;
+    if (rc) index_clear(q);
+    return rc;
+}
+
+static int index_oldest(struct gl_telemetry_queue *q, const char *run_id,
+                        uint32_t after_sequence, unsigned *oldest)
+{
+    int rc = index_ensure(q);
+    if (rc) return rc;
+    *oldest = GL_TQ_CAPACITY;
+    uint32_t oldest_sequence = UINT32_MAX;
+    for (unsigned slot = 0; slot < GL_TQ_CAPACITY; ++slot) {
+        uint32_t sequence = q->slot_sequence[slot];
+        if (sequence <= after_sequence || (*oldest != GL_TQ_CAPACITY && sequence >= oldest_sequence))
+            continue;
+        if (run_id) {
+            struct slot_info info = {0};
+            rc = indexed_slot_read(q, slot, &info);
+            if (rc) return rc;
+            if (strcmp(info.run_id, run_id)) continue;
+        }
+        *oldest = slot;
+        oldest_sequence = sequence;
+    }
+    return *oldest == GL_TQ_CAPACITY ? -ENOENT : 0;
 }
 
 static int counter_read(struct gl_telemetry_queue *q, uint16_t id, uint32_t *value)
@@ -270,10 +300,11 @@ int gl_telemetry_queue_init(struct gl_telemetry_queue *q, uint8_t partition_id)
     q->initialized = true;
 
     k_mutex_lock(&q->lock, K_FOREVER);
-    struct queue_state state;
     uint32_t max_sequence, stored_sequence;
-    rc = scan(q, NULL, NULL, 0, &state);
-    max_sequence = state.max_sequence;
+    rc = index_rebuild(q);
+    max_sequence = 0;
+    for (unsigned i = 0; i < GL_TQ_CAPACITY; ++i)
+        if (q->slot_sequence[i] > max_sequence) max_sequence = q->slot_sequence[i];
     if (!rc) rc = counter_read(q, TQ_SEQUENCE_ID, &stored_sequence);
     if (!rc && stored_sequence < max_sequence) rc = counter_write(q, TQ_SEQUENCE_ID, max_sequence);
     struct trial_state trial;
@@ -305,13 +336,25 @@ int gl_telemetry_queue_bind_device(struct gl_telemetry_queue *q, const char *uui
 {
     if (usable(q) || !uuid || !uuid[0] || strlen(uuid) > GL_TQ_ID_MAX) return -EINVAL;
     k_mutex_lock(&q->lock, K_FOREVER);
+    if (q->binding_cached) {
+        int cached_rc = strcmp(q->bound_uuid, uuid) ? -EPERM : 0;
+        k_mutex_unlock(&q->lock);
+        return cached_rc;
+    }
     uint8_t raw[GL_TQ_ID_MAX + 1U];
     ssize_t n = nvs_read(&q->fs, TQ_BINDING_ID, raw, sizeof(raw));
     int rc;
     if (n == -ENOENT) {
-        rc = nvs_write(&q->fs, TQ_BINDING_ID, uuid, strlen(uuid) + 1) < 0 ? -EIO : 0;
+        ssize_t wr = nvs_write(&q->fs, TQ_BINDING_ID, uuid, strlen(uuid) + 1);
+        rc = wr < 0 ? (int)wr :
+             (wr == 0 || wr == (ssize_t)strlen(uuid) + 1) ? 0 : -EIO;
+        if (!rc) memcpy(q->bound_uuid, uuid, strlen(uuid) + 1);
     } else if (n < 0) rc = (int)n;
-    else rc = n == (ssize_t)strlen(uuid) + 1 && !memcmp(raw, uuid, n) ? 0 : -EPERM;
+    else if (n == (ssize_t)strlen(uuid) + 1 && !memcmp(raw, uuid, n)) {
+        memcpy(q->bound_uuid, uuid, n);
+        rc = 0;
+    } else rc = -EPERM;
+    if (!rc) q->binding_cached = true;
     k_mutex_unlock(&q->lock);
     return rc;
 }
@@ -329,10 +372,11 @@ static int append_internal(struct gl_telemetry_queue *q, const char *run_id, con
         if (!record_ids[i] || !record_ids[i][0] || strlen(record_ids[i]) > GL_TQ_ID_MAX) return -EINVAL;
         for (size_t j = 0; j < i; ++j) if (!strcmp(record_ids[i], record_ids[j])) return -EINVAL;
     }
+    uint16_t batch_fingerprint = id_fingerprint(batch_id);
     k_mutex_lock(&q->lock, K_FOREVER);
-    struct queue_state state;
+    unsigned free_slot = GL_TQ_CAPACITY;
+    uint32_t max_sequence = 0;
     uint8_t *raw = q->scratch;
-    uint8_t *old = q->scratch;
     uint32_t sequence;
     if (run_id) {
         struct trial_state trial;
@@ -349,31 +393,44 @@ static int append_internal(struct gl_telemetry_queue *q, const char *run_id, con
             return trc ? trc : -ETIME;
         }
     }
-    int rc = scan(q, batch_id, NULL, 0, &state);
-    if (rc) goto done;
-    if (state.duplicate_slot != GL_TQ_CAPACITY) {
-            struct slot_info info = {0};
-            rc = slot_read(q, state.duplicate_slot, old, &info);
-            if (rc) goto done;
-            bool same = info.payload_len == payload_len && info.record_count == record_count &&
-                        !strcmp(info.run_id, run_id ? run_id : "") &&
-                        !memcmp(old + info.payload_offset, payload, payload_len);
-            for (size_t j = 0; same && j < record_count; ++j)
-                same = !strcmp(info.record_ids[j], record_ids[j]);
-            rc = same ? 0 : -EEXIST;
-            goto done;
+    int rc = index_ensure(q);
+    if (!rc) {
+        for (unsigned slot = 0; slot < GL_TQ_CAPACITY; ++slot) {
+            uint32_t seq = q->slot_sequence[slot];
+            if (!seq) {
+                if (free_slot == GL_TQ_CAPACITY) free_slot = slot;
+                continue;
+            }
+            if (seq > max_sequence) max_sequence = seq;
+            if (q->slot_fingerprint[slot] == batch_fingerprint) {
+                struct slot_info candidate = {0};
+                rc = indexed_slot_read(q, slot, &candidate);
+                if (rc) break;
+                if (!strcmp(candidate.id, batch_id)) {
+                    bool same = candidate.payload_len == payload_len &&
+                                candidate.record_count == record_count &&
+                                !strcmp(candidate.run_id, run_id ? run_id : "") &&
+                                !memcmp(raw + candidate.payload_offset, payload, payload_len);
+                    for (size_t j = 0; same && j < record_count; ++j)
+                        same = !strcmp(candidate.record_ids[j], record_ids[j]);
+                    rc = same ? 0 : -EEXIST;
+                    goto done;
+                }
+            }
+        }
     }
-    if (state.count >= GL_TQ_CAPACITY) {
+    if (rc) goto done;
+    if (q->indexed_count >= GL_TQ_CAPACITY) {
         uint32_t blocked;
         rc = counter_read(q, TQ_BLOCKED_ID, &blocked);
         if (!rc && blocked != UINT32_MAX) rc = counter_write(q, TQ_BLOCKED_ID, blocked + 1);
         if (!rc) rc = -ENOSPC;
         goto done;
     }
-    if (state.free_slot >= GL_TQ_CAPACITY) { rc = -EILSEQ; goto done; }
+    if (free_slot >= GL_TQ_CAPACITY) { rc = -EILSEQ; goto done; }
     rc = counter_read(q, TQ_SEQUENCE_ID, &sequence);
     if (rc) goto done;
-    if (sequence < state.max_sequence) sequence = state.max_sequence;
+    if (sequence < max_sequence) sequence = max_sequence;
     if (sequence == UINT32_MAX) { rc = -EOVERFLOW; goto done; }
     ++sequence;
     rc = counter_write(q, TQ_SEQUENCE_ID, sequence); /* A power cut can leave a harmless gap. */
@@ -396,8 +453,14 @@ static int append_internal(struct gl_telemetry_queue *q, const char *run_id, con
     memcpy(raw + TQ_PAYLOAD_OFFSET, payload, payload_len);
     sys_put_le32(entry_crc(raw, id_len, record_count, run_id_len,
                            payload_len, TQ_PAYLOAD_OFFSET), raw + 16);
-    ssize_t wr = nvs_write(&q->fs, TQ_SLOT_BASE + state.free_slot, raw, TQ_PAYLOAD_OFFSET + payload_len);
+    ssize_t wr = nvs_write(&q->fs, TQ_SLOT_BASE + free_slot, raw, TQ_PAYLOAD_OFFSET + payload_len);
     rc = wr < 0 ? (int)wr : ((size_t)wr == TQ_PAYLOAD_OFFSET + payload_len || wr == 0) ? 0 : -EIO;
+    if (rc) index_clear(q);
+    else {
+        q->slot_sequence[free_slot] = sequence;
+        q->slot_fingerprint[free_slot] = batch_fingerprint;
+        ++q->indexed_count;
+    }
 done:
     k_mutex_unlock(&q->lock);
     return rc;
@@ -420,15 +483,14 @@ int gl_telemetry_queue_append_run(struct gl_telemetry_queue *q, const char *run_
 static int peek_locked(struct gl_telemetry_queue *q, const char *run_id, uint32_t after_sequence,
                        struct gl_telemetry_batch *batch)
 {
-    struct queue_state state;
     uint8_t *raw = q->scratch;
-    int rc = scan(q, NULL, run_id, after_sequence, &state);
+    unsigned oldest;
+    int rc = index_oldest(q, run_id, after_sequence, &oldest);
     if (rc) return rc;
-    if (state.oldest_slot == GL_TQ_CAPACITY) return -ENOENT;
-    unsigned oldest = state.oldest_slot;
     struct slot_info info = {0};
-    rc = slot_read(q, oldest, raw, &info);
+    rc = indexed_slot_read(q, oldest, &info);
     if (rc) return rc;
+    if (run_id && strcmp(info.run_id, run_id)) { index_clear(q); return -EILSEQ; }
     memset(batch, 0, sizeof(*batch));
     memcpy(batch->id, info.id, strlen(info.id) + 1);
     batch->queue_sequence = info.sequence;
@@ -471,24 +533,23 @@ int gl_telemetry_queue_visit_oldest(struct gl_telemetry_queue *q, size_t limit,
     uint8_t *raw = q->scratch;
     int rc = 0;
     k_mutex_lock(&q->lock, K_FOREVER);
+    rc = index_ensure(q);
     for (unsigned slot = 0; slot < GL_TQ_CAPACITY; ++slot) {
-        struct slot_info info = {0};
-        rc = slot_read(q, slot, raw, &info);
-        if (rc == -ENOENT) { rc = 0; continue; }
         if (rc) break;
-
+        if (!q->slot_sequence[slot]) continue;
+        uint32_t sequence = q->slot_sequence[slot];
         size_t insert = 0;
-        while (insert < ref_count && refs[insert].sequence < info.sequence) ++insert;
+        while (insert < ref_count && refs[insert].sequence < sequence) ++insert;
         if (insert >= limit) continue;
         if (ref_count < limit) ++ref_count;
         for (size_t move = ref_count - 1; move > insert; --move) refs[move] = refs[move - 1];
-        refs[insert] = (struct visit_ref){ .sequence = info.sequence, .slot = slot };
+        refs[insert] = (struct visit_ref){ .sequence = sequence, .slot = slot };
     }
+    /* Read and CRC-check only the selected payloads. */
     for (size_t i = 0; !rc && i < ref_count; ++i) {
         struct slot_info info = {0};
-        rc = slot_read(q, refs[i].slot, raw, &info);
+        rc = indexed_slot_read(q, refs[i].slot, &info);
         if (rc) break;
-        if (info.sequence != refs[i].sequence) { rc = -EILSEQ; break; }
         memset(scratch, 0, sizeof(*scratch));
         memcpy(scratch->id, info.id, strlen(info.id) + 1);
         scratch->queue_sequence = info.sequence;
@@ -520,13 +581,20 @@ static int ack_internal(struct gl_telemetry_queue *q, const char *run_id,
 {
     if (usable(q) || !batch_id) return -EINVAL;
     k_mutex_lock(&q->lock, K_FOREVER);
-    struct queue_state state;
-    int rc = scan(q, NULL, run_id, 0, &state);
-    if (!rc && state.oldest_slot == GL_TQ_CAPACITY) rc = -ENOENT;
+    unsigned oldest;
+    int rc = index_oldest(q, run_id, 0, &oldest);
     struct slot_info info = {0};
-    if (!rc) rc = slot_read(q, state.oldest_slot, q->scratch, &info);
+    if (!rc) rc = indexed_slot_read(q, oldest, &info);
+    if (!rc && run_id && strcmp(info.run_id, run_id)) { index_clear(q); rc = -EILSEQ; }
     if (!rc && (info.sequence != sequence || strcmp(info.id, batch_id))) rc = -EPERM;
-    if (!rc) rc = nvs_delete(&q->fs, TQ_SLOT_BASE + state.oldest_slot);
+    if (!rc) {
+        rc = nvs_delete(&q->fs, TQ_SLOT_BASE + oldest);
+        if (!rc) {
+            q->slot_sequence[oldest] = 0;
+            q->slot_fingerprint[oldest] = 0;
+            --q->indexed_count;
+        } else index_clear(q);
+    }
     k_mutex_unlock(&q->lock);
     return rc;
 }
@@ -542,25 +610,21 @@ int gl_telemetry_queue_ack_many(struct gl_telemetry_queue *q, const uint32_t *se
     enum { MAX_ACK = 32 };
     if (usable(q) || !sequences || !batch_ids || !count || count > MAX_ACK) return -EINVAL;
     struct visit_ref refs[MAX_ACK];
-    char ids[MAX_ACK][GL_TQ_ID_MAX + 1];
     size_t found = 0;
     int rc = 0;
     k_mutex_lock(&q->lock, K_FOREVER);
+    rc = index_ensure(q);
     for (unsigned slot = 0; slot < GL_TQ_CAPACITY; ++slot) {
-        struct slot_info info = {0};
-        rc = slot_read(q, slot, q->scratch, &info);
-        if (rc == -ENOENT) { rc = 0; continue; }
         if (rc) break;
+        if (!q->slot_sequence[slot]) continue;
         size_t insert = 0;
-        while (insert < found && refs[insert].sequence < info.sequence) ++insert;
+        while (insert < found && refs[insert].sequence < q->slot_sequence[slot]) ++insert;
         if (insert >= count) continue;
         if (found < count) ++found;
         for (size_t move = found - 1; move > insert; --move) {
             refs[move] = refs[move - 1];
-            memcpy(ids[move], ids[move - 1], sizeof(ids[move]));
         }
-        refs[insert] = (struct visit_ref){ .sequence = info.sequence, .slot = slot };
-        memcpy(ids[insert], info.id, strlen(info.id) + 1);
+        refs[insert] = (struct visit_ref){ .sequence = q->slot_sequence[slot], .slot = slot };
     }
     if (!rc && found < count) rc = -ENOENT;
     for (size_t i = 0; !rc && i < count; ++i) {
@@ -568,12 +632,19 @@ int gl_telemetry_queue_ack_many(struct gl_telemetry_queue *q, const uint32_t *se
             rc = -EINVAL;
             break;
         }
-        if (refs[i].sequence != sequences[i] || strcmp(ids[i], batch_ids[i])) rc = -EPERM;
+        struct slot_info info = {0};
+        if (refs[i].sequence != sequences[i]) { rc = -EPERM; break; }
+        rc = indexed_slot_read(q, refs[i].slot, &info);
+        if (!rc && (info.sequence != sequences[i] || strcmp(info.id, batch_ids[i]))) rc = -EPERM;
+        if (rc) break;
     }
     if (!rc) {
         for (size_t i = 0; i < count; ++i) {
             rc = nvs_delete(&q->fs, TQ_SLOT_BASE + refs[i].slot);
-            if (rc) break;
+            if (rc) { index_clear(q); break; }
+            q->slot_sequence[refs[i].slot] = 0;
+            q->slot_fingerprint[refs[i].slot] = 0;
+            --q->indexed_count;
         }
     }
     k_mutex_unlock(&q->lock);
@@ -591,9 +662,8 @@ int gl_telemetry_queue_count(struct gl_telemetry_queue *q, size_t *count)
 {
     if (usable(q) || !count) return -EINVAL;
     k_mutex_lock(&q->lock, K_FOREVER);
-    struct queue_state state;
-    int rc = scan(q, NULL, NULL, 0, &state);
-    *count = state.count;
+    int rc = index_ensure(q);
+    if (!rc) *count = q->indexed_count;
     k_mutex_unlock(&q->lock);
     return rc;
 }

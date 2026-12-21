@@ -4,12 +4,13 @@ CMAKE ?= cmake
 MBEDTLS_DIR ?= ../west-workspace/ncs-v3.2.0/modules/crypto/mbedtls
 PSA_TEST_BUILD ?= build/secure-fota-psa-host
 .PHONY: test test-fota-psa clean
-test: core_test motion_stats_test motion_capture_test motion_capture_store_test telemetry_ack_test lte_http_parser_test power_policy_test uplink_catchup_test cloud_usage_budget_test status_led_priority_test secure_fota_manifest_test
+test: core_test motion_stats_test motion_capture_test motion_capture_store_test telemetry_ack_test telemetry_queue_test lte_http_parser_test power_policy_test uplink_catchup_test cloud_usage_budget_test status_led_priority_test secure_fota_manifest_test
 	./core_test
 	./motion_stats_test
 	./motion_capture_test
 	./motion_capture_store_test
 	./telemetry_ack_test
+	./telemetry_queue_test
 	./lte_http_parser_test
 	./power_policy_test
 	./uplink_catchup_test
@@ -26,6 +27,8 @@ motion_capture_store_test: src/motion_capture.c src/motion_capture_store.c tests
 	$(CC) $(CFLAGS) -Iinclude src/motion_capture.c src/motion_capture_store.c tests/motion_capture_store_test.c -o $@
 telemetry_ack_test: app/src/telemetry_ack.c app/src/telemetry_ack.h app/tests/telemetry_ack_test.c
 	$(CC) $(CFLAGS) -Iapp/src app/src/telemetry_ack.c app/tests/telemetry_ack_test.c -o $@
+telemetry_queue_test: app/src/telemetry_queue.c app/src/telemetry_queue.h tests/telemetry_queue_test.c tests/queue_mock/queue_mock.h
+	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L -Iapp/src -Itests/queue_mock app/src/telemetry_queue.c tests/telemetry_queue_test.c -o $@
 lte_http_parser_test: app/src/lte_http_parser.c app/src/lte_http_parser.h app/tests/lte_http_parser_test.c
 	$(CC) $(CFLAGS) -Iapp/src app/src/lte_http_parser.c app/tests/lte_http_parser_test.c -o $@
 power_policy_test: app/src/power_policy.c app/src/power_policy.h tests/power_policy_test.c
@@ -44,4 +47,4 @@ test-fota-psa:
 	$(CC) $(CFLAGS) -Iapp/src -I"$(MBEDTLS_DIR)/include" app/src/secure_fota_psa.c tests/secure_fota_psa_test.c "$(PSA_TEST_BUILD)/library/libmbedcrypto.a" -o "$(PSA_TEST_BUILD)/secure_fota_psa_test"
 	"$(PSA_TEST_BUILD)/secure_fota_psa_test"
 clean:
-	rm -f core_test motion_stats_test motion_capture_test motion_capture_store_test telemetry_ack_test lte_http_parser_test power_policy_test uplink_catchup_test cloud_usage_budget_test status_led_priority_test secure_fota_manifest_test
+	rm -f core_test motion_stats_test motion_capture_test motion_capture_store_test telemetry_ack_test telemetry_queue_test lte_http_parser_test power_policy_test uplink_catchup_test cloud_usage_budget_test status_led_priority_test secure_fota_manifest_test
