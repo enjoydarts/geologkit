@@ -73,6 +73,22 @@ static void test_telemetry(bool fixture_only) {
  assert(strstr(json, "\"config_version\":7") && strstr(json, "\"gps_interval_s\":60"));
  assert(strstr(json, "\"env_interval_s\":300") && strstr(json, "\"upload_interval_s\":0"));
  assert(strstr(json, "\"power_source\":\"usb\"") && strstr(json, "model_accuracy_unverified"));
+ const char *const adaptive_modes[] = {"walking", "cycling", "vehicle", "long_stationary"};
+ health.power.has_motion_evidence = true;
+ health.power.motion_fresh = true;
+ health.power.stationary_quiet_confirmed = true;
+ health.power.motion_irq_available = true;
+ health.power.stationary_quiet_duration_s = 1830;
+ for (size_t i = 0; i < sizeof adaptive_modes / sizeof adaptive_modes[0]; ++i) {
+     health.power.effective_mode = adaptive_modes[i];
+     assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) == 0);
+     assert(strstr(json, adaptive_modes[i]));
+     assert(strstr(json, "\"stationary_quiet_confirmed\":true") &&
+            strstr(json, "\"stationary_quiet_duration_s\":1830"));
+ }
+ health.power.requested_mode = "long_stationary";
+ assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) != 0);
+ health.power.requested_mode = "normal_moving";
  health.power.battery_current_ma = 10001.0;
  assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) != 0);
  health.power.enabled = false;

@@ -120,6 +120,7 @@ static bool valid_power(const gl_power_data *power)
     static const char *const charging[] = { "charging", "not_charging", "charged", "unknown" };
     static const char *const modes[] = { "normal_moving", "stationary", "high_accuracy", "eco_moving",
         "low_power", "usb_power", "critical_reserve", "unknown" };
+    static const char *const adaptive_modes[] = { "walking", "cycling", "vehicle", "long_stationary" };
     if (!power->enabled) return true;
     if ((power->has_battery_current_ma && !in_range(power->battery_current_ma, -10000, 10000)) ||
         (power->has_battery_temp_c && !in_range(power->battery_temp_c, -50, 100)) ||
@@ -129,7 +130,8 @@ static bool valid_power(const gl_power_data *power)
         !one_of(power->power_source, source, sizeof source / sizeof source[0]) ||
         !one_of(power->charging_state, charging, sizeof charging / sizeof charging[0]) ||
         (power->requested_mode && !one_of(power->requested_mode, modes, sizeof modes / sizeof modes[0])) ||
-        (power->effective_mode && !one_of(power->effective_mode, modes, sizeof modes / sizeof modes[0])) ||
+        (power->effective_mode && !one_of(power->effective_mode, modes, sizeof modes / sizeof modes[0]) &&
+         !one_of(power->effective_mode, adaptive_modes, sizeof adaptive_modes / sizeof adaptive_modes[0])) ||
         (power->model_id && strlen(power->model_id) > 64) ||
         (power->mode_reason && strlen(power->mode_reason) > 64) ||
         (power->has_policy_version && !power->policy_version) ||
@@ -338,6 +340,13 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
                 append(&writer, ",\"gps_interval_s\":%" PRIu32 ",\"env_interval_s\":%" PRIu32 ",\"upload_interval_s\":%" PRIu32,
                        power->gps_interval_s, power->env_interval_s, power->upload_interval_s);
             }
+            if (power->has_motion_evidence)
+                append(&writer, ",\"motion_fresh\":%s,\"stationary_quiet_confirmed\":%s"
+                       ",\"stationary_quiet_duration_s\":%" PRIu32 ",\"motion_irq_available\":%s",
+                       power->motion_fresh ? "true" : "false",
+                       power->stationary_quiet_confirmed ? "true" : "false",
+                       power->stationary_quiet_duration_s,
+                       power->motion_irq_available ? "true" : "false");
             if (power->has_current_sample_count)
                 append(&writer, ",\"current_sample_count\":%" PRIu32, power->current_sample_count);
             if (power->has_elapsed_battery_only_s)

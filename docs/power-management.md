@@ -5,14 +5,18 @@ The adaptive power extension is opt-in. The production autonomous image defaults
 | Effective mode     | GNSS target | Environment | Upload |
 | ------------------ | ----------: | ----------: | -----: |
 | `normal_moving`    |        30 s |        60 s |  300 s |
-| `stationary`       |      1800 s |       300 s | 1800 s |
+| `stationary`       |       600 s |       300 s |  900 s |
+| `long_stationary`  |        Held |       300 s |  900 s |
+| `walking`          |        20 s |        60 s |  300 s |
+| `cycling`          |        10 s |        60 s |  120 s |
+| `vehicle`          |         5 s |        30 s |   60 s |
 | `high_accuracy`    |         5 s |        30 s |   60 s |
 | `eco_moving`       |       300 s |       300 s |  900 s |
 | `low_power`        |      3600 s |       900 s | 3600 s |
 | `usb_power`        |         5 s |        30 s |   60 s |
 | `critical_reserve` |        Held |     Minimal |   Held |
 
-These are target schedules from the v1.3 specification. The actual supported policy and fields must be checked against the build configuration and hardware tests. Automatic motion-based stationary classification remains disabled until validated; an unknown motion state does not imply stationary. Critical reserve suspends new uploads and preserves the existing queue. Any in-flight bounded HTTPS request may complete before the radio is deactivated. SIM binding and the existing Onomondo trial budget are independent of power mode.
+With automatic mode enabled and normal moving requested on battery power, v0.1.15 applies the adaptive schedule. At least two valid quiet accelerometer windows spanning 60 seconds, with activity IRQ capability, permit stationary entry even if a usable GNSS fix is unavailable. Fresh movement evidence rejects quiet. Thirty minutes of confirmed quiet selects long stationary, which pauses GNSS until fresh movement or loss of the required motion evidence. Movement speed bands are estimated from recent GNSS speed observations with hysteresis: walking below 2.5 m/s, cycling below 8 m/s, and faster travel as vehicle. Unavailable speed falls back to normal moving. These bands are sampling decisions, not verified transport modes. Activity, USB or manual settings, incomplete motion evidence and battery-protection overrides take precedence. Manual modes retain their configured schedules. Critical reserve suspends new uploads and preserves the existing queue. Any in-flight bounded HTTPS request may complete before the radio is deactivated. SIM binding and the existing Onomondo trial budget are independent of power mode.
 
 Low-battery policy is distinct from the PMIC's hardware battery cut-off. Thresholds under evaluation are 20% warning, 10% low power, and 5% reserve. Recovery requires sustained readings above the recovery threshold or stable USB supply. The application must not change the board's charging voltage/current or battery protection settings.
 

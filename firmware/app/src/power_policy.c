@@ -96,7 +96,16 @@ static void set_schedule(gl_power_policy_result *r)
 	r->gnss_allowed = true;
 	r->upload_allowed = true;
 	if (strcmp(r->effective_mode, "stationary") == 0) {
-		r->gnss_interval_s = 1800; r->environment_interval_s = 300; r->upload_interval_s = 1800;
+		r->gnss_interval_s = 600; r->environment_interval_s = 300; r->upload_interval_s = 900;
+	} else if (strcmp(r->effective_mode, "long_stationary") == 0) {
+		r->gnss_interval_s = 0; r->environment_interval_s = 300; r->upload_interval_s = 900;
+		r->gnss_allowed = false;
+	} else if (strcmp(r->effective_mode, "walking") == 0) {
+		r->gnss_interval_s = 20; r->environment_interval_s = 60; r->upload_interval_s = 300;
+	} else if (strcmp(r->effective_mode, "cycling") == 0) {
+		r->gnss_interval_s = 10; r->environment_interval_s = 60; r->upload_interval_s = 120;
+	} else if (strcmp(r->effective_mode, "vehicle") == 0) {
+		r->gnss_interval_s = 5; r->environment_interval_s = 30; r->upload_interval_s = 60;
 	} else if (strcmp(r->effective_mode, "high_accuracy") == 0 ||
 		   strcmp(r->effective_mode, "usb_power") == 0) {
 		r->gnss_interval_s = 5; r->environment_interval_s = 30; r->upload_interval_s = 60;
@@ -113,6 +122,55 @@ static void set_schedule(gl_power_policy_result *r)
 	}
 }
 
+static const char *speed_mode(double speed)
+{
+	if (speed < 0.30) return "normal_moving";
+	if (speed < 2.5) return "walking";
+	if (speed < 8.0) return "cycling";
+	return "vehicle";
+}
+
+static const char *stable_speed_mode(gl_power_policy_state *state,
+				     const gl_power_policy_input *input)
+{
+	if (!input->speed_available || !isfinite(input->speed_mps) || input->speed_mps < 0.0 ||
+	    !input->speed_observed_ms || input->speed_observed_ms > input->monotonic_ms ||
+	    input->monotonic_ms - input->speed_observed_ms > UINT64_C(35000)) {
+		state->motion_candidate_mode = NULL;
+		state->motion_candidate_count = 0;
+		state->motion_committed_mode = "normal_moving";
+		return "normal_moving";
+	}
+	const char *raw = speed_mode(input->speed_mps);
+	/* Keep the committed band inside a 15% hysteresis margin. */
+	if (state->motion_committed_mode) {
+		if (!strcmp(state->motion_committed_mode, "walking") && input->speed_mps >= 2.125 && input->speed_mps <= 2.875) raw = "walking";
+		else if (!strcmp(state->motion_committed_mode, "cycling") && input->speed_mps >= 2.125 && input->speed_mps <= 9.2) raw = "cycling";
+		else if (!strcmp(state->motion_committed_mode, "vehicle") && input->speed_mps >= 6.8) raw = "vehicle";
+	}
+	if (!state->motion_committed_mode) state->motion_committed_mode = "normal_moving";
+	if (!strcmp(raw, state->motion_committed_mode)) {
+		state->motion_candidate_mode = NULL;
+		state->motion_candidate_count = 0;
+		return state->motion_committed_mode;
+	}
+	if (input->speed_observed_ms != state->motion_last_observed_ms) {
+		state->motion_last_observed_ms = input->speed_observed_ms;
+		if (state->motion_candidate_mode && !strcmp(state->motion_candidate_mode, raw)) {
+			if (state->motion_candidate_count < 2U) ++state->motion_candidate_count;
+		} else {
+			state->motion_candidate_mode = raw;
+			state->motion_candidate_count = 1U;
+		}
+		if (state->motion_candidate_count >= 2U) {
+			state->motion_committed_mode = raw;
+			state->motion_candidate_mode = NULL;
+			state->motion_candidate_count = 0;
+		}
+	}
+	return state->motion_committed_mode;
+}
+
 int gl_power_policy_update(gl_power_policy_state *state,
 			   const gl_power_policy_input *input,
 			   gl_power_policy_result *result)
@@ -122,6 +180,12 @@ int gl_power_policy_update(gl_power_policy_state *state,
 	if (input->requested_mode && !mode_valid(input->requested_mode)) return -EINVAL;
 	if (input->motion_state < GL_POWER_MOTION_UNKNOWN ||
 	    input->motion_state > GL_POWER_MOTION_STATIONARY) return -EINVAL;
+	if (!input->automatic_enabled || input->usb_powered ||
+	    !input->requested_mode || strcmp(input->requested_mode, "normal_moving") != 0) {
+		state->motion_candidate_mode = NULL;
+		state->motion_candidate_count = 0;
+		state->motion_committed_mode = "normal_moving";
+	}
 	update_battery_state(state, input);
 	const char *requested = input->requested_mode ? input->requested_mode : "normal_moving";
 	*result = (gl_power_policy_result){ .requested_mode = requested,
@@ -133,17 +197,28 @@ int gl_power_policy_update(gl_power_policy_state *state,
 		result->automatic_override = true;
 	} else if (input->automatic_enabled && !input->usb_powered && !strcmp(requested, "normal_moving")) {
 		bool fresh_motion = input->motion_fresh && input->motion_age_s <= 70U;
-		bool enter_stationary = fresh_motion && input->motion_state == GL_POWER_MOTION_STATIONARY &&
-		    input->gnss_fresh && input->stationary_duration_s >= 60U && input->activity_irq_available;
-		if (enter_stationary || (input->controlled_stationary_sleep && fresh_motion &&
-		    input->quiet_motion && input->activity_irq_available &&
-		    input->motion_state != GL_POWER_MOTION_MOVING)) {
-			result->effective_mode = "stationary";
-			result->mode_reason = enter_stationary ? "automatic_stationary" : "automatic_stationary_hold";
+		bool quiet_confirmed = fresh_motion && input->stationary_quiet_confirmed &&
+		    input->quiet_duration_s >= 60U &&
+		    input->activity_irq_available && input->motion_state != GL_POWER_MOTION_MOVING;
+		if (input->speed_available && input->speed_mps > 0.30) quiet_confirmed = false;
+		if (quiet_confirmed) {
+			uint32_t quiet_s = input->quiet_duration_s > input->stationary_duration_s ?
+				input->quiet_duration_s : input->stationary_duration_s;
+			result->effective_mode = quiet_s >= 1800U ? "long_stationary" : "stationary";
+			result->mode_reason = quiet_s >= 1800U ? "automatic_long_stationary" : "automatic_stationary";
 			result->automatic_override = true;
-		} else if (fresh_motion && input->motion_state == GL_POWER_MOTION_MOVING) {
-			result->effective_mode = "normal_moving";
-			result->mode_reason = "automatic_moving";
+		} else if (input->controlled_stationary_sleep && fresh_motion &&
+		    input->quiet_motion && input->activity_irq_available &&
+		    input->motion_state != GL_POWER_MOTION_MOVING &&
+		    (!input->speed_available || input->speed_mps <= 0.30)) {
+			result->effective_mode = "stationary";
+			result->mode_reason = "automatic_stationary_hold";
+			result->automatic_override = true;
+		} else if (fresh_motion && (input->motion_state == GL_POWER_MOTION_MOVING || input->speed_available)) {
+			result->effective_mode = stable_speed_mode(state, input);
+			result->mode_reason = strcmp(result->effective_mode, "normal_moving") == 0 ?
+				"automatic_moving" : "automatic_speed_class";
+			result->automatic_override = strcmp(result->effective_mode, "normal_moving") != 0;
 		}
 	}
 	if (state->warning_active && !strcmp(result->mode_reason, "manual_mode"))

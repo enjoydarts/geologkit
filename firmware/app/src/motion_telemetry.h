@@ -10,7 +10,12 @@ typedef struct {
     gl_motion_state state;
     uint64_t observed_monotonic_ms;
     bool gnss_speed_fresh;
+    bool speed_available;
+    double speed_mps;
+    uint64_t speed_observed_ms;
     bool quiet_motion;
+    bool stationary_quiet_confirmed;
+    uint32_t stationary_quiet_duration_s;
     bool activity_irq_available;
 } gl_motion_state_snapshot_data;
 

@@ -19,12 +19,17 @@ typedef struct {
 	uint64_t monotonic_ms;
 	bool motion_fresh;
 	bool quiet_motion;
+	bool stationary_quiet_confirmed;
+	uint32_t quiet_duration_s;
 	bool activity_irq_available;
 	bool controlled_stationary_sleep;
 	bool gnss_fresh;
 	gl_power_motion_state motion_state;
 	uint32_t motion_age_s;
 	uint32_t stationary_duration_s;
+	bool speed_available;
+	double speed_mps;
+	uint64_t speed_observed_ms;
 	bool high_accuracy_expired;
 } gl_power_policy_input;
 
@@ -38,6 +43,10 @@ typedef struct {
 	bool warning_active;
 	bool usb_seen;
 	uint64_t usb_since_ms;
+	const char *motion_candidate_mode;
+	const char *motion_committed_mode;
+	uint64_t motion_last_observed_ms;
+	uint8_t motion_candidate_count;
 } gl_power_policy_state;
 
 typedef struct {
@@ -57,8 +66,8 @@ typedef struct {
 /* Pure scheduler/protection decision. Three consecutive known SOC samples are
  * required at a threshold and at its +5pp recovery threshold. Automatic mode
  * is opt-in; unknown SOC never creates a low-battery state. Automatic stationary
- * requires confirmed motion and GNSS. An intentional GNSS stop can retain its
- * cadence only while valid quiet motion and activity IRQ wake remain available. */
+ * uses confirmed accelerometer quiet windows and activity IRQ wake; GNSS speed
+ * selects movement cadence when fresh and unambiguous. */
 int gl_power_policy_update(gl_power_policy_state *state,
 			   const gl_power_policy_input *input,
 			   gl_power_policy_result *result);

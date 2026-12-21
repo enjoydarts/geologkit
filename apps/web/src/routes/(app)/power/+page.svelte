@@ -27,6 +27,23 @@
   let movingCurrent = $state('');
   let stationaryCurrent = $state('');
   let capacityRate = $state('90');
+  const powerModeLabel = (mode: string | null | undefined) =>
+    ({
+      normal_moving: '通常移動',
+      stationary: '静止中',
+      long_stationary: '長時間静止（GNSS休止）',
+      walking: '徒歩（推定）',
+      cycling: '自転車（推定）',
+      vehicle: '自動車・バイク（推定）',
+      high_accuracy: '高精度',
+      eco_moving: 'エコ移動',
+      low_power: '低電力',
+      usb_power: 'USB給電',
+      critical_reserve: '電池保護',
+      unknown: '未確認',
+    })[mode ?? 'unknown'] ??
+    mode ??
+    '未確認';
   const periods = [
     { id: '24h', label: '24時間', step: 60 * 60_000 },
     { id: '7d', label: '7日', step: 60 * 60_000 },
@@ -259,13 +276,23 @@
       </article>
       <article class="panel power-stat">
         <span class="metric-label">実効モード</span>
-        <strong>{current?.effective_mode ?? latestPower.effective_mode ?? '未確認'}</strong>
-        <span>要求: {current?.requested_mode ?? latestPower.requested_mode ?? '不明'}</span>
+        <strong>{powerModeLabel(current?.effective_mode ?? latestPower.effective_mode)}</strong>
+        <span>要求: {powerModeLabel(current?.requested_mode ?? latestPower.requested_mode)}</span>
         <span class="muted">
           理由: {current?.mode_reason ?? latestPower.mode_reason ?? '記録なし'}
         </span>
         {#if typeof latestPower.config_version === 'number'}
           <span>端末設定 v{latestPower.config_version}</span>
+        {/if}
+        {#if typeof latestPower.stationary_quiet_confirmed === 'boolean'}
+          <span class="muted">
+            静止確認 {latestPower.stationary_quiet_confirmed
+              ? `${Math.round((latestPower.stationary_quiet_duration_s ?? 0) / 60)}分`
+              : latestPower.motion_fresh
+                ? '判定中'
+                : 'センサー観測待ち'}
+            · 活動割り込み {latestPower.motion_irq_available ? '有効' : '未確認'}
+          </span>
         {/if}
         {#if typeof latestPower.gps_interval_s === 'number' && typeof latestPower.env_interval_s === 'number' && typeof latestPower.upload_interval_s === 'number'}
           <span class="muted">

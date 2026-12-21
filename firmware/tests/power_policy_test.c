@@ -68,22 +68,36 @@ int main(void)
 	for (unsigned i = 0; i < 3; ++i) result = update(&state, true, "normal_moving", true, 25.0);
 	assert(!result.warning_active);
 
-	/* Automatic stationary needs a fresh classifier result, GNSS anchor and
-	 * a full minute of stationarity. Moving restores normal cadence at once. */
+	/* Quiet sensor confirmation enables stationary mode without a GNSS anchor. */
 	gl_power_policy_input motion_input = {
 		.automatic_enabled = true, .requested_mode = "normal_moving",
 		.soc_known = true, .soc_pct = 80.0,
 		.motion_fresh = true, .gnss_fresh = true,
 		.activity_irq_available = true,
+		.stationary_quiet_confirmed = false,
 		.motion_state = GL_POWER_MOTION_STATIONARY,
 		.motion_age_s = 1, .stationary_duration_s = 59,
+		.quiet_duration_s = 59,
 	};
 	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
 	assert(strcmp(result.effective_mode, "normal_moving") == 0);
 	motion_input.stationary_duration_s = 60;
+	motion_input.quiet_duration_s = 60;
+	motion_input.stationary_quiet_confirmed = true;
+	motion_input.speed_available = true;
+	motion_input.speed_mps = 0.5;
 	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
-	assert(strcmp(result.effective_mode, "stationary") == 0 && result.gnss_interval_s == 1800 &&
-	       result.automatic_override);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+	motion_input.speed_available = false;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "stationary") == 0 && result.gnss_interval_s == 600 &&
+	       result.upload_interval_s == 900 && result.automatic_override);
+	motion_input.quiet_duration_s = 1800;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "long_stationary") == 0 && !result.gnss_allowed &&
+	       result.environment_interval_s == 300 && result.upload_interval_s == 900);
+	motion_input.quiet_duration_s = 60;
+	motion_input.stationary_quiet_confirmed = false;
 	/* A successful, scheduled GNSS stop can hold stationary cadence only while
 	 * quiet motion is fresh and an activity IRQ can wake the sensor. */
 	motion_input.controlled_stationary_sleep = true;
@@ -110,6 +124,40 @@ int main(void)
 	motion_input.controlled_stationary_sleep = false;
 	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
 	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+	/* Speed classification requires two fresh distinct PVTs. */
+	motion_input.automatic_enabled = true;
+	motion_input.usb_powered = false;
+	motion_input.speed_available = true;
+	motion_input.speed_mps = 1.2;
+	motion_input.monotonic_ms = 1000;
+	motion_input.speed_observed_ms = 1000;
+	motion_input.motion_state = GL_POWER_MOTION_MOVING;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0);
+	motion_input.monotonic_ms = 2000;
+	motion_input.speed_observed_ms = 2000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "walking") == 0 && result.gnss_interval_s == 20);
+	motion_input.speed_mps = 5.0;
+	motion_input.monotonic_ms = 3000;
+	motion_input.speed_observed_ms = 3000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	motion_input.monotonic_ms = 4000;
+	motion_input.speed_observed_ms = 4000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "cycling") == 0 && result.gnss_interval_s == 10);
+	motion_input.speed_mps = 12.0;
+	motion_input.monotonic_ms = 5000;
+	motion_input.speed_observed_ms = 5000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	motion_input.monotonic_ms = 6000;
+	motion_input.speed_observed_ms = 6000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "vehicle") == 0 && result.gnss_interval_s == 5);
+	motion_input.speed_available = false;
+	motion_input.monotonic_ms = 7000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0 && result.gnss_interval_s == 30);
 	motion_input.usb_powered = true;
 	motion_input.controlled_stationary_sleep = true;
 	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);

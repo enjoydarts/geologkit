@@ -72,6 +72,23 @@ describe('generated Telemetry v1 JSON Schema', () => {
     };
     for (const validator of [telemetrySchema, jsonSchemaValidator])
       expect(validator.safeParse(batch).success).toBe(true);
+    const adaptive = structuredClone(batch);
+    const adaptivePower = adaptive.records.find((record) => record.kind === 'health').data.power;
+    for (const mode of ['walking', 'cycling', 'vehicle', 'long_stationary']) {
+      adaptivePower.effective_mode = mode;
+      adaptivePower.gps_interval_s = mode === 'long_stationary' ? 0 : 5;
+      adaptivePower.env_interval_s = 300;
+      adaptivePower.upload_interval_s = 1800;
+      adaptivePower.motion_fresh = true;
+      adaptivePower.stationary_quiet_confirmed = mode === 'long_stationary';
+      adaptivePower.stationary_quiet_duration_s = mode === 'long_stationary' ? 1830 : 0;
+      adaptivePower.motion_irq_available = true;
+      for (const validator of [telemetrySchema, jsonSchemaValidator])
+        expect(validator.safeParse(adaptive).success).toBe(true);
+    }
+    adaptivePower.requested_mode = 'long_stationary';
+    for (const validator of [telemetrySchema, jsonSchemaValidator])
+      expect(validator.safeParse(adaptive).success).toBe(false);
     const badSoc = structuredClone(batch);
     badSoc.records.find((record) => record.kind === 'health').data.power.soc_pct = 101;
     expect(telemetrySchema.safeParse(badSoc).success).toBe(false);

@@ -151,6 +151,26 @@ int gl_motion_classify_window(gl_motion_classifier *classifier,
         isfinite(context->gnss_speed_mps) && context->gnss_speed_mps >= 0.0 &&
         context->gnss_speed_mps <= 100.0;
     decision->dynamic_rms_mps2 = valid ? rms : 0.0;
+    /* Track sensor-only continuity separately from the public classifier
+     * state, which intentionally still requires fresh GNSS evidence. */
+    bool sensor_quiet = valid && rms <= 0.15 && !context->activity_triggered &&
+        (!gnss_usable || context->gnss_speed_mps <= 0.30);
+    if (!sensor_quiet || (classifier->last_window_end_ms != 0u &&
+        context->window_start_ms > classifier->last_window_end_ms + 70000u)) {
+        classifier->sensor_quiet_windows = 0u;
+        classifier->sensor_quiet_since_ms = 0u;
+        classifier->stationary_quiet_confirmed = false;
+    }
+    if (sensor_quiet) {
+        if (classifier->sensor_quiet_windows == 0u) {
+            classifier->sensor_quiet_since_ms = context->window_start_ms;
+            classifier->sensor_quiet_windows = 1u;
+        } else if (classifier->sensor_quiet_windows < UINT32_MAX) {
+            classifier->sensor_quiet_windows++;
+        }
+        classifier->stationary_quiet_confirmed = classifier->sensor_quiet_windows >= 2u &&
+            context->window_end_ms - classifier->sensor_quiet_since_ms >= 60000u;
+    }
     if (valid && gnss_usable && context->gnss_speed_mps >= 1.0) {
         decision->emit_motion_started = classifier->state != GL_MOTION_MOVING;
         classifier->state = GL_MOTION_MOVING;
@@ -191,6 +211,12 @@ int gl_motion_classify_window(gl_motion_classifier *classifier,
     }
     decision->quiet_motion = valid && rms <= 0.15 && !context->activity_triggered &&
         (!gnss_usable || context->gnss_speed_mps <= 0.30);
+    decision->stationary_quiet_confirmed = classifier->stationary_quiet_confirmed;
+    if (classifier->stationary_quiet_confirmed) {
+        uint64_t duration_ms = context->window_end_ms - classifier->sensor_quiet_since_ms;
+        decision->stationary_quiet_duration_s = duration_ms / 1000u > UINT32_MAX
+            ? UINT32_MAX : (uint32_t)(duration_ms / 1000u);
+    }
     if (valid && summary->norm_peak >= 19.6133 &&
         (!classifier->has_shock || context->window_end_ms >= classifier->last_shock_ms + 10000u)) {
         decision->emit_high_accel = true;

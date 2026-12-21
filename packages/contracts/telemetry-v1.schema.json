@@ -1007,7 +1007,11 @@
                           "low_power",
                           "usb_power",
                           "critical_reserve",
-                          "unknown"
+                          "unknown",
+                          "walking",
+                          "cycling",
+                          "vehicle",
+                          "long_stationary"
                         ]
                       },
                       "mode_reason": {
@@ -1038,6 +1042,20 @@
                         "type": "integer",
                         "minimum": 0,
                         "maximum": 9007199254740991
+                      },
+                      "motion_fresh": {
+                        "type": "boolean"
+                      },
+                      "stationary_quiet_confirmed": {
+                        "type": "boolean"
+                      },
+                      "stationary_quiet_duration_s": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 4294967295
+                      },
+                      "motion_irq_available": {
+                        "type": "boolean"
                       },
                       "psm": {
                         "type": "object",

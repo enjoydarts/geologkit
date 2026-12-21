@@ -84,7 +84,7 @@
   ];
   const configPresets: Record<string, [number, number, number]> = {
     normal_moving: [30, 60, 300],
-    stationary: [1800, 300, 1800],
+    stationary: [600, 300, 900],
     high_accuracy: [5, 30, 60],
     eco_moving: [300, 300, 900],
     low_power: [3600, 900, 3600],
@@ -582,7 +582,7 @@
       <input name="automatic_enabled" type="checkbox" checked={settings.automatic_enabled} />
       <span>
         <b>自動省電力を有効にする</b><small>
-          電池状態に応じた節電を有効にします。端末側の安全制御は常に優先されます。
+          通常移動モードではセンサーと測位速度に応じて測位間隔を調整します。静止10分、徒歩20秒、自転車10秒、自動車・バイク5秒を目安とし、30分以上の静止では移動検知までGNSSを休止します。電池保護は常に優先されます。
         </small>
       </span>
     </label>

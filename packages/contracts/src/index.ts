@@ -77,6 +77,13 @@ const powerMode = z.enum([
   'critical_reserve',
   'unknown',
 ]);
+const effectivePowerMode = z.enum([
+  ...powerMode.options,
+  'walking',
+  'cycling',
+  'vehicle',
+  'long_stationary',
+]);
 const powerQualityFlags = z.array(z.string().min(1).max(64)).max(32);
 const timerState = <const T extends string>(keys: readonly T[]) =>
   z.strictObject({
@@ -101,13 +108,17 @@ const powerData = z
     current_sample_count: counter.max(100000).optional(),
     current_coverage_ratio: optionalNullable(boundedNumber(0, 1)),
     requested_mode: powerMode.optional(),
-    effective_mode: powerMode.optional(),
+    effective_mode: effectivePowerMode.optional(),
     mode_reason: z.string().max(64).optional(),
     policy_version: z.number().int().positive().max(65535).optional(),
     config_version: counter.max(Number.MAX_SAFE_INTEGER).optional(),
     gps_interval_s: counter.max(Number.MAX_SAFE_INTEGER).optional(),
     env_interval_s: counter.max(Number.MAX_SAFE_INTEGER).optional(),
     upload_interval_s: counter.max(Number.MAX_SAFE_INTEGER).optional(),
+    motion_fresh: z.boolean().optional(),
+    stationary_quiet_confirmed: z.boolean().optional(),
+    stationary_quiet_duration_s: counter.max(4294967295).optional(),
+    motion_irq_available: z.boolean().optional(),
     psm: timerState(['tau_s', 'active_time_s'] as const).optional(),
     edrx: timerState(['cycle_s', 'ptw_s'] as const).optional(),
     gnss_active_ms: counter.max(Number.MAX_SAFE_INTEGER).nullable().optional(),

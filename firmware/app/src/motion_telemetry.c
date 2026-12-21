@@ -38,11 +38,14 @@ static gl_motion_state published_motion_state = GL_MOTION_UNKNOWN;
 static uint64_t published_motion_ms;
 static bool motion_status_available;
 static bool published_motion_quiet;
+static bool published_stationary_quiet_confirmed;
+static uint32_t published_stationary_quiet_duration_s;
 static K_SEM_DEFINE(motion_activity_wake, 0, 1);
 static struct k_spinlock motion_activity_lock;
 static uint64_t motion_activity_observed_ms;
 static bool motion_activity_irq_available;
 static atomic_t motion_activity_irq_count;
+static atomic_t motion_sensor_quiet_reset_pending;
 static const struct sensor_trigger motion_activity_trigger = {
 	.type = SENSOR_TRIG_THRESHOLD,
 	.chan = SENSOR_CHAN_ACCEL_XYZ,
@@ -238,6 +241,8 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
             motion_status_available = false;
             published_motion_state = GL_MOTION_UNKNOWN;
             published_motion_quiet = false;
+            published_stationary_quiet_confirmed = false;
+            published_stationary_quiet_duration_s = 0u;
             k_spin_unlock(&motion_status_lock, status_key);
             printk("GEOLOGKIT_MOTION {\"status\":\"no_samples\",\"errors\":%u,\"activity_irq_count\":%ld}\n",
                    errors, (long)activity_irq_count);
@@ -316,6 +321,14 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
             .window_end_ms = end,
             .activity_triggered = activity_wake,
         };
+        /* Snapshot callers can observe movement before this 60s motion
+         * worker wakes. Carry that veto into the next sensor window without
+         * changing the GNSS-dependent public classifier state. */
+        if (atomic_cas(&motion_sensor_quiet_reset_pending, 1, 0)) {
+            motion_classifier.sensor_quiet_windows = 0u;
+            motion_classifier.sensor_quiet_since_ms = 0u;
+            motion_classifier.stationary_quiet_confirmed = false;
+        }
         gl_motion_decision decision;
         if (gl_motion_classify_window(&motion_classifier, &result, &context, &decision) != 0) continue;
         summary.motion_state = decision.state == GL_MOTION_MOVING ? "moving" :
@@ -324,6 +337,8 @@ void gl_motion_telemetry_run(gl_batch_encoder *encoder)
         published_motion_state = decision.state;
         published_motion_ms = end;
         published_motion_quiet = decision.quiet_motion;
+        published_stationary_quiet_confirmed = decision.stationary_quiet_confirmed;
+        published_stationary_quiet_duration_s = decision.stationary_quiet_duration_s;
         motion_status_available = true;
         k_spin_unlock(&motion_status_lock, status_key);
         gl_motion_telemetry_event events[2];
@@ -379,31 +394,52 @@ bool gl_motion_state_snapshot(gl_motion_state_snapshot_data *snapshot)
     uint64_t observed_ms = published_motion_ms;
     bool available = motion_status_available;
     bool quiet = published_motion_quiet;
+    bool stationary_quiet_confirmed = published_stationary_quiet_confirmed;
+    uint32_t stationary_quiet_duration_s = published_stationary_quiet_duration_s;
     bool irq_available = motion_activity_irq_available;
     k_spin_unlock(&motion_status_lock, key);
     uint64_t now_ms = (uint64_t)k_uptime_get();
     bool fresh = available && observed_ms <= now_ms && now_ms - observed_ms <= 70000u;
     bool gnss_fresh = false;
-    if (fresh && (state == GL_MOTION_STATIONARY || quiet)) {
-        double speed_mps;
-        uint64_t pvt_ms;
-        bool speed_available = gl_gnss_tracking_speed_snapshot(&speed_mps, &pvt_ms) == 1;
+    bool speed_available = false;
+    double speed_mps = 0.0;
+    uint64_t speed_observed_ms = 0u;
+    if (fresh) {
+        speed_available = gl_gnss_tracking_speed_snapshot(&speed_mps, &speed_observed_ms) == 1;
         gnss_fresh = speed_available && speed_mps <= 0.30;
         if (state == GL_MOTION_STATIONARY && !gnss_fresh) state = GL_MOTION_UNKNOWN;
-        if (speed_available && speed_mps > 0.30) quiet = false;
+        if (speed_available && speed_mps > 0.30) {
+            atomic_set(&motion_sensor_quiet_reset_pending, 1);
+            quiet = false;
+            stationary_quiet_confirmed = false;
+            stationary_quiet_duration_s = 0u;
+        }
         if (speed_available && speed_mps >= 1.0) state = GL_MOTION_MOVING;
     }
     uint64_t activity_ms = motion_activity_timestamp();
     if (irq_available && activity_ms > observed_ms && activity_ms <= now_ms && now_ms - activity_ms <= 70000u) {
+        atomic_set(&motion_sensor_quiet_reset_pending, 1);
         state = GL_MOTION_MOVING;
         quiet = false;
+        stationary_quiet_confirmed = false;
+        stationary_quiet_duration_s = 0u;
         fresh = true;
         observed_ms = activity_ms;
+    }
+    if (atomic_get(&motion_sensor_quiet_reset_pending)) {
+        quiet = false;
+        stationary_quiet_confirmed = false;
+        stationary_quiet_duration_s = 0u;
     }
     snapshot->state = fresh ? state : GL_MOTION_UNKNOWN;
     snapshot->observed_monotonic_ms = observed_ms;
     snapshot->gnss_speed_fresh = gnss_fresh;
+    snapshot->speed_available = fresh && speed_available;
+    snapshot->speed_mps = speed_mps;
+    snapshot->speed_observed_ms = speed_available ? speed_observed_ms : 0u;
     snapshot->quiet_motion = fresh && quiet;
+    snapshot->stationary_quiet_confirmed = fresh && stationary_quiet_confirmed;
+    snapshot->stationary_quiet_duration_s = fresh && stationary_quiet_confirmed ? stationary_quiet_duration_s : 0u;
     snapshot->activity_irq_available = irq_available;
     return fresh;
 }

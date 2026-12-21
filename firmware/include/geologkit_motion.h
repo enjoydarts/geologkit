@@ -51,6 +51,9 @@ typedef struct {
     uint64_t last_shock_ms;
     bool has_shock;
     uint64_t last_quiet_gnss_ms;
+    uint32_t sensor_quiet_windows;
+    uint64_t sensor_quiet_since_ms;
+    bool stationary_quiet_confirmed;
 } gl_motion_classifier;
 typedef struct {
     bool gnss_fresh;
@@ -68,6 +71,8 @@ typedef struct {
     bool emit_high_accel;
     bool activity_based;
     bool quiet_motion;
+    bool stationary_quiet_confirmed;
+    uint32_t stationary_quiet_duration_s;
     double dynamic_rms_mps2;
 } gl_motion_decision;
 

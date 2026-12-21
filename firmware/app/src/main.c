@@ -32,10 +32,8 @@
 #define SAMPLE_PERIOD_SECONDS 60
 #define FUEL_GAUGE_PERIOD_SECONDS 1
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
-#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS) || (defined(CONFIG_GEOLOGKIT_MOTION_BMM350) && defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY) && defined(CONFIG_GEOLOGKIT_STATUS_LED))
-#define FIRMWARE_VERSION "0.1.14"
-#elif defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY) && defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY) && defined(CONFIG_GEOLOGKIT_STATUS_LED)
-#define FIRMWARE_VERSION "0.1.6"
+#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS) || (defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY) && defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY) && defined(CONFIG_GEOLOGKIT_STATUS_LED))
+#define FIRMWARE_VERSION "0.1.15"
 #elif defined(CONFIG_GEOLOGKIT_STATUS_LED) || defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
 #define FIRMWARE_VERSION "0.1.5"
 #elif defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
@@ -112,7 +110,7 @@ static void power_initialize(gl_power_data *power)
     power->requested_mode = "normal_moving";
     power->effective_mode = "normal_moving";
     power->mode_reason = "automatic_policy_disabled";
-    power->policy_version = 3;
+    power->policy_version = 4;
     power->has_policy_version = true;
     power->has_current_sample_count = true;
     power->current_sample_count = 0;
@@ -174,13 +172,30 @@ static void power_apply_policy(gl_health *health)
     }
 #endif
 #if defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY) && defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
-    if (input.automatic_enabled && strcmp(input.requested_mode, "normal_moving") == 0) {
-        gl_motion_state_snapshot_data motion;
-        if (gl_motion_state_snapshot(&motion) && input.monotonic_ms >= motion.observed_monotonic_ms) {
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+    health->power.has_motion_evidence = true;
+#endif
+    gl_motion_state_snapshot_data motion;
+    const bool motion_fresh = gl_motion_state_snapshot(&motion);
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+    health->power.motion_irq_available = motion.activity_irq_available;
+#endif
+    if (motion_fresh && input.monotonic_ms >= motion.observed_monotonic_ms) {
+#if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
+        health->power.motion_fresh = input.monotonic_ms - motion.observed_monotonic_ms <= UINT64_C(70000);
+        health->power.stationary_quiet_confirmed = motion.stationary_quiet_confirmed;
+        health->power.stationary_quiet_duration_s = motion.stationary_quiet_duration_s;
+#endif
+        if (input.automatic_enabled && strcmp(input.requested_mode, "normal_moving") == 0) {
             input.motion_fresh = true;
             input.motion_age_s = (uint32_t)((input.monotonic_ms - motion.observed_monotonic_ms) / 1000);
             input.gnss_fresh = motion.gnss_speed_fresh;
             input.quiet_motion = motion.quiet_motion;
+            input.stationary_quiet_confirmed = motion.stationary_quiet_confirmed;
+            input.quiet_duration_s = motion.stationary_quiet_duration_s;
+            input.speed_available = motion.speed_available;
+            input.speed_mps = motion.speed_mps;
+            input.speed_observed_ms = motion.speed_observed_ms;
             input.activity_irq_available = motion.activity_irq_available;
             input.controlled_stationary_sleep = controlled_stationary_sleep &&
                 !location_tracking_started && power_policy.automatic_override &&
@@ -525,7 +540,8 @@ static void poll_location(gl_batch_encoder *encoder)
     bool tracking = location_tracking_started;
     const uint32_t gnss_interval = power_policy.gnss_interval_s;
     const bool automatic_stationary = power_policy.automatic_override &&
-        strcmp(power_policy.effective_mode, "stationary") == 0 &&
+        (strcmp(power_policy.effective_mode, "stationary") == 0 ||
+         strcmp(power_policy.effective_mode, "long_stationary") == 0) &&
         strcmp(power_policy.requested_mode, "normal_moving") == 0;
     bool intermittent = gnss_interval > 30U;
     int64_t now = k_uptime_get();
@@ -540,6 +556,12 @@ static void poll_location(gl_batch_encoder *encoder)
         } else if (location_tracking_started && !intermittent && location_intermittent) {
             location_intermittent = false;
             location_acquisition_deadline_ms = 0;
+            next_report = now + (int64_t)gnss_interval * 1000;
+        } else if (location_tracking_started && !intermittent &&
+                   gnss_interval > 0U && next_report > now + (int64_t)gnss_interval * 1000) {
+            /* Apply a faster walking/cycling/vehicle cadence promptly even if
+             * GNSS was already tracking on a slower continuous schedule. */
+            next_report = now + (int64_t)gnss_interval * 1000;
         }
         previous_gnss_interval_s = gnss_interval;
     }
@@ -666,18 +688,14 @@ static void poll_location(gl_batch_encoder *encoder)
     } else if (fix.result == GL_GNSS_NO_FIX) location.status = "no_fix";
 #if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
     if (intermittent) {
-        double stop_speed = 0.0;
-        uint64_t stop_pvt_ms = 0;
-        const bool stop_speed_available = automatic_stationary && fresh_fix &&
-            gl_gnss_tracking_speed_snapshot(&stop_speed, &stop_pvt_ms) == 1;
-        const uint64_t stop_check_ms = (uint64_t)k_uptime_get();
-        const bool stationary_anchor = stop_speed_available && stop_speed <= 0.30 &&
-            stop_pvt_ms <= stop_check_ms && stop_check_ms - stop_pvt_ms <= 5000U;
         const int stop_rc = gl_gnss_tracking_stop();
         location_tracking_started = false;
         location_intermittent = false;
         location_next_attempt_ms = now + (int64_t)gnss_interval * 1000;
-        controlled_stationary_sleep = stationary_anchor && stop_rc == 0;
+        /* A bounded no-fix window is still safe to stop when the sensor has
+         * confirmed quiet; policy will wake GNSS immediately on activity. */
+        controlled_stationary_sleep = stop_rc == 0 && automatic_stationary &&
+            power_policy.effective_mode && strcmp(power_policy.effective_mode, "stationary") == 0;
     }
 #endif
     if (rc > 0) {

@@ -100,6 +100,8 @@ typedef struct {
     bool has_elapsed_battery_only_s;
     uint32_t config_version, gps_interval_s, env_interval_s, upload_interval_s;
     bool has_config_version, has_schedule;
+    bool has_motion_evidence, motion_fresh, stationary_quiet_confirmed, motion_irq_available;
+    uint32_t stationary_quiet_duration_s;
     const char *quality_flags[8];
     size_t quality_flag_count;
     bool enabled;
