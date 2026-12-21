@@ -343,6 +343,9 @@
 <section class="panel settings">
   <h3>端末情報</h3>
   <div class="status-row">
+    <span>FWバージョン（最終受信）</span><b>{s?.firmware_version ?? '未報告'}</b>
+  </div>
+  <div class="status-row">
     <span>観測時プロファイル</span><b>{health?.cellular_profile_id ?? 'unknown'}</b>
   </div>
   <div class="status-row">

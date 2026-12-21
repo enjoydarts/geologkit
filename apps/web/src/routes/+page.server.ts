@@ -1,6 +1,6 @@
 import type { PageServerLoad } from './$types';
 import { fetchLocationPages } from '$lib/location-pages';
-type Device = { id: string; name?: string };
+type Device = { id: string; name?: string; firmware_version?: string | null };
 export const load: PageServerLoad = async ({ fetch, url }) => {
   try {
     const response = await fetch('/api/devices');

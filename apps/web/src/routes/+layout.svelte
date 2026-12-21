@@ -8,7 +8,9 @@
   let moreOpen = $state(false);
   let loggingOut = $state(false);
   let logoutError = $state('');
-  const devices = $derived((data.devices ?? []) as Array<{ id: string; name?: string }>);
+  const devices = $derived(
+    (data.devices ?? []) as Array<{ id: string; name?: string; firmware_version?: string | null }>,
+  );
   const selected = $derived(
     devices.find((d) => d.id === page.url.searchParams.get('device')) ?? devices[0],
   );
@@ -101,7 +103,11 @@
         >
           {#if !devices.length}<option value="">デバイスなし</option>{/if}
           {#each devices as device (device.id)}
-            <option value={device.id}>{device.name ?? device.id}</option>
+            <option value={device.id}>
+              {device.name ?? device.id}{device.firmware_version
+                ? ` · FW ${device.firmware_version}`
+                : ''}
+            </option>
           {/each}
         </select>
         <small>{devices.length}台</small>

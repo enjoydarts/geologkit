@@ -339,6 +339,10 @@
       </div>
       <dl class="status-list">
         <div>
+          <dt>FWバージョン（最終受信）</dt>
+          <dd>{summary?.firmware_version ?? data.device?.firmware_version ?? '未報告'}</dd>
+        </div>
+        <div>
           <dt>最終受信</dt>
           <dd>
             {summary?.last_seen_ms != null ? observedAt(summary.last_seen_ms) : '受信記録なし'}
