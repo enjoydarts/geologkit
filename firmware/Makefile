@@ -4,7 +4,7 @@ CMAKE ?= cmake
 MBEDTLS_DIR ?= ../west-workspace/ncs-v3.2.0/modules/crypto/mbedtls
 PSA_TEST_BUILD ?= build/secure-fota-psa-host
 .PHONY: test test-fota-psa clean
-test: core_test motion_stats_test motion_capture_test motion_capture_store_test telemetry_ack_test lte_http_parser_test power_policy_test cloud_usage_budget_test status_led_priority_test secure_fota_manifest_test
+test: core_test motion_stats_test motion_capture_test motion_capture_store_test telemetry_ack_test lte_http_parser_test power_policy_test uplink_catchup_test cloud_usage_budget_test status_led_priority_test secure_fota_manifest_test
 	./core_test
 	./motion_stats_test
 	./motion_capture_test
@@ -12,6 +12,7 @@ test: core_test motion_stats_test motion_capture_test motion_capture_store_test 
 	./telemetry_ack_test
 	./lte_http_parser_test
 	./power_policy_test
+	./uplink_catchup_test
 	./cloud_usage_budget_test
 	./status_led_priority_test
 	./secure_fota_manifest_test
@@ -29,6 +30,8 @@ lte_http_parser_test: app/src/lte_http_parser.c app/src/lte_http_parser.h app/te
 	$(CC) $(CFLAGS) -Iapp/src app/src/lte_http_parser.c app/tests/lte_http_parser_test.c -o $@
 power_policy_test: app/src/power_policy.c app/src/power_policy.h tests/power_policy_test.c
 	$(CC) $(CFLAGS) -Iapp/src app/src/power_policy.c tests/power_policy_test.c -lm -o $@
+uplink_catchup_test: app/src/uplink_catchup.h tests/uplink_catchup_test.c
+	$(CC) $(CFLAGS) -Iapp/src tests/uplink_catchup_test.c -o $@
 cloud_usage_budget_test: app/src/cloud_usage_budget.c app/src/cloud_usage_budget.h tests/cloud_usage_budget_test.c
 	$(CC) $(CFLAGS) -Iapp/src app/src/cloud_usage_budget.c tests/cloud_usage_budget_test.c -o $@
 status_led_priority_test: app/src/status_led.h app/tests/status_led_priority_test.c
@@ -41,4 +44,4 @@ test-fota-psa:
 	$(CC) $(CFLAGS) -Iapp/src -I"$(MBEDTLS_DIR)/include" app/src/secure_fota_psa.c tests/secure_fota_psa_test.c "$(PSA_TEST_BUILD)/library/libmbedcrypto.a" -o "$(PSA_TEST_BUILD)/secure_fota_psa_test"
 	"$(PSA_TEST_BUILD)/secure_fota_psa_test"
 clean:
-	rm -f core_test motion_stats_test motion_capture_test motion_capture_store_test telemetry_ack_test lte_http_parser_test power_policy_test cloud_usage_budget_test status_led_priority_test secure_fota_manifest_test
+	rm -f core_test motion_stats_test motion_capture_test motion_capture_store_test telemetry_ack_test lte_http_parser_test power_policy_test uplink_catchup_test cloud_usage_budget_test status_led_priority_test secure_fota_manifest_test

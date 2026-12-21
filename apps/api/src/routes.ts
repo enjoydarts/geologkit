@@ -587,8 +587,8 @@ function estimatePower(
   }[] = [];
   let lastObserved: number | null = null;
   let lastReceived = 0;
+  let freshnessMs = POWER_STALE_MS;
   let previousBoot: string | null = null;
-  let previousMode: string | null = null;
   for (const row of records) {
     let record: any;
     try {
@@ -602,6 +602,21 @@ function estimatePower(
     if (power) {
       lastObserved = row.observed_at_ms;
       lastReceived = row.received_at_ms;
+      freshnessMs = POWER_STALE_MS;
+      const uploadInterval = power.upload_interval_s;
+      const envInterval = power.env_interval_s;
+      if (
+        typeof uploadInterval === 'number' &&
+        Number.isFinite(uploadInterval) &&
+        uploadInterval > 0
+      ) {
+        const expected =
+          2 * uploadInterval * 1000 +
+          (typeof envInterval === 'number' && Number.isFinite(envInterval) && envInterval > 0
+            ? envInterval * 1000
+            : 0);
+        freshnessMs = Math.max(POWER_STALE_MS, Math.min(2 * 60 * 60_000, expected));
+      }
     }
     const time = row.observed_at_ms;
     const soc = power?.soc_pct;
@@ -652,10 +667,6 @@ function estimatePower(
       candidate.length = 0;
       reasons.add('reboot_boundary');
     }
-    if (previousMode !== null && previousMode !== mode) {
-      candidate.length = 0;
-      reasons.add('mode_changed');
-    }
     if (candidate.length && time <= candidate[candidate.length - 1]!.time) {
       candidate.length = 0;
       reasons.add('time_order');
@@ -671,14 +682,9 @@ function estimatePower(
       mode,
     });
     previousBoot = row.boot_id;
-    previousMode = mode;
   }
 
-  if (
-    lastObserved === null ||
-    now - lastObserved > POWER_STALE_MS ||
-    now - lastReceived > POWER_STALE_MS
-  )
+  if (lastObserved === null || now - lastObserved > freshnessMs || now - lastReceived > freshnessMs)
     reasons.add('stale');
   if (candidate.length < 2) reasons.add('insufficient_samples');
   const spanMs = candidate.length >= 2 ? candidate.at(-1)!.time - candidate[0]!.time : 0;
@@ -714,7 +720,41 @@ function estimatePower(
     slopes.length
       ? slopes[Math.min(slopes.length - 1, Math.floor((slopes.length - 1) * p))]!
       : null;
-  const medianRate = percentile(0.5);
+  const robustSlope = percentile(0.5);
+  const modes = [...new Set(candidate.map((point) => point.mode))];
+  const mixedRate =
+    spanMs > 0 && candidate.length >= 2
+      ? (candidate[0]!.soc - candidate.at(-1)!.soc) / (spanMs / 3600000)
+      : null;
+  const rate = modes.length > 1 ? mixedRate : robustSlope;
+  const medianRate = rate !== null && rate > 0 ? rate : null;
+  const modeBreakdown = modes.map((mode) => {
+    const points = candidate.filter((point) => point.mode === mode);
+    let durationMs = 0;
+    let dischargePct = 0;
+    let eligibleIntervals = 0;
+    for (let i = 1; i < candidate.length; ++i) {
+      if (candidate[i - 1]!.mode === mode && candidate[i]!.mode === mode) {
+        durationMs += candidate[i]!.time - candidate[i - 1]!.time;
+        dischargePct += candidate[i - 1]!.soc - candidate[i]!.soc;
+        eligibleIntervals += 1;
+      }
+    }
+    const hours = durationMs / 3600000;
+    return {
+      mode,
+      sample_count: points.length,
+      duration_s: durationMs / 1000,
+      soc_drop_pct: eligibleIntervals > 0 ? dischargePct : null,
+      discharge_pct_per_hour: hours > 0 && dischargePct > 0 ? dischargePct / hours : null,
+      eligible_intervals: eligibleIntervals,
+    };
+  });
+  const transitionDurationS = Math.max(
+    0,
+    spanMs / 1000 - modeBreakdown.reduce((sum, point) => sum + point.duration_s, 0),
+  );
+  const estimateMode = modes.length > 1 ? 'mixed' : (modes[0] ?? null);
   if (!medianRate) reasons.add('discharge_rate_unavailable');
   const unusable = [...reasons].some((reason) =>
     [
@@ -726,7 +766,6 @@ function estimatePower(
       'soc_unusable',
       'mode_unknown',
       'reboot_boundary',
-      'mode_changed',
       'time_unknown',
       'time_order',
       'power_missing',
@@ -758,12 +797,20 @@ function estimatePower(
         sample_count: candidate.length,
         coverage_ratio: coverage,
         boot_id: candidate.at(-1)?.boot ?? null,
-        mode: candidate.at(-1)?.mode ?? null,
+        mode: estimateMode,
       },
+      mode_breakdown: modeBreakdown,
+      transition_duration_s: transitionDurationS,
     };
   } else {
-    const lowRate = percentile(0.75) ?? medianRate;
-    const slowRate = percentile(0.25) ?? medianRate;
+    const lowRate =
+      modes.length > 1
+        ? Math.max(medianRate, percentile(0.75) ?? medianRate)
+        : (percentile(0.75) ?? medianRate);
+    const slowRate =
+      modes.length > 1
+        ? Math.min(medianRate, percentile(0.25) ?? medianRate)
+        : (percentile(0.25) ?? medianRate);
     const soc = Number(current.soc_pct);
     const remaining = Math.max(0, soc - reserveSoc) / medianRate;
     const low = Math.max(0, soc - reserveSoc) / lowRate;
@@ -776,7 +823,7 @@ function estimatePower(
       range_high_hours: Math.min(720, Math.max(low, high)),
       discharge_pct_per_hour: medianRate,
       reserve_soc_pct: reserveSoc,
-      method: 'observed_soc_slope',
+      method: modes.length > 1 ? 'observed_mixed_profile' : 'observed_soc_slope',
       quality,
       reason_codes: [],
       window: {
@@ -786,8 +833,11 @@ function estimatePower(
         sample_count: candidate.length,
         coverage_ratio: coverage,
         boot_id: candidate.at(-1)!.boot,
-        mode: candidate.at(-1)!.mode,
+        mode: estimateMode,
       },
+      mode_breakdown: modeBreakdown,
+      transition_duration_s: transitionDurationS,
+      profile_assumption: 'future operation follows the observed mode mixture and cadence',
     };
   }
   return {
@@ -797,8 +847,8 @@ function estimatePower(
           ...current,
           fresh:
             lastObserved !== null &&
-            now - lastObserved <= POWER_STALE_MS &&
-            now - lastReceived <= POWER_STALE_MS,
+            now - lastObserved <= freshnessMs &&
+            now - lastReceived <= freshnessMs,
         }
       : null,
     estimate,

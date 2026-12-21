@@ -880,6 +880,7 @@ describe('telemetry ingestion against SQLite', () => {
         window: { sample_count: 12 },
       });
       expect(estimate.estimate.remaining_hours).toBeGreaterThan(0);
+      expect(estimate.estimate.window.mode).toBe('normal_moving');
       const events = await (
         await enabled.request(
           `/api/devices/${device}/power/events?from=${now - 60000}&to=${now + 1}`,
@@ -899,6 +900,91 @@ describe('telemetry ingestion against SQLite', () => {
         ).status,
       ).toBe(422);
     } finally {
+      enabled.sqlite.close();
+    }
+  });
+
+  it('estimates an adaptive battery session across modes and honors the latest upload cadence', async () => {
+    const enabled = await fixture(false, true);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = Date.now();
+    try {
+      const minutes = [0, 20, 40, 60, 120, 180, 240, 300, 340, 360, 370, 380];
+      const modes = minutes.map((_, i) =>
+        i < 4 || i === 8 ? 'walking' : i < 8 ? 'long_stationary' : 'stationary',
+      );
+      const soc = [90, 89.5, 89, 88.5, 88.4, 88.3, 88.2, 88.1, 87.5, 87.2, 87, 86.8];
+      const start = now - (380 + 20) * 60_000;
+      const records = minutes.map((minute, i) => ({
+        id: `adaptive-power-${i}`,
+        kind: 'health',
+        observed_at_ms: start + minute * 60_000,
+        boot_id: 'adaptive-boot',
+        monotonic_ms: minute * 60_000,
+        time_quality: 'network',
+        data: {
+          power: {
+            soc_pct: soc[i],
+            soc_quality: 'estimated',
+            power_source: 'battery',
+            charging_state: 'not_charging',
+            elapsed_battery_only_s: i === 0 ? 0 : (minute - minutes[i - 1]!) * 60,
+            requested_mode: 'normal_moving',
+            effective_mode: modes[i],
+            upload_interval_s: modes[i] === 'walking' ? 300 : 900,
+            gps_interval_s: modes[i] === 'walking' ? 20 : modes[i] === 'stationary' ? 600 : 0,
+            env_interval_s: modes[i] === 'walking' ? 60 : 300,
+            quality_flags: [],
+          },
+        },
+      }));
+      expect(
+        (
+          await enabled.request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', {
+            schema_version: 1,
+            batch_id: 'adaptive-power',
+            firmware_version: 'test',
+            records,
+          })
+        ).status,
+      ).toBe(200);
+      const getEstimate = async () =>
+        (await enabled.request(`/api/devices/${device}/power/estimate`, 'owner-token')).json();
+      const result = await getEstimate();
+      expect(result.estimate).toMatchObject({
+        method: 'observed_mixed_profile',
+        window: { mode: 'mixed', sample_count: 12, coverage_ratio: 1 },
+        transition_duration_s: 120 * 60,
+      });
+      expect(result.current.fresh).toBe(true);
+      expect(result.estimate.discharge_pct_per_hour).toBeCloseTo(3.2 / (380 / 60));
+      expect(result.estimate.remaining_hours).toBeGreaterThan(0);
+      expect(result.estimate.mode_breakdown).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            mode: 'walking',
+            sample_count: 5,
+            duration_s: 60 * 60,
+            soc_drop_pct: 1.5,
+          }),
+          expect.objectContaining({
+            mode: 'long_stationary',
+            sample_count: 4,
+            duration_s: 180 * 60,
+          }),
+          expect.objectContaining({ mode: 'stationary', sample_count: 3, duration_s: 20 * 60 }),
+        ]),
+      );
+      vi.setSystemTime(now + 16 * 60_000);
+      const stale = await getEstimate();
+      expect(stale.current.fresh).toBe(false);
+      expect(stale.estimate).toMatchObject({
+        method: 'unavailable',
+        remaining_hours: null,
+        reason_codes: expect.arrayContaining(['stale']),
+      });
+    } finally {
+      vi.useRealTimers();
       enabled.sqlite.close();
     }
   });

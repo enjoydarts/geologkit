@@ -236,6 +236,9 @@
             約{formatDuration(estimate.remaining_hours)}
           </strong>
           <span>観測SOC傾向 · 品質 {estimate.quality === 'medium' ? '中' : '低'}</span>
+          {#if estimate.window?.mode === 'mixed'}
+            <span class="muted">観測期間と同程度のモード構成が続く場合の推定</span>
+          {/if}
           {#if typeof estimate.range_low_hours === 'number' && typeof estimate.range_high_hours === 'number'}
             <span class="muted">
               推定幅 {formatDuration(estimate.range_low_hours)} 〜 {formatDuration(
@@ -255,7 +258,11 @@
           <details class="estimate-basis">
             <summary>推定の根拠</summary>
             <span>
-              方式: {estimate.method === 'observed_soc_slope' ? '実測SOC減少率' : '算出不可'} · 保護残量
+              方式: {estimate.method === 'observed_mixed_profile'
+                ? '混合モードの実測SOC減少率'
+                : estimate.method === 'observed_soc_slope'
+                  ? '実測SOC減少率'
+                  : '算出不可'} · 保護残量
               {estimate.reserve_soc_pct ?? 5}%
             </span>
             <span>
@@ -267,6 +274,27 @@
                 ? `${(estimate.window.coverage_ratio * 100).toFixed(0)}%`
                 : '不明'}
             </span>
+            {#if estimate.window?.mode === 'mixed' && Array.isArray(estimate.mode_breakdown)}
+              <span>モード別の観測（同じモードが連続した観測間隔）</span>
+              {#each estimate.mode_breakdown as item (item.mode)}
+                <span>
+                  {powerModeLabel(item.mode)} · {item.sample_count}件 · {formatDuration(
+                    item.duration_s / 3600,
+                  )}
+                  {#if typeof item.soc_drop_pct === 'number'}
+                    · SOC減少 {item.soc_drop_pct.toFixed(2)}ポイント
+                  {/if}
+                  {#if typeof item.discharge_pct_per_hour === 'number'}
+                    · {item.discharge_pct_per_hour.toFixed(2)}%/時
+                  {/if}
+                </span>
+              {/each}
+              {#if estimate.transition_duration_s > 0}
+                <span>
+                  モード切替を含む区間 {formatDuration(estimate.transition_duration_s / 3600)}
+                </span>
+              {/if}
+            {/if}
             {#if (estimate.reason_codes ?? []).length}
               <span>除外理由: {estimate.reason_codes.slice(0, 3).map(reasonText).join('、')}</span>
             {/if}

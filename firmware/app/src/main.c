@@ -33,7 +33,7 @@
 #define FUEL_GAUGE_PERIOD_SECONDS 1
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
 #if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS) || (defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY) && defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY) && defined(CONFIG_GEOLOGKIT_STATUS_LED))
-#define FIRMWARE_VERSION "0.1.15"
+#define FIRMWARE_VERSION "0.1.16"
 #elif defined(CONFIG_GEOLOGKIT_STATUS_LED) || defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
 #define FIRMWARE_VERSION "0.1.5"
 #elif defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
@@ -237,8 +237,11 @@ static void power_apply_policy(gl_health *health)
     }
 #endif
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+    const bool allow_battery_catchup = input.automatic_enabled && !input.usb_powered &&
+        input.soc_known && input.soc_pct > 20.0 && !power_policy.warning_active &&
+        power_policy_state.stage == 0U && strcmp(power_policy.requested_mode, "normal_moving") == 0;
     gl_autonomous_set_power_policy(power_policy.upload_interval_s, power_policy.upload_allowed,
-        input.usb_powered);
+        input.usb_powered, allow_battery_catchup);
 #endif
     health->power.requested_mode = power_policy.requested_mode;
     health->power.effective_mode = power_policy.effective_mode;
