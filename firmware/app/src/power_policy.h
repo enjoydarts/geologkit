@@ -31,6 +31,11 @@ typedef struct {
 	double speed_mps;
 	uint64_t speed_observed_ms;
 	bool high_accuracy_expired;
+	uint32_t adaptive_stationary_gps_interval_s;
+	uint32_t adaptive_walking_gps_interval_s;
+	uint32_t adaptive_cycling_gps_interval_s;
+	uint32_t adaptive_vehicle_gps_interval_s;
+	uint32_t adaptive_long_stationary_after_s;
 } gl_power_policy_input;
 
 typedef struct {

@@ -15,11 +15,22 @@ transport. The image URL is derived locally as
 That artifact can be public only after an owner-protected release activation,
 because it contains no device credentials.
 
+On a verified FOTA-enabled build, the device checks for an offer during an existing authenticated LTE session at most once every 15 minutes while USB power and the normal boot-confirmation gates are satisfied. A no-offer response permits later polling without a device reboot. An unconfirmed MCUboot candidate cannot begin another update. The owner firmware page displays the last reported device version, the current offer, manifest response timestamp and activation/revocation history, including while FOTA is disabled. A manifest response timestamp establishes that the server sent the offer; device-side signature verification, installation and rollback confirmation require separate device evidence.
+
 All integers are unsigned big endian. The first 172 bytes are signed; the final
 64 bytes are the raw fixed-width ECDSA P-256 `r || s` signature over those exact
 172 bytes, verified with SHA-256. The release public key is a separately
 provisioned 64-byte P-256 `X || Y` value. The firmware signing key and B0/NSIB
 key are not reused for this manifest key.
+
+The signed application image must contain a valid MCUboot image header and the
+manifest version must equal its packed `major[31:24], minor[23:16], revision[15:0]`
+version. The offline release signer and server reject header/version mismatches
+before publication; MCUboot itself remains responsible for verifying its image
+signature under the device's trusted boot key.
+Set `CONFIG_MCUBOOT_IMGTOOL_SIGN_VERSION` to the intended release version in the
+FOTA build, and advance it for each release. A FOTA-enabled application's
+telemetry version follows the signed image version.
 
 | Offset | Size | Field                                                       |
 | -----: | ---: | ----------------------------------------------------------- | --- | --- |

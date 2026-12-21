@@ -36,6 +36,15 @@ if (
 const image = readFileSync(imagePath);
 if (!image.length || image.length > 0xcff00)
   throw Error('Image does not fit the MCUboot secondary slot');
+if (image.length < 32 || image.readUInt32LE(0) !== 0x96f3b83d)
+  throw Error('Expected a signed MCUboot application image');
+const headerSize = image.readUInt16LE(8);
+const bodySize = image.readUInt32LE(12);
+const headerVersion = image[20] * 0x1000000 + image[21] * 0x10000 + image.readUInt16LE(22);
+if (headerSize < 32 || bodySize === 0 || headerSize + bodySize > image.length)
+  throw Error('Invalid MCUboot application header');
+if (headerVersion !== version)
+  throw Error(`Manifest version ${version} does not match MCUboot image version ${headerVersion}`);
 const key = createPrivateKey(readFileSync(keyPath));
 if (key.asymmetricKeyType !== 'ec' || key.asymmetricKeyDetails?.namedCurve !== 'prime256v1')
   throw Error('Release key must be independent P-256');

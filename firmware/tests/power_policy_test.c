@@ -92,7 +92,15 @@ int main(void)
 	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
 	assert(strcmp(result.effective_mode, "stationary") == 0 && result.gnss_interval_s == 600 &&
 	       result.upload_interval_s == 900 && result.automatic_override);
+	motion_input.adaptive_stationary_gps_interval_s = 420;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "stationary") == 0 && result.gnss_interval_s == 420);
+	motion_input.adaptive_long_stationary_after_s = 2400;
 	motion_input.quiet_duration_s = 1800;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "stationary") == 0 && result.gnss_allowed &&
+	       result.gnss_interval_s == 420);
+	motion_input.quiet_duration_s = 2400;
 	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
 	assert(strcmp(result.effective_mode, "long_stationary") == 0 && !result.gnss_allowed &&
 	       result.environment_interval_s == 300 && result.upload_interval_s == 900);
@@ -128,6 +136,9 @@ int main(void)
 	motion_input.automatic_enabled = true;
 	motion_input.usb_powered = false;
 	motion_input.speed_available = true;
+	motion_input.adaptive_walking_gps_interval_s = 25;
+	motion_input.adaptive_cycling_gps_interval_s = 7;
+	motion_input.adaptive_vehicle_gps_interval_s = 2;
 	motion_input.speed_mps = 1.2;
 	motion_input.monotonic_ms = 1000;
 	motion_input.speed_observed_ms = 1000;
@@ -137,7 +148,7 @@ int main(void)
 	motion_input.monotonic_ms = 2000;
 	motion_input.speed_observed_ms = 2000;
 	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
-	assert(strcmp(result.effective_mode, "walking") == 0 && result.gnss_interval_s == 20);
+	assert(strcmp(result.effective_mode, "walking") == 0 && result.gnss_interval_s == 25);
 	motion_input.speed_mps = 5.0;
 	motion_input.monotonic_ms = 3000;
 	motion_input.speed_observed_ms = 3000;
@@ -145,7 +156,7 @@ int main(void)
 	motion_input.monotonic_ms = 4000;
 	motion_input.speed_observed_ms = 4000;
 	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
-	assert(strcmp(result.effective_mode, "cycling") == 0 && result.gnss_interval_s == 10);
+	assert(strcmp(result.effective_mode, "cycling") == 0 && result.gnss_interval_s == 7);
 	motion_input.speed_mps = 12.0;
 	motion_input.monotonic_ms = 5000;
 	motion_input.speed_observed_ms = 5000;
@@ -153,7 +164,7 @@ int main(void)
 	motion_input.monotonic_ms = 6000;
 	motion_input.speed_observed_ms = 6000;
 	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
-	assert(strcmp(result.effective_mode, "vehicle") == 0 && result.gnss_interval_s == 5);
+	assert(strcmp(result.effective_mode, "vehicle") == 0 && result.gnss_interval_s == 2);
 	motion_input.speed_available = false;
 	motion_input.monotonic_ms = 7000;
 	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);

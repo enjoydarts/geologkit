@@ -13,7 +13,8 @@
     "test:browser": "node scripts/copy-cesium-assets.mjs && node scripts/3d-browser.test.mjs",
     "test:mcp-browser": "node scripts/mcp-consent-browser.test.mjs",
     "test:soracom-browser": "node scripts/soracom-browser.test.mjs",
-    "test:device-settings-browser": "node scripts/device-settings-browser.test.mjs"
+    "test:device-settings-browser": "node scripts/device-settings-browser.test.mjs",
+    "test:firmware-browser": "node scripts/firmware-browser.test.mjs"
   },
   "dependencies": {
     "@cesium/engine": "26.7.0",

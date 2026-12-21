@@ -22,6 +22,12 @@ const config = {
   ack_status: 'applied',
   ack_version: 1,
   ack_reason: null,
+  adaptive_schedule_supported: true,
+  adaptive_stationary_gps_interval_s: 600,
+  adaptive_walking_gps_interval_s: 20,
+  adaptive_cycling_gps_interval_s: 10,
+  adaptive_vehicle_gps_interval_s: 5,
+  adaptive_long_stationary_after_s: 1800,
 };
 const led = {
   version: 1,
@@ -36,6 +42,7 @@ const led = {
 let configPolls = 0;
 let ledPolls = 0;
 let assistance;
+let lastConfigPut;
 const api = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   let body = '';
@@ -57,6 +64,8 @@ const api = createServer(async (req, res) => {
   if (url.pathname.endsWith('/config')) {
     if (req.method === 'PUT') {
       const data = JSON.parse(body);
+      lastConfigPut = data;
+      Object.assign(config, data);
       config.version++;
       config.mode = data.mode;
       config.applied_version = 1;
@@ -147,11 +156,15 @@ try {
   await page.waitForLoadState('networkidle');
   assert.match(await page.locator('body').innerText(), /A-GNSS \/ P-GPS\s*未確認/);
   assert.match(await page.locator('body').innerText(), /設定バージョン\s*1 \/ 反映 1/);
+  await page.getByLabel('徒歩（15〜30秒）').fill('25');
+  await page.getByLabel('長時間静止と判定するまで（1800〜86400秒）').fill('3600');
   await page.getByLabel('動作モード').selectOption('eco_moving');
   await page.getByRole('button', { name: '設定を保存', exact: true }).click();
   await page.getByText('端末に反映されました。').first().waitFor({ timeout: 20000 });
   assert.match(await page.locator('body').innerText(), /設定バージョン\s*2 \/ 反映 2/);
   assert.ok(configPolls >= 2, 'config status was polled past the stale ACK');
+  assert.equal(lastConfigPut.adaptive_walking_gps_interval_s, 25);
+  assert.equal(lastConfigPut.adaptive_long_stationary_after_s, 3600);
   await page.getByLabel('動作モード').click();
   await page.getByRole('radio', { name: /Eco/ }).check();
   await page.getByRole('button', { name: 'LED設定を保存' }).click();

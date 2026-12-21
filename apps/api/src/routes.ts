@@ -30,6 +30,13 @@ type Context = import('hono').Context<{ Bindings: Bindings; Variables: Variables
 const ownerRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 const deviceConfigRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 const day = 86400000;
+const adaptiveCadenceDefaults = {
+  adaptive_stationary_gps_interval_s: 600,
+  adaptive_walking_gps_interval_s: 20,
+  adaptive_cycling_gps_interval_s: 10,
+  adaptive_vehicle_gps_interval_s: 5,
+  adaptive_long_stationary_after_s: 1800,
+};
 const defaults = {
   mode: 'normal_moving',
   automatic_enabled: false,
@@ -40,6 +47,7 @@ const defaults = {
   daily_fallback_budget: 40,
   monthly_fallback_budget: 1200,
   high_accuracy_until_ms: 0,
+  ...adaptiveCadenceDefaults,
 };
 const configSchema = z
   .strictObject({
@@ -59,6 +67,11 @@ const configSchema = z
     daily_fallback_budget: z.number().int().min(0).max(40),
     monthly_fallback_budget: z.number().int().min(0).max(1200),
     high_accuracy_duration_s: z.number().int().min(300).max(86400).optional(),
+    adaptive_stationary_gps_interval_s: z.number().int().min(300).max(900).optional(),
+    adaptive_walking_gps_interval_s: z.number().int().min(15).max(30).optional(),
+    adaptive_cycling_gps_interval_s: z.number().int().min(5).max(10).optional(),
+    adaptive_vehicle_gps_interval_s: z.number().int().min(1).max(5).optional(),
+    adaptive_long_stationary_after_s: z.number().int().min(1800).max(86400).optional(),
   })
   .refine(
     (v) =>
@@ -66,7 +79,7 @@ const configSchema = z
       (v.mode === 'high_accuracy' || v.high_accuracy_duration_s === undefined) &&
       (v.gps_interval_s >= 10 || ['high_accuracy', 'usb_power'].includes(v.mode)),
   );
-const configPollSchema = z.strictObject({});
+const configPollSchema = z.strictObject({ adaptive_schedule_supported: z.boolean().optional() });
 const err = (c: Context, status: 400 | 404 | 409 | 412 | 422 | 503, code: string) =>
   c.json({ code, message: code, request_id: crypto.randomUUID() }, status);
 async function own(c: Context, id: string) {
@@ -97,6 +110,23 @@ async function config(c: Context, id: string) {
     ack_version: row?.ack_version ?? null,
     ack_reason: row?.ack_reason ?? null,
   };
+}
+// The policy version comes from an actual health observation, not the desired
+// settings or a firmware version inferred from mixed-version upload batches.
+async function adaptiveScheduleSupported(c: Context, id: string) {
+  const row = await c.env.DB.prepare(
+    "SELECT json_extract(payload_json,'$.data.power.policy_version') AS policy_version FROM telemetry_records WHERE device_id=? AND kind='health' AND observed_at_ms IS NOT NULL AND json_type(payload_json,'$.data.power')='object' ORDER BY observed_at_ms DESC,record_id DESC LIMIT 1",
+  )
+    .bind(id)
+    .first<{ policy_version: number | null }>();
+  return typeof row?.policy_version === 'number' && row.policy_version >= 5;
+}
+async function ownerConfig(c: Context, id: string) {
+  const [settings, supported] = await Promise.all([
+    config(c, id),
+    adaptiveScheduleSupported(c, id),
+  ]);
+  return { ...settings, adaptive_schedule_supported: supported };
 }
 const etag = (version: number) => `"${version}"`;
 
@@ -374,7 +404,7 @@ ownerRoutes.get('/api/devices/:id/summary', async (c) => {
     latest('location'),
     latest('environment', true),
     latest('health', true),
-    config(c, id),
+    ownerConfig(c, id),
     c.env.DB.prepare(
       'SELECT profile_id,serving_plmn,rat,test_run_id,received_at_ms,accepted_count,duplicate_count FROM upload_receipts WHERE device_id=? ORDER BY received_at_ms DESC LIMIT 1',
     )
@@ -1709,21 +1739,41 @@ ownerRoutes.get('/api/devices/:id/unknown-time', async (c) => {
 ownerRoutes.get('/api/devices/:id/config', async (c) => {
   const id = c.req.param('id');
   if (!(await own(c, id))) return err(c, 404, 'device_not_found');
-  const row = await config(c, id);
+  const row = await ownerConfig(c, id);
   c.header('ETag', etag(row.version));
   return c.json(row);
 });
 ownerRoutes.put('/api/devices/:id/config', async (c) => {
   const id = c.req.param('id');
   if (!(await own(c, id))) return err(c, 404, 'device_not_found');
-  const previous = await config(c, id);
+  const previous = await ownerConfig(c, id);
   if (c.req.header('If-Match') !== etag(previous.version))
     return err(c, 412, 'config_version_conflict');
   const parsed = configSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return err(c, 422, 'invalid_config');
   const { high_accuracy_duration_s, ...configValues } = parsed.data;
+  const cadence = {
+    adaptive_stationary_gps_interval_s:
+      parsed.data.adaptive_stationary_gps_interval_s ?? previous.adaptive_stationary_gps_interval_s,
+    adaptive_walking_gps_interval_s:
+      parsed.data.adaptive_walking_gps_interval_s ?? previous.adaptive_walking_gps_interval_s,
+    adaptive_cycling_gps_interval_s:
+      parsed.data.adaptive_cycling_gps_interval_s ?? previous.adaptive_cycling_gps_interval_s,
+    adaptive_vehicle_gps_interval_s:
+      parsed.data.adaptive_vehicle_gps_interval_s ?? previous.adaptive_vehicle_gps_interval_s,
+    adaptive_long_stationary_after_s:
+      parsed.data.adaptive_long_stationary_after_s ?? previous.adaptive_long_stationary_after_s,
+  };
+  if (
+    !previous.adaptive_schedule_supported &&
+    (Object.keys(cadence) as Array<keyof typeof cadence>).some(
+      (key) => cadence[key] !== previous[key],
+    )
+  )
+    return err(c, 422, 'adaptive_schedule_unsupported');
   const configJson = {
     ...configValues,
+    ...cadence,
     high_accuracy_until_ms:
       parsed.data.mode === 'high_accuracy'
         ? Date.now() + (high_accuracy_duration_s ?? 3600) * 1000
@@ -1736,13 +1786,15 @@ ownerRoutes.put('/api/devices/:id/config', async (c) => {
     .run();
   if (r.meta.changes !== 1) return err(c, 412, 'config_version_conflict');
   c.header('ETag', etag(previous.version + 1));
-  return c.json(await config(c, id));
+  return c.json(await ownerConfig(c, id));
 });
 deviceConfigRoutes.get('/v1/devices/:id/config', async (c) => {
   const row = await config(c, c.req.param('id'));
   c.header('ETag', etag(row.version));
   if (c.req.header('If-None-Match') === etag(row.version)) return c.body(null, 304);
-  return c.json(row);
+  const legacyRow = { ...row };
+  for (const key of Object.keys(adaptiveCadenceDefaults)) delete legacyRow[key];
+  return c.json(legacyRow);
 });
 // Device JWTs bind the HTTP method and raw body. Keep GET above for legacy
 // clients, and offer the authenticated POST shape used by production firmware.
@@ -1763,6 +1815,15 @@ deviceConfigRoutes.post('/v1/devices/:id/config', async (c) => {
     daily_fallback_budget: row.daily_fallback_budget,
     monthly_fallback_budget: row.monthly_fallback_budget,
     high_accuracy_until_ms: row.high_accuracy_until_ms,
+    ...(parsed.data.adaptive_schedule_supported
+      ? {
+          adaptive_stationary_gps_interval_s: row.adaptive_stationary_gps_interval_s,
+          adaptive_walking_gps_interval_s: row.adaptive_walking_gps_interval_s,
+          adaptive_cycling_gps_interval_s: row.adaptive_cycling_gps_interval_s,
+          adaptive_vehicle_gps_interval_s: row.adaptive_vehicle_gps_interval_s,
+          adaptive_long_stationary_after_s: row.adaptive_long_stationary_after_s,
+        }
+      : {}),
   });
 });
 const ackSchema = z.strictObject({

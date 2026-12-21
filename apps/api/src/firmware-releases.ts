@@ -17,6 +17,22 @@ const decode = (v: string) =>
     (c) => c.charCodeAt(0),
   );
 const hex = (v: Uint8Array) => Array.from(v, (b) => b.toString(16).padStart(2, '0')).join('');
+const validMcubootImage = (image: Uint8Array, manifestVersion: number) => {
+  if (image.length < 32) return false;
+  const view = new DataView(image.buffer, image.byteOffset, image.byteLength);
+  const headerSize = view.getUint16(8, true);
+  const bodySize = view.getUint32(12, true);
+  const version =
+    view.getUint8(20) * 0x1000000 + view.getUint8(21) * 0x10000 + view.getUint16(22, true);
+  return (
+    view.getUint32(0, true) === 0x96f3b83d &&
+    headerSize >= 32 &&
+    headerSize <= image.length &&
+    bodySize > 0 &&
+    bodySize <= image.length - headerSize &&
+    version === manifestVersion
+  );
+};
 const base64url = z.string().regex(/^[A-Za-z0-9_-]+$/);
 const uploadSchema = z.strictObject({
   manifest: base64url.max(320),
@@ -39,6 +55,10 @@ export async function verifyFirmwareRelease(
     manifest.length !== size ||
     image.length === 0 ||
     image.length > maxImageSize ||
+    !validMcubootImage(
+      image,
+      new DataView(manifest.buffer, manifest.byteOffset, manifest.byteLength).getUint32(8),
+    ) ||
     new TextDecoder().decode(manifest.slice(0, 4)) !== 'GLFM'
   )
     return null;
@@ -102,7 +122,7 @@ const error = (
   code: string,
   status: 400 | 403 | 404 | 409 | 422 | 503,
 ) => c.json({ code, request_id: crypto.randomUUID() }, status);
-const enabled = (env: Env) =>
+export const firmwareReleaseApiEnabled = (env: Env) =>
   env.FOTA_ENABLED === 'true' && Boolean(env.FOTA_RELEASE_PUBLIC_KEY && env.EXPORTS);
 
 const list = async (db: D1Database, owner: string) =>
@@ -115,10 +135,55 @@ const list = async (db: D1Database, owner: string) =>
       .all()
   ).results;
 routes.get('/api/firmware/releases', async (c) =>
-  c.json({ enabled: enabled(c.env), releases: await list(c.env.DB, c.get('ownerId')) }),
+  c.json({
+    enabled: firmwareReleaseApiEnabled(c.env),
+    gates: {
+      rollout_enabled: c.env.FOTA_ENABLED === 'true',
+      independent_release_key_configured: Boolean(c.env.FOTA_RELEASE_PUBLIC_KEY),
+      artifact_storage_configured: Boolean(c.env.EXPORTS),
+    },
+    releases: await list(c.env.DB, c.get('ownerId')),
+  }),
 );
+// This is an owner-scoped view of the latest device report and server-side
+// offer audit. An offer is not proof that the device downloaded or installed it.
+routes.get('/api/firmware/devices/:id', async (c) => {
+  const owner = c.get('ownerId'),
+    deviceId = c.req.param('id');
+  const device = await c.env.DB.prepare(
+    'SELECT id,name,firmware_version,last_seen_ms FROM devices WHERE id=? AND owner_id=? AND revoked_at_ms IS NULL',
+  )
+    .bind(deviceId, owner)
+    .first<{
+      id: string;
+      name: string;
+      firmware_version: string | null;
+      last_seen_ms: number | null;
+    }>();
+  if (!device) return error(c, 'device_not_found', 404);
+  const offer = await c.env.DB.prepare(
+    `SELECT o.release_id,o.running_version,o.activated_at_ms,o.last_fetched_at_ms,o.revoked_at_ms,
+            r.version AS target_version,r.sha256,r.expires_at_ms
+       FROM firmware_device_offers o JOIN firmware_releases r
+         ON r.id=o.release_id AND r.owner_id=o.owner_id
+      WHERE o.device_id=? AND o.owner_id=?`,
+  )
+    .bind(deviceId, owner)
+    .first();
+  const audit = (
+    await c.env.DB.prepare(
+      `SELECT a.action,a.created_at_ms,r.version AS target_version,r.sha256
+         FROM firmware_release_audit a LEFT JOIN firmware_releases r
+           ON r.id=a.release_id AND r.owner_id=a.owner_id
+        WHERE a.device_id=? AND a.owner_id=? ORDER BY a.created_at_ms DESC LIMIT 50`,
+    )
+      .bind(deviceId, owner)
+      .all()
+  ).results;
+  return c.json({ device, offer: offer ?? null, audit });
+});
 routes.post('/api/firmware/releases', async (c) => {
-  if (!enabled(c.env)) return error(c, 'fota_disabled', 503);
+  if (!firmwareReleaseApiEnabled(c.env)) return error(c, 'fota_disabled', 503);
   const input = uploadSchema.safeParse(await readBoundedJson(c.req.raw, 1200000));
   if (!input.success) return error(c, 'invalid_release', 422);
   let manifest: Uint8Array, image: Uint8Array;
@@ -178,7 +243,7 @@ routes.post('/api/firmware/releases', async (c) => {
   return c.json({ releases: await list(c.env.DB, owner) }, 201);
 });
 routes.post('/api/devices/:id/firmware-offer', async (c) => {
-  if (!enabled(c.env)) return error(c, 'fota_disabled', 503);
+  if (!firmwareReleaseApiEnabled(c.env)) return error(c, 'fota_disabled', 503);
   const parsed = activateSchema.safeParse(await readBoundedJson(c.req.raw, 2048));
   if (!parsed.success) return error(c, 'invalid_offer', 422);
   const owner = c.get('ownerId'),
@@ -187,11 +252,12 @@ routes.post('/api/devices/:id/firmware-offer', async (c) => {
     now = Date.now();
   const result = await c.env.DB.batch([
     c.env.DB.prepare(
-      `INSERT INTO firmware_device_offers(device_id,owner_id,release_id,running_version,trusted_boot_evidence,activated_at_ms) SELECT d.id,d.owner_id,r.id,?,?,? FROM devices d JOIN firmware_releases r ON r.owner_id=d.owner_id WHERE d.id=? AND d.owner_id=? AND d.revoked_at_ms IS NULL AND r.id=? AND r.expires_at_ms>? AND r.version>? AND r.min_eligible_version<=? ON CONFLICT(device_id) DO UPDATE SET release_id=excluded.release_id,running_version=excluded.running_version,trusted_boot_evidence=excluded.trusted_boot_evidence,activated_at_ms=excluded.activated_at_ms,revoked_at_ms=NULL WHERE firmware_device_offers.owner_id=excluded.owner_id`,
+      `INSERT INTO firmware_device_offers(device_id,owner_id,release_id,running_version,trusted_boot_evidence,activated_at_ms,last_fetched_at_ms,offer_generation) SELECT d.id,d.owner_id,r.id,?,?,?,NULL,? FROM devices d JOIN firmware_releases r ON r.owner_id=d.owner_id WHERE d.id=? AND d.owner_id=? AND d.revoked_at_ms IS NULL AND r.id=? AND r.expires_at_ms>? AND r.version>? AND r.min_eligible_version<=? ON CONFLICT(device_id) DO UPDATE SET release_id=excluded.release_id,running_version=excluded.running_version,trusted_boot_evidence=excluded.trusted_boot_evidence,activated_at_ms=excluded.activated_at_ms,last_fetched_at_ms=NULL,offer_generation=excluded.offer_generation,revoked_at_ms=NULL WHERE firmware_device_offers.owner_id=excluded.owner_id`,
     ).bind(
       v.running_version,
       v.trusted_boot_evidence,
       now,
+      crypto.randomUUID(),
       device,
       owner,
       v.release_id,
@@ -221,21 +287,44 @@ routes.delete('/api/devices/:id/firmware-offer', async (c) => {
   return c.json({ active: false });
 });
 routes.post('/v1/devices/:id/firmware-offer', async (c) => {
-  if (!enabled(c.env)) return error(c, 'no_offer', 404);
+  if (!firmwareReleaseApiEnabled(c.env)) return error(c, 'no_offer', 404);
   const input = z.strictObject({}).safeParse(await readBoundedJson(c.req.raw, 64));
   if (!input.success) return error(c, 'invalid_poll', 422);
   const row = await c.env.DB.prepare(
-    `SELECT r.manifest_b64url FROM firmware_device_offers o JOIN firmware_releases r ON r.id=o.release_id AND r.owner_id=o.owner_id WHERE o.device_id=? AND o.revoked_at_ms IS NULL AND r.expires_at_ms>?`,
+    `SELECT r.manifest_b64url,r.id AS release_id,o.activated_at_ms,o.offer_generation FROM firmware_device_offers o JOIN firmware_releases r ON r.id=o.release_id AND r.owner_id=o.owner_id WHERE o.device_id=? AND o.revoked_at_ms IS NULL AND r.expires_at_ms>?`,
   )
     .bind(c.get('deviceId'), Date.now())
-    .first<{ manifest_b64url: string }>();
+    .first<{
+      manifest_b64url: string;
+      release_id: string;
+      activated_at_ms: number;
+      offer_generation: string;
+    }>();
   if (!row) return error(c, 'no_offer', 404);
+  const fetchedAt = Date.now();
+  const marked = await c.env.DB.prepare(
+    `UPDATE firmware_device_offers SET last_fetched_at_ms=?
+      WHERE device_id=? AND release_id=? AND activated_at_ms=? AND offer_generation=? AND revoked_at_ms IS NULL
+        AND EXISTS (SELECT 1 FROM firmware_releases r
+          WHERE r.id=firmware_device_offers.release_id
+            AND r.owner_id=firmware_device_offers.owner_id AND r.expires_at_ms>?)`,
+  )
+    .bind(
+      fetchedAt,
+      c.get('deviceId'),
+      row.release_id,
+      row.activated_at_ms,
+      row.offer_generation,
+      fetchedAt,
+    )
+    .run();
+  if (!marked.meta.changes) return error(c, 'no_offer', 404);
   return new Response(decode(row.manifest_b64url), {
     headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'private,no-store' },
   });
 });
 routes.get('/firmware/:file', async (c) => {
-  if (!enabled(c.env)) return error(c, 'not_found', 404);
+  if (!firmwareReleaseApiEnabled(c.env)) return error(c, 'not_found', 404);
   const hash = c.req.param('file').match(/^([a-f0-9]{64})\.bin$/)?.[1];
   if (!hash) return error(c, 'not_found', 404);
   const found = await c.env.DB.prepare(

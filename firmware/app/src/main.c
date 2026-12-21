@@ -32,8 +32,10 @@
 #define SAMPLE_PERIOD_SECONDS 60
 #define FUEL_GAUGE_PERIOD_SECONDS 1
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
-#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS) || (defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY) && defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY) && defined(CONFIG_GEOLOGKIT_STATUS_LED))
-#define FIRMWARE_VERSION "0.1.16"
+#if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
+#define FIRMWARE_VERSION CONFIG_MCUBOOT_IMGTOOL_SIGN_VERSION
+#elif defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS) || (defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY) && defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY) && defined(CONFIG_GEOLOGKIT_STATUS_LED))
+#define FIRMWARE_VERSION "0.1.17"
 #elif defined(CONFIG_GEOLOGKIT_STATUS_LED) || defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
 #define FIRMWARE_VERSION "0.1.5"
 #elif defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
@@ -110,7 +112,11 @@ static void power_initialize(gl_power_data *power)
     power->requested_mode = "normal_moving";
     power->effective_mode = "normal_moving";
     power->mode_reason = "automatic_policy_disabled";
+#if defined(CONFIG_GEOLOGKIT_STATUS_LED) && defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+    power->policy_version = 5;
+#else
     power->policy_version = 4;
+#endif
     power->has_policy_version = true;
     power->has_current_sample_count = true;
     power->current_sample_count = 0;
@@ -163,6 +169,11 @@ static void power_apply_policy(gl_health *health)
     };
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED) && defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
     input.automatic_enabled = active_remote_config.automatic_enabled;
+    input.adaptive_stationary_gps_interval_s = active_remote_config.adaptive_stationary_gps_interval_s;
+    input.adaptive_walking_gps_interval_s = active_remote_config.adaptive_walking_gps_interval_s;
+    input.adaptive_cycling_gps_interval_s = active_remote_config.adaptive_cycling_gps_interval_s;
+    input.adaptive_vehicle_gps_interval_s = active_remote_config.adaptive_vehicle_gps_interval_s;
+    input.adaptive_long_stationary_after_s = active_remote_config.adaptive_long_stationary_after_s;
     if (strcmp(active_remote_config.mode, "high_accuracy") == 0) {
         gl_observation_time clock = { .monotonic_ms = input.monotonic_ms, .time_quality = "unknown" };
         char run_id[GL_AUTONOMOUS_RUN_ID_SIZE];

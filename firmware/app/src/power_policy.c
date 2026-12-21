@@ -89,7 +89,7 @@ static void update_battery_state(gl_power_policy_state *state, const gl_power_po
 	}
 }
 
-static void set_schedule(gl_power_policy_result *r)
+static void set_schedule(gl_power_policy_result *r, const gl_power_policy_input *input)
 {
 	/* These are target schedules from v1.3, not a claim about achieved GNSS
 	 * fixes or battery life. Caller applies only capabilities actually present. */
@@ -120,6 +120,21 @@ static void set_schedule(gl_power_policy_result *r)
 	} else {
 		r->gnss_interval_s = 30; r->environment_interval_s = 60; r->upload_interval_s = 300;
 	}
+	/* Remote cadence settings apply only to automatically selected movement
+	 * classes. Manual modes, USB requests and battery protection retain their
+	 * established schedules and precedence. */
+	if (r->automatic_override && !strcmp(r->effective_mode, "stationary") &&
+	    input->adaptive_stationary_gps_interval_s >= 300U && input->adaptive_stationary_gps_interval_s <= 900U)
+		r->gnss_interval_s = input->adaptive_stationary_gps_interval_s;
+	if (r->automatic_override && !strcmp(r->effective_mode, "walking") &&
+	    input->adaptive_walking_gps_interval_s >= 15U && input->adaptive_walking_gps_interval_s <= 30U)
+		r->gnss_interval_s = input->adaptive_walking_gps_interval_s;
+	if (r->automatic_override && !strcmp(r->effective_mode, "cycling") &&
+	    input->adaptive_cycling_gps_interval_s >= 5U && input->adaptive_cycling_gps_interval_s <= 10U)
+		r->gnss_interval_s = input->adaptive_cycling_gps_interval_s;
+	if (r->automatic_override && !strcmp(r->effective_mode, "vehicle") &&
+	    input->adaptive_vehicle_gps_interval_s >= 1U && input->adaptive_vehicle_gps_interval_s <= 5U)
+		r->gnss_interval_s = input->adaptive_vehicle_gps_interval_s;
 }
 
 static const char *speed_mode(double speed)
@@ -204,8 +219,10 @@ int gl_power_policy_update(gl_power_policy_state *state,
 		if (quiet_confirmed) {
 			uint32_t quiet_s = input->quiet_duration_s > input->stationary_duration_s ?
 				input->quiet_duration_s : input->stationary_duration_s;
-			result->effective_mode = quiet_s >= 1800U ? "long_stationary" : "stationary";
-			result->mode_reason = quiet_s >= 1800U ? "automatic_long_stationary" : "automatic_stationary";
+			const uint32_t long_stationary_after = input->adaptive_long_stationary_after_s >= 1800U &&
+				input->adaptive_long_stationary_after_s <= 86400U ? input->adaptive_long_stationary_after_s : 1800U;
+			result->effective_mode = quiet_s >= long_stationary_after ? "long_stationary" : "stationary";
+			result->mode_reason = quiet_s >= long_stationary_after ? "automatic_long_stationary" : "automatic_stationary";
 			result->automatic_override = true;
 		} else if (input->controlled_stationary_sleep && fresh_motion &&
 		    input->quiet_motion && input->activity_irq_available &&
@@ -233,6 +250,6 @@ int gl_power_policy_update(gl_power_policy_state *state,
 		result->mode_reason = "battery_low_10_percent";
 		result->automatic_override = true;
 	}
-	set_schedule(result);
+	set_schedule(result, input);
 	return 0;
 }

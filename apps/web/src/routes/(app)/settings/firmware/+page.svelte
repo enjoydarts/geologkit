@@ -18,8 +18,35 @@
     runningVersion = $state<number | undefined>(),
     evidence = $state(''),
     trusted = $state(false);
+  type DeviceFirmware = {
+    device: { firmware_version: string | null; last_seen_ms: number | null };
+    offer: {
+      release_id: string;
+      running_version: number;
+      activated_at_ms: number;
+      revoked_at_ms: number | null;
+      target_version: number;
+      sha256: string;
+      last_fetched_at_ms: number | null;
+      expires_at_ms: number;
+    } | null;
+    audit: { action: string; created_at_ms: number; target_version: number | null }[];
+  };
+  let refreshedDeviceFirmware = $state<DeviceFirmware | null | undefined>(undefined);
+  const deviceFirmware = $derived(
+    refreshedDeviceFirmware ?? (data.deviceFirmware as DeviceFirmware | null),
+  );
   const expiry = (ms: number) =>
     new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' }).format(ms);
+  const versionLabel = (n: number) =>
+    `${Math.floor(n / 0x1000000)}.${Math.floor(n / 0x10000) % 256}.${n % 0x10000}`;
+  async function refreshDeviceFirmware() {
+    if (!data.device) return false;
+    const r = await fetch(`/api/firmware/devices/${encodeURIComponent(data.device.id)}`);
+    if (!r.ok) return false;
+    refreshedDeviceFirmware = await r.json();
+    return true;
+  }
   async function publish(e: SubmitEvent) {
     e.preventDefault();
     if (!file || !publishable || busy) return;
@@ -67,7 +94,10 @@
         }),
       });
       if (!r.ok) throw Error('更新条件を確認してください。');
-      status = '更新オファーを登録しました。端末側の署名検証後に適用されます。';
+      const refreshed = await refreshDeviceFirmware();
+      status = refreshed
+        ? '更新オファーを登録しました。端末への適用結果はまだ確認されていません。'
+        : '更新オファーは登録されましたが、端末状態の再取得に失敗しました。';
     } catch (e) {
       status = e instanceof Error ? e.message : '配信できませんでした。';
     } finally {
@@ -82,7 +112,10 @@
         method: 'DELETE',
       });
       if (!r.ok) throw Error();
-      status = '更新オファーを取り消しました。';
+      const refreshed = await refreshDeviceFirmware();
+      status = refreshed
+        ? '更新オファーを取り消しました。'
+        : '更新オファーは取り消されましたが、端末状態の再取得に失敗しました。';
     } catch {
       status = '取消に失敗しました。';
     } finally {
@@ -105,14 +138,32 @@
       <p>署名鍵と信頼済みブートチェーンを備えた端末向けのLTE更新です。</p>
     </div>
   </div>
-  {#if !data.firmware?.enabled}<p role="status">
-      安全な更新に必要な署名鍵・ブートチェーンの確認が完了していないため、LTE更新は無効です。
-    </p>{/if}
-  {#each items as item (item.id)}<div class="release-row">
-      <strong>バージョン {item.version}</strong><span>
-        {Math.ceil(item.image_size / 1024)} KB · 期限 {expiry(item.expires_at_ms)}
-      </span><small>{item.sha256}</small>
-    </div>{/each}
+  {#if !data.firmware?.enabled}<div role="status" class="gate-status">
+      <p>LTE更新は現在無効です。設定状況:</p>
+      <ul>
+        <li>
+          管理者による配信機能の有効化: {data.firmware?.gates?.rollout_enabled ? '済み' : '未実施'}
+        </li>
+        <li>
+          独立したリリース公開鍵: {data.firmware?.gates?.independent_release_key_configured
+            ? '設定済み'
+            : '未設定'}
+        </li>
+        <li>
+          成果物ストレージ: {data.firmware?.gates?.artifact_storage_configured
+            ? '設定済み'
+            : '未設定'}
+        </li>
+      </ul>
+      <small>
+        これらの設定が揃っても、本番実機の信頼済みブートチェーンと署名検証は別途確認が必要です。
+      </small>
+    </div>{/if}
+  {#if items.length}{#each items as item (item.id)}<div class="release-row">
+        <strong>バージョン {versionLabel(item.version)}</strong><span>
+          {Math.ceil(item.image_size / 1024)} KB · 期限 {expiry(item.expires_at_ms)}
+        </span><small>{item.sha256}</small>
+      </div>{/each}{:else}<p>登録済みの署名済みリリースはありません。</p>{/if}
   {#if data.firmware?.enabled}<form class="export-form" onsubmit={publish}>
       <label>
         署名済みリリースJSON<input
@@ -126,36 +177,89 @@
       </label><button class="primary" disabled={busy || !file || !publishable}>登録</button>
     </form>{/if}
 </section>
-{#if data.firmware?.enabled && data.device}<section class="panel firmware-panel">
+{#if data.device}<section class="panel firmware-panel">
     <h3>{data.device.name} の更新</h3>
-    <form class="export-form" onsubmit={activate}>
-      <label>
-        リリース<select bind:value={selectedRelease}>
-          <option value="">選択してください</option>{#each items as item}<option value={item.id}>
-              バージョン {item.version}
-            </option>{/each}
-        </select>
-      </label><label>
-        現在の更新バージョン<input
-          type="number"
-          min="0"
-          max="4294967295"
-          bind:value={runningVersion}
-          required
-        />
-      </label><label>
-        ブートチェーン確認記録<textarea
-          bind:value={evidence}
-          minlength="10"
-          maxlength="512"
-          required></textarea>
-      </label><label>
-        <input type="checkbox" bind:checked={trusted} /> 端末に固有の信頼済みブート鍵を検証しました
-      </label><button class="primary" disabled={busy || !trusted || !selectedRelease}>
-        配信を開始
-      </button>
-    </form>
-    <button class="outline" disabled={busy} onclick={revoke}>配信を取消</button>
+    <div class="device-state" aria-live="polite">
+      <div><span>最終受信FW</span><b>{deviceFirmware?.device.firmware_version ?? '未報告'}</b></div>
+      <div>
+        <span>最終通信</span><b>
+          {deviceFirmware?.device.last_seen_ms
+            ? expiry(deviceFirmware.device.last_seen_ms)
+            : '未報告'}
+        </b>
+      </div>
+      {#if deviceFirmware?.offer}
+        {#if deviceFirmware.offer.revoked_at_ms !== null}
+          <p>
+            v{versionLabel(deviceFirmware.offer.target_version)} の更新オファーは取り消し済みです。
+          </p>
+        {:else if deviceFirmware.offer.expires_at_ms <= Date.now()}
+          <p>v{versionLabel(deviceFirmware.offer.target_version)} の更新オファーは期限切れです。</p>
+        {:else}
+          <p>
+            v{versionLabel(deviceFirmware.offer.target_version)} の更新オファーは有効です（期限 {expiry(
+              deviceFirmware.offer.expires_at_ms,
+            )}）。
+          </p>
+          <p>
+            {deviceFirmware.offer.last_fetched_at_ms
+              ? `認証済み端末から要求を受け、APIがmanifest応答を準備した時刻: ${expiry(deviceFirmware.offer.last_fetched_at_ms)}`
+              : 'APIのmanifest応答記録はありません。'}
+            端末での受信・署名確認・更新適用・ロールバック結果は未確認です。
+          </p>
+        {/if}
+      {:else}<p>更新オファーはありません。</p>{/if}
+    </div>
+    {#if data.firmware?.enabled}
+      <form class="export-form" onsubmit={activate}>
+        <label>
+          リリース<select bind:value={selectedRelease}>
+            <option value="">選択してください</option>{#each items as item}<option value={item.id}>
+                バージョン {versionLabel(item.version)}
+              </option>{/each}
+          </select>
+        </label><label>
+          現在の更新バージョン（MCUboot packed uint32: major × 2²⁴ + minor × 2¹⁶ +
+          revision。最終受信値と照合）<input
+            type="number"
+            min="0"
+            max="4294967295"
+            bind:value={runningVersion}
+            required
+          />
+        </label><label>
+          ブートチェーン確認記録<textarea
+            bind:value={evidence}
+            minlength="10"
+            maxlength="512"
+            required></textarea>
+        </label><label>
+          <input type="checkbox" bind:checked={trusted} /> 端末に固有の信頼済みブート鍵を検証しました
+        </label><button class="primary" disabled={busy || !trusted || !selectedRelease}>
+          配信を開始
+        </button>
+      </form>
+    {/if}
+    {#if deviceFirmware?.offer && deviceFirmware.offer.revoked_at_ms === null}
+      <button class="outline" disabled={busy} onclick={revoke}>配信オファーを取消</button>
+    {/if}
+    <div class="audit">
+      <h4>配信操作履歴</h4>
+      {#if deviceFirmware?.audit.length}
+        {#each deviceFirmware.audit as entry, i (`${entry.action}-${entry.created_at_ms}-${i}`)}
+          <p>
+            {expiry(entry.created_at_ms)} · {entry.action === 'activated'
+              ? 'オファー発行'
+              : 'オファー取消'} · v{entry.target_version == null
+              ? '不明'
+              : versionLabel(entry.target_version)}
+          </p>
+        {/each}
+      {:else}<p>この端末の配信操作履歴はありません。</p>{/if}
+      <small>
+        ここに表示する履歴はサーバーの配信操作記録です。端末上での更新成功やロールバックは、現在のAPIでは報告されません。
+      </small>
+    </div>
   </section>{/if}
 <p role="status">{status}</p>
 
@@ -166,6 +270,18 @@
     display: grid;
     gap: 16px;
   }
+  .gate-status {
+    padding: 12px;
+    border: 1px solid var(--glk-border);
+    border-radius: 8px;
+  }
+  .gate-status p,
+  .gate-status ul {
+    margin-top: 0;
+  }
+  .gate-status small {
+    color: var(--glk-muted);
+  }
   .release-row {
     display: grid;
     gap: 6px;
@@ -175,5 +291,32 @@
   .release-row small {
     overflow-wrap: anywhere;
     color: var(--glk-muted);
+  }
+  .device-state {
+    display: grid;
+    gap: 8px;
+    padding: 12px;
+    background: var(--glk-surface-soft, var(--glk-bg));
+    border-radius: 8px;
+  }
+  .device-state div {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .device-state span,
+  .audit small {
+    color: var(--glk-muted);
+  }
+  .device-state p,
+  .audit p {
+    margin: 0;
+  }
+  .audit {
+    display: grid;
+    gap: 8px;
+  }
+  .audit h4 {
+    margin: 0;
   }
 </style>

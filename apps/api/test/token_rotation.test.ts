@@ -230,6 +230,160 @@ describe('LED configuration', () => {
 });
 
 describe('device token rotation', () => {
+  it('preserves versioned adaptive cadence and sends it only to capable firmware', async () => {
+    const { sqlite, request } = await fixture(false, true);
+    try {
+      const path = `/api/devices/${device}/config`;
+      const pollPath = `/v1/devices/${device}/config`;
+      const manual = {
+        mode: 'normal_moving',
+        automatic_enabled: true,
+        gps_interval_s: 30,
+        env_interval_s: 60,
+        upload_interval_s: 300,
+        fallback_cooldown_s: 900,
+        daily_fallback_budget: 40,
+        monthly_fallback_budget: 1200,
+      };
+      const cadence = {
+        adaptive_stationary_gps_interval_s: 900,
+        adaptive_walking_gps_interval_s: 15,
+        adaptive_cycling_gps_interval_s: 5,
+        adaptive_vehicle_gps_interval_s: 1,
+        adaptive_long_stationary_after_s: 3600,
+      };
+      const initial = await (await request(path, 'owner-token')).json();
+      expect(initial).toMatchObject({
+        adaptive_stationary_gps_interval_s: 600,
+        adaptive_walking_gps_interval_s: 20,
+        adaptive_cycling_gps_interval_s: 10,
+        adaptive_vehicle_gps_interval_s: 5,
+        adaptive_long_stationary_after_s: 1800,
+        adaptive_schedule_supported: false,
+      });
+      const oldPoll = await (await request(pollPath, oldToken, 'POST', {})).json();
+      expect(oldPoll).not.toHaveProperty('adaptive_stationary_gps_interval_s');
+      expect(await (await request(pollPath, oldToken)).json()).not.toHaveProperty(
+        'adaptive_stationary_gps_interval_s',
+      );
+      const rejected = await request(
+        path,
+        'owner-token',
+        'PUT',
+        { ...manual, ...cadence },
+        {
+          'If-Match': '"1"',
+        },
+      );
+      expect(rejected.status).toBe(422);
+      expect((await rejected.json()).code).toBe('adaptive_schedule_unsupported');
+      expect(
+        (
+          await request(`/v1/devices/${device}/telemetry`, oldToken, 'POST', {
+            schema_version: 1,
+            batch_id: 'adaptive-config-support',
+            firmware_version: '0.1.17',
+            records: [
+              {
+                id: 'adaptive-config-health',
+                kind: 'health',
+                observed_at_ms: Date.now(),
+                boot_id: 'new-policy',
+                monotonic_ms: 1000,
+                time_quality: 'network',
+                data: { power: { policy_version: 5, effective_mode: 'stationary' } },
+              },
+            ],
+          })
+        ).status,
+      ).toBe(200);
+      const supported = await (await request(path, 'owner-token')).json();
+      expect(supported.adaptive_schedule_supported).toBe(true);
+      const saved = await request(
+        path,
+        'owner-token',
+        'PUT',
+        { ...manual, ...cadence },
+        {
+          'If-Match': '"1"',
+        },
+      );
+      expect(saved.status).toBe(200);
+      expect(await saved.json()).toMatchObject({ version: 2, ...cadence });
+      const newPoll = await (
+        await request(pollPath, oldToken, 'POST', {
+          adaptive_schedule_supported: true,
+        })
+      ).json();
+      expect(newPoll).toMatchObject({ version: 2, ...cadence });
+      expect(await (await request(pollPath, oldToken, 'POST', {})).json()).not.toHaveProperty(
+        'adaptive_vehicle_gps_interval_s',
+      );
+      for (const invalid of [
+        { adaptive_stationary_gps_interval_s: 299 },
+        { adaptive_walking_gps_interval_s: 31 },
+        { adaptive_cycling_gps_interval_s: 4 },
+        { adaptive_vehicle_gps_interval_s: 0 },
+        { adaptive_long_stationary_after_s: 86401 },
+      ]) {
+        expect(
+          (
+            await request(
+              path,
+              'owner-token',
+              'PUT',
+              { ...manual, ...invalid },
+              {
+                'If-Match': '"2"',
+              },
+            )
+          ).status,
+        ).toBe(422);
+      }
+      const preserve = await request(
+        path,
+        'owner-token',
+        'PUT',
+        {
+          ...manual,
+          env_interval_s: 120,
+        },
+        { 'If-Match': '"2"' },
+      );
+      expect(preserve.status).toBe(200);
+      expect(await preserve.json()).toMatchObject({ version: 3, ...cadence, env_interval_s: 120 });
+      expect(
+        (
+          await request(
+            path,
+            'owner-token',
+            'PUT',
+            { ...manual, ...cadence },
+            {
+              'If-Match': '"2"',
+            },
+          )
+        ).status,
+      ).toBe(412);
+      expect(
+        (
+          await request(
+            `/api/devices/${otherDevice}/config`,
+            'owner-token',
+            'PUT',
+            {
+              ...manual,
+              ...cadence,
+            },
+            { 'If-Match': '"1"' },
+          )
+        ).status,
+      ).toBe(404);
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('keeps GET polling compatible and validates versioned manual and automatic settings', async () => {
     const { sqlite, request } = await fixture();
     try {

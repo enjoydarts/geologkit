@@ -163,6 +163,9 @@ int gl_secure_fota_start(const uint8_t wire[GL_FOTA_MANIFEST_WIRE_SIZE],
 			 uint64_t now_unix_s, uint32_t running_version,
 			 bool usb_powered)
 {
+	if (!boot_is_img_confirmed()) {
+		return -EACCES;
+	}
 	if (!initialized || wire == NULL || fota_state != GL_FOTA_IDLE) {
 		return -EACCES;
 	}

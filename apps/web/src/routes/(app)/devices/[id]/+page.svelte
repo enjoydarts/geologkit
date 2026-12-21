@@ -35,6 +35,12 @@
     ack_status: string | null;
     ack_version: number | null;
     ack_reason: string | null;
+    adaptive_stationary_gps_interval_s?: number;
+    adaptive_walking_gps_interval_s?: number;
+    adaptive_cycling_gps_interval_s?: number;
+    adaptive_vehicle_gps_interval_s?: number;
+    adaptive_long_stationary_after_s?: number;
+    adaptive_schedule_supported?: boolean;
   };
   let configValue = $state<DeviceConfig | null>(null);
   let configDeviceId = $state<string | null>(null);
@@ -44,6 +50,9 @@
   );
   let selectedModeDeviceId = $state<string | null>(null);
   let activeConfigMode = $derived(selectedConfigMode ?? settings?.mode ?? 'normal_moving');
+  let adaptiveScheduleSupported = $derived(
+    settings?.adaptive_schedule_supported ?? (health?.power?.policy_version ?? 0) >= 5,
+  );
   let highAccuracyRemainingSeconds = $derived(
     settings?.high_accuracy_until_ms && settings.high_accuracy_until_ms > Date.now()
       ? Math.min(
@@ -299,6 +308,19 @@
         env_interval_s: Number(form.get('env_interval_s')),
         upload_interval_s: Number(form.get('upload_interval_s')),
         fallback_cooldown_s: Number(form.get('fallback_cooldown_s')),
+        ...(adaptiveScheduleSupported
+          ? {
+              adaptive_stationary_gps_interval_s: Number(
+                form.get('adaptive_stationary_gps_interval_s'),
+              ),
+              adaptive_walking_gps_interval_s: Number(form.get('adaptive_walking_gps_interval_s')),
+              adaptive_cycling_gps_interval_s: Number(form.get('adaptive_cycling_gps_interval_s')),
+              adaptive_vehicle_gps_interval_s: Number(form.get('adaptive_vehicle_gps_interval_s')),
+              adaptive_long_stationary_after_s: Number(
+                form.get('adaptive_long_stationary_after_s'),
+              ),
+            }
+          : {}),
         daily_fallback_budget: settings.daily_fallback_budget,
         monthly_fallback_budget: settings.monthly_fallback_budget,
         ...(form.get('mode') === 'high_accuracy'
@@ -310,12 +332,16 @@
         headers: { 'Content-Type': 'application/json', 'If-Match': `"${settings.version}"` },
         body: JSON.stringify(body),
       });
-      if (!r.ok)
+      if (!r.ok) {
+        const failure = (await r.json().catch(() => null)) as { code?: string } | null;
         throw Error(
           r.status === 412
             ? '設定が変更されました。再読み込みしてください。'
-            : '設定値を確認してください。',
+            : failure?.code === 'adaptive_schedule_unsupported'
+              ? '対応ファームウェアからの報告を確認できません。端末の通信後に再読み込みしてください。'
+              : '設定値を確認してください。',
         );
+      }
       const saved = (await r.json()) as DeviceConfig;
       if (s?.id === settingsDeviceId) {
         configDeviceId = settingsDeviceId;
@@ -585,10 +611,76 @@
       <input name="automatic_enabled" type="checkbox" checked={settings.automatic_enabled} />
       <span>
         <b>自動省電力を有効にする</b><small>
-          通常移動モードではセンサーと測位速度に応じて測位間隔を調整します。静止10分、徒歩20秒、自転車10秒、自動車・バイク5秒を目安とし、30分以上の静止では移動検知までGNSSを休止します。電池保護は常に優先されます。
+          バッテリー駆動の通常移動モードではセンサーと測位速度に応じて測位間隔を調整します。初期値は静止10分、徒歩20秒、自転車10秒、自動車・バイク5秒です。電池保護は常に優先されます。
         </small>
       </span>
     </label>
+    {#if adaptiveScheduleSupported}
+      <fieldset class="adaptive-schedule">
+        <legend>自動省電力の測位間隔</legend>
+        <p>端末が検知した移動状態ごとのGNSS測位間隔です。単位は秒です。</p>
+        <label>
+          停止中（300〜900秒）<input
+            name="adaptive_stationary_gps_interval_s"
+            type="number"
+            min="300"
+            max="900"
+            step="1"
+            value={settings.adaptive_stationary_gps_interval_s ?? 600}
+            required
+          />
+        </label>
+        <label>
+          徒歩（15〜30秒）<input
+            name="adaptive_walking_gps_interval_s"
+            type="number"
+            min="15"
+            max="30"
+            step="1"
+            value={settings.adaptive_walking_gps_interval_s ?? 20}
+            required
+          />
+        </label>
+        <label>
+          自転車（5〜10秒）<input
+            name="adaptive_cycling_gps_interval_s"
+            type="number"
+            min="5"
+            max="10"
+            step="1"
+            value={settings.adaptive_cycling_gps_interval_s ?? 10}
+            required
+          />
+        </label>
+        <label>
+          車両（1〜5秒）<input
+            name="adaptive_vehicle_gps_interval_s"
+            type="number"
+            min="1"
+            max="5"
+            step="1"
+            value={settings.adaptive_vehicle_gps_interval_s ?? 5}
+            required
+          />
+        </label>
+        <label>
+          長時間静止と判定するまで（1800〜86400秒）<input
+            name="adaptive_long_stationary_after_s"
+            type="number"
+            min="1800"
+            max="86400"
+            step="1"
+            value={settings.adaptive_long_stationary_after_s ?? 1800}
+            required
+          />
+        </label>
+        <small>閾値を超えるとGNSSを休止し、移動を検知したら再開します。</small>
+      </fieldset>
+    {:else}
+      <p class="adaptive-unsupported" role="status">
+        状態別の測位間隔設定には対応ファームウェアが必要です。現在の端末は既存の設定で動作します。
+      </p>
+    {/if}
     {#each intervalFields as [key, label, min, max]}<label>
         {label}<input name={key} type="number" {min} {max} value={settings[key]} required />
       </label>{/each}
@@ -721,6 +813,32 @@
     gap: 12px;
     padding: 16px;
     border: 1px solid var(--glk-border);
+    border-radius: var(--glk-radius-sm);
+  }
+  .adaptive-schedule {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    gap: 12px;
+    margin: 0;
+    padding: 16px;
+    border: 1px solid var(--glk-border);
+    border-radius: var(--glk-radius-sm);
+  }
+  .adaptive-schedule legend {
+    padding: 0 6px;
+    font-weight: 700;
+  }
+  .adaptive-schedule p,
+  .adaptive-schedule small {
+    grid-column: 1 / -1;
+    margin: 0;
+    color: var(--glk-muted);
+  }
+  .adaptive-unsupported {
+    margin: 0;
+    padding: 12px 14px;
+    color: var(--glk-muted);
+    background: var(--glk-sunken);
     border-radius: var(--glk-radius-sm);
   }
   .automatic-setting input {

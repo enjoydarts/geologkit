@@ -83,6 +83,7 @@
 #if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
 #define FOTA_DOWNLOAD_TIMEOUT_MS (15LL * 60LL * 1000LL)
 #define FOTA_BOOT_TEST_TIMEOUT_MS (10LL * 60LL * 1000LL)
+#define FOTA_OFFER_POLL_INTERVAL_MS (15LL * 60LL * 1000LL)
 #endif
 
 static struct gl_telemetry_queue queue, trial_queue;
@@ -112,7 +113,8 @@ static atomic_t agnss_provider_uncertain;
 #if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
 static atomic_t fota_health_ready;
 static atomic_t fota_authenticated_ack_ready;
-static bool fota_initialized, fota_offer_checked, fota_boot_confirmation_done;
+static bool fota_initialized, fota_boot_confirmation_done;
+static int64_t fota_next_offer_poll_ms;
 static int64_t fota_boot_confirmation_deadline_ms;
 K_SEM_DEFINE(fota_state_sem, 0, 1);
 
@@ -275,9 +277,15 @@ static void fota_candidate_self_test(void)
 
 static int fota_poll_and_download(const struct gl_provision_snapshot *provision)
 {
-    if (fota_offer_checked || provision->trial_only || !provision->identity_auth ||
+    if (k_uptime_get() < fota_next_offer_poll_ms || !fota_boot_confirmation_done ||
+        provision->trial_only || !provision->identity_auth ||
         !provision->send_enabled || !atomic_get(&usb_powered) ||
         !atomic_get(&fota_health_ready) || !atomic_get(&power_upload_allowed)) return 0;
+
+    /* Check for newly activated offers during existing LTE bursts. A missing
+     * offer or bounded failed attempt must not disable future remote updates
+     * until the device reboots. */
+    fota_next_offer_poll_ms = k_uptime_get() + FOTA_OFFER_POLL_INTERVAL_MS;
 
     if (!fota_initialized) {
         const gl_secure_fota_config config = {
@@ -310,10 +318,7 @@ static int fota_poll_and_download(const struct gl_provision_snapshot *provision)
     };
     int rc = gl_lte_transport_post(&request, &response);
     if (rc) return rc;
-    if (response.http_status == 404) {
-        fota_offer_checked = true;
-        return 0;
-    }
+    if (response.http_status == 404) return 0;
     if (response.http_status != 200 || response.body_len != GL_FOTA_MANIFEST_WIRE_SIZE) {
         return -EPROTO;
     }
@@ -324,7 +329,6 @@ static int fota_poll_and_download(const struct gl_provision_snapshot *provision)
     rc = gl_secure_fota_running_version_get(&running_version);
     if (rc) return rc;
 
-    fota_offer_checked = true;
     k_sem_reset(&fota_state_sem);
     rc = gl_secure_fota_start((const uint8_t *)response.body,
                               (uint64_t)now_ms / 1000u, running_version,
