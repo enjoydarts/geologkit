@@ -36,6 +36,12 @@ Regenerate the Telemetry v1 JSON Schema with `pnpm --filter @geologkit/contracts
 
 The owner-only `POST /api/devices/:id/tokens/rotate` endpoint returns a new device token once. Provision it through the local device setup path. The previous token expires 24 hours after rotation. Token values must be stored securely, and only their hashes are kept in the API database.
 
+## Read-only device observability
+
+Owner-only diagnostics and incident summaries reuse records already stored in D1. They expose bounded, seven-day summaries of health, GNSS, power, upload and recorded cloud-request activity without returning coordinates or raw provider payloads. MCP read tools provide the same owner-scoped summaries. Power estimates, GNSS comparisons and SIM usage reuse their existing data paths.
+
+An optional nRF Cloud device-state cache supports an explicit owner refresh. It is disabled by default and needs a separately scoped project read OAT plus an owner-approved device mapping provisioned operationally. No mapping or provider request is enabled automatically. Account access, event coverage and contract-specific diagnostics costs need confirmation before use. Billing reconciliation continues through Admin → Billing and imported invoices. See [nRF Cloud observability](docs/nrf-cloud-observability.md), [device evaluation lab](docs/device-evaluation-lab.md), and [the Phase 0 investigation](docs/nrf-cloud-expansion-investigation.md).
+
 The firmware application is an experimental SDK integration. Its host test suite runs independently of the Nordic SDK and the C telemetry fixture is compatible with the shared Telemetry v1 contract. See `firmware/west.yml` for the pinned SDK revision. The autonomous configuration is opt-in and OTA remains disabled.
 
 For Thingy:91 X, install the nRF Connect SDK v3.2.0 and its matching toolchain. If you cloned the pinned SDK checkout into `west-workspace/ncs-v3.2.0`, build from the workspace root with:

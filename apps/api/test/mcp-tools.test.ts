@@ -83,7 +83,7 @@ function fixture() {
 
 describe('MCP data tools', () => {
   it('defines a schema and output contract for every read tool', () => {
-    expect(Object.keys(mcpToolSchemas)).toHaveLength(13);
+    expect(Object.keys(mcpToolSchemas)).toHaveLength(17);
     expect(Object.keys(mcpToolOutputSchemas)).toEqual(Object.keys(mcpToolSchemas));
     expect(
       mcpToolSchemas.get_trip_summary.safeParse({
@@ -114,6 +114,75 @@ describe('MCP data tools', () => {
     await expect(
       executeMcpTool(db, 'owner', 'get_latest_location', { device_id: other }),
     ).rejects.toThrow('device_unavailable');
+  });
+
+  it('summarizes bounded diagnostics without precise coordinates or inferred restart reasons', async () => {
+    const { db, record } = fixture();
+    record(device, 'health', base + 120_000, {
+      power: {
+        soc_pct: 12,
+        soc_quality: 'measured',
+        power_source: 'battery',
+        charging_state: 'not_charging',
+        battery_current_ma: 6,
+      },
+      queue_pending: 2,
+    });
+    record(other, 'health', base + 120_000, { battery_pct: 1 });
+    const input = {
+      device_id: device,
+      from: new Date(base - 1000).toISOString(),
+      to: new Date(base + 180_000).toISOString(),
+      limit: 1,
+    };
+    const result = await executeMcpTool(db, 'owner', 'get_device_diagnostics', input);
+    expect(result).toMatchObject({
+      samples: { health: { count: 1, truncated: true }, location: { count: 1, truncated: true } },
+      gnss: { records: 1, successful_fixes: 1, ttff_samples: 0 },
+      power: { battery_current_ma: { count: 1, average: 6 } },
+      incidents: [{ kind: 'low_battery_observed', value: 12 }],
+    });
+    expect(JSON.stringify(result)).not.toContain('"lat"');
+    expect(JSON.stringify(result)).not.toContain('"lon"');
+    await expect(
+      executeMcpTool(db, 'other-owner', 'get_device_diagnostics', input),
+    ).rejects.toThrow('device_unavailable');
+    expect(
+      mcpToolSchemas.get_device_diagnostics.safeParse({
+        ...input,
+        from: new Date(base - 8 * 86400000).toISOString(),
+      }).success,
+    ).toBe(false);
+  });
+
+  it('compares existing run IDs through the shared comparison calculation', async () => {
+    const { db, record } = fixture();
+    record(device, 'location', base + 200_000, {
+      test_run_id: 'run-a',
+      status: 'ok',
+      method: 'gnss',
+      ttff_ms: 500,
+      lat: 35,
+      lon: 139,
+    });
+    record(device, 'location', base + 210_000, {
+      test_run_id: 'run-b',
+      status: 'timeout',
+      method: 'gnss',
+    });
+    const result = await executeMcpTool(db, 'owner', 'compare_device_firmware_metrics', {
+      device_id: device,
+      run_ids: ['run-a', 'run-b', 'missing'],
+    });
+    expect(result).toMatchObject({
+      matched_conditions_verified: false,
+      missing_run_ids: ['missing'],
+      comparisons: [
+        { test_run_id: 'run-a', gnss_fix_rate: 1, ttff_ms_median: 500, ttff_sample_count: 1 },
+        { test_run_id: 'run-b', gnss_fix_rate: 0, ttff_ms_median: null },
+      ],
+    });
+    expect(JSON.stringify(result)).not.toContain('"lat"');
   });
 
   it('limits raw history to thirty days and returns ordered, bounded pages', async () => {

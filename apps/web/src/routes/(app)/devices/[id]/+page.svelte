@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DeviceObservability from '$lib/components/DeviceObservability.svelte';
   let { data } = $props();
   let s = $derived(data.summary);
   let health = $derived(s?.health?.data);
@@ -513,6 +514,7 @@
     </button>{/if}
   <p role="status" class="muted">{status}</p>
 </section>
+{#if s?.id}{#key s.id}<DeviceObservability deviceId={s.id} config={settings} />{/key}{/if}
 {#if ledState}<section class="panel settings led-settings">
     <h3>本体LED</h3>
     <div class="status-row"><span>設定中のモード</span><b>{ledModeName(ledState.mode)}</b></div>

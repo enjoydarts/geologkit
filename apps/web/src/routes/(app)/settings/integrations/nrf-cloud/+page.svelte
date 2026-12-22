@@ -228,6 +228,15 @@
   </div>
 </section>
 
+<section class="panel integration-panel">
+  <h3>端末診断とクラウド状態</h3>
+  <p class="muted">
+    端末詳細から保存済みの観測データとDevice
+    Shadowのキャッシュを確認できます。クラウド参照には別途、読み取り権限と端末の対応付けが必要です。
+  </p>
+  <a href="/devices" class="outline">端末を選ぶ</a>
+</section>
+
 {#if data.unavailable || !returnedSettings}
   <section class="usage-status" role="status">
     <strong>連携設定を読み込めません</strong>

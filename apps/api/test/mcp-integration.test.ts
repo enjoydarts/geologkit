@@ -249,6 +249,10 @@ describe('MCP OAuth and Streamable HTTP integration', () => {
       get_movement_statistics: { device_id: ownerDevice, from: start, to: end, bucket: 'hour' },
       get_data_quality: { device_id: ownerDevice, from: start, to: end },
       get_sim_usage: { device_id: ownerDevice },
+      get_device_diagnostics: { device_id: ownerDevice, from: start, to: end },
+      get_device_incidents: { device_id: ownerDevice, from: start, to: end },
+      get_nrf_cloud_device_status: { device_id: ownerDevice },
+      compare_device_firmware_metrics: { device_id: ownerDevice, run_ids: ['run-1', 'run-2'] },
     };
     let id = 3;
     for (const name of Object.keys(args) as McpToolName[]) {
@@ -343,6 +347,37 @@ describe('MCP OAuth and Streamable HTTP integration', () => {
       params: { name: 'get_sim_usage', arguments: { device_id: foreignDevice } },
     });
     expect(((await forbidden.json()) as any).result.isError).toBe(true);
+  });
+
+  it('protects owner diagnostics and keeps Shadow refresh disabled without touching provider state', async () => {
+    const f = fixture();
+    const headers = { Authorization: 'Bearer owner-test-token' };
+    const base = `/api/devices/${ownerDevice}`;
+    expect((await f.ownerRequest(`${base}/diagnostics`)).status).toBe(401);
+    expect(
+      (await f.ownerRequest(`/api/devices/${foreignDevice}/diagnostics`, { headers })).status,
+    ).toBe(404);
+    expect(
+      (await f.ownerRequest(`${base}/diagnostics?from=1&to=9999999999`, { headers })).status,
+    ).toBe(422);
+    const diagnostics = await f.ownerRequest(`${base}/diagnostics`, { headers });
+    expect(diagnostics.status).toBe(200);
+    expect(await diagnostics.json()).toMatchObject({
+      device_id: ownerDevice,
+      source: 'geologkit_d1',
+    });
+    const cache = await f.ownerRequest(`${base}/nrf-cloud-shadow`, { headers });
+    expect(await cache.json()).toMatchObject({
+      status: 'unknown',
+      mapped: false,
+      refresh_enabled: false,
+    });
+    const refresh = await f.ownerRequest(`${base}/nrf-cloud-shadow/refresh`, {
+      method: 'POST',
+      headers,
+    });
+    expect(refresh.status).toBe(503);
+    expect(await refresh.json()).toMatchObject({ code: 'feature_disabled' });
   });
 
   it('rejects missing, expired, wrong-origin, oversized, and insufficient-scope calls', async () => {

@@ -3,6 +3,14 @@ import { date, payloadData, point, accurateFix, movementSegments } from './mcp-l
 import { locationAggregate } from './mcp-location-rollup';
 import { readTerrain } from './mcp-terrain';
 import {
+  deviceDiagnosticsSchema,
+  deviceIncidentsSchema,
+  getDeviceDiagnostics,
+  getDeviceIncidents,
+} from './device-diagnostics';
+import { nrfCloudShadowSchema, getNrfCloudShadow } from './nrf-cloud-shadow';
+import { compareDeviceRuns } from './device-comparison';
+import {
   getSimUsage,
   simUsageInputSchema,
   simUsageOutputSchema,
@@ -26,6 +34,52 @@ const range = z.strictObject({ device_id: deviceId, from: iso, to: iso }).superR
 const bucket = z.enum(['hour', 'day']).default('hour');
 const boundedLimit = z.number().int().min(1).max(1000).default(100);
 const historyBase = range.extend({ cursor: z.string().max(512).optional(), limit: boundedLimit });
+const diagnosticsInput = range
+  .extend({ limit: boundedLimit })
+  .refine((v) => Date.parse(v.to) - Date.parse(v.from) <= 7 * 86400000, 'range exceeds 7 days');
+const comparisonInput = z
+  .strictObject({
+    device_id: deviceId,
+    run_ids: z.array(z.string().trim().min(1).max(128)).min(2).max(8),
+  })
+  .refine((v) => new Set(v.run_ids).size === v.run_ids.length, 'duplicate run IDs');
+const comparisonOutput = z.object({
+  device_id: z.string(),
+  source: z.literal('geologkit_d1'),
+  matched_conditions_verified: z.literal(false),
+  missing_run_ids: z.array(z.string()),
+  comparisons: z.array(
+    z.object({
+      test_run_id: z.string(),
+      profile_id: z.string(),
+      observation_from_ms: z.number().nullable(),
+      observation_to_ms: z.number().nullable(),
+      health_records: z.number(),
+      gnss_fix_rate: z.number().nullable(),
+      gnss_fix_sample_count: z.number(),
+      ttff_ms_median: z.number().nullable(),
+      ttff_ms_p95: z.number().nullable(),
+      ttff_sample_count: z.number(),
+      battery_current_ma_avg: z.number().nullable(),
+      battery_current_sample_count: z.number(),
+      battery_discharge_mah_estimate: z.number().nullable(),
+      battery_discharge_seconds: z.number(),
+      battery_discharge_windows: z.number(),
+      current_coverage_avg: z.number().nullable(),
+      soc_start_pct: z.number().nullable(),
+      soc_end_pct: z.number().nullable(),
+      agnss_enabled: z.boolean().nullable(),
+      pgps_enabled: z.boolean().nullable(),
+      pgps_cache_ready_observed: z.boolean().nullable(),
+      sim_usage_complete_day_count: z.number(),
+      sim_usage_complete_day_bytes: z.number().nullable(),
+      accepted_count: z.number(),
+      duplicate_count: z.number(),
+      attach_ms_median: z.number().nullable(),
+      attach_sample_count: z.number(),
+    }),
+  ),
+});
 const envInput = range.extend({ bucket });
 const profileInput = range.extend({ max_points: z.number().int().min(2).max(1000).default(200) });
 const deviceSchema = z.object({
@@ -89,6 +143,10 @@ export const mcpToolSchemas = {
   get_movement_statistics: envInput,
   get_data_quality: range,
   get_sim_usage: simUsageInputSchema,
+  get_device_diagnostics: diagnosticsInput,
+  get_device_incidents: diagnosticsInput,
+  get_nrf_cloud_device_status: z.strictObject({ device_id: deviceId }),
+  compare_device_firmware_metrics: comparisonInput,
 } as const;
 export type McpToolName = keyof typeof mcpToolSchemas;
 export const mcpToolScopes: Record<McpToolName, 'read' | 'precise'> = {
@@ -105,6 +163,10 @@ export const mcpToolScopes: Record<McpToolName, 'read' | 'precise'> = {
   get_movement_statistics: 'read',
   get_data_quality: 'read',
   get_sim_usage: 'read',
+  get_device_diagnostics: 'read',
+  get_device_incidents: 'read',
+  get_nrf_cloud_device_status: 'read',
+  compare_device_firmware_metrics: 'read',
 };
 export const mcpToolOutputSchemas: Record<McpToolName, z.ZodType> = {
   list_devices: z.object({ devices: z.array(deviceSchema), next_cursor: z.string().nullable() }),
@@ -238,6 +300,10 @@ export const mcpToolOutputSchemas: Record<McpToolName, z.ZodType> = {
     }),
   ),
   get_sim_usage: simUsageOutputSchema,
+  get_device_diagnostics: deviceDiagnosticsSchema,
+  get_device_incidents: deviceIncidentsSchema,
+  get_nrf_cloud_device_status: nrfCloudShadowSchema,
+  compare_device_firmware_metrics: comparisonOutput,
 };
 
 const units: Record<string, string> = {
@@ -434,6 +500,28 @@ export async function executeMcpTool(
   }
   const id = args.device_id as string;
   if (!(await owned(db, ownerId, id))) throw Error('device_unavailable');
+  if (name === 'get_nrf_cloud_device_status') return getNrfCloudShadow(db, ownerId, id);
+  if (name === 'compare_device_firmware_metrics') {
+    const runIds = args.run_ids as string[];
+    const comparisons = await compareDeviceRuns(db, ownerId, id, runIds, 5000);
+    return comparisonOutput.parse({
+      device_id: id,
+      source: 'geologkit_d1',
+      matched_conditions_verified: false,
+      missing_run_ids: runIds.filter((run) => !comparisons.some((row) => row.test_run_id === run)),
+      comparisons,
+    });
+  }
+  if (name === 'get_device_diagnostics' || name === 'get_device_incidents') {
+    const interval = {
+      from: Date.parse(args.from as string),
+      to: Date.parse(args.to as string),
+      limit: args.limit as number,
+    };
+    return name === 'get_device_diagnostics'
+      ? getDeviceDiagnostics(db, ownerId, id, interval)
+      : getDeviceIncidents(db, ownerId, id, interval);
+  }
   if (name === 'get_sim_usage')
     return getSimUsage(
       db,

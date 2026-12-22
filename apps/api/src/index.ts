@@ -45,6 +45,8 @@ export type Env = {
   NRF_CLOUD_OAT?: string;
   NRF_CLOUD_ORGANIZATION?: string;
   NRF_CLOUD_PROJECT?: string;
+  NRF_CLOUD_SHADOW_READ_ENABLED?: string;
+  NRF_CLOUD_SHADOW_READ_OAT?: string;
   PASSKEY_ORIGIN?: string;
   PASSKEY_SETUP_CONFIG?: string;
   FOTA_ENABLED?: string;

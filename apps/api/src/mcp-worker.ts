@@ -44,6 +44,14 @@ const descriptions: Record<McpToolName, string> = {
   get_data_quality: 'Missing fixes, accuracy, duplicates, ingest latency and estimate quality.',
   get_sim_usage:
     'SORACOM Air monthly communication usage, allowance, forecast and optional daily totals. UTC billing month; defaults to current month.',
+  get_device_diagnostics:
+    'Bounded existing health, GNSS, upload receipts and request ledger diagnostics; up to 7 days. No device communication.',
+  get_device_incidents:
+    'Observed boot transitions, low battery and queue backlog evidence from stored health records; up to 7 days.',
+  get_nrf_cloud_device_status:
+    'Read cached nRF Cloud shadow summary and freshness; no external refresh.',
+  compare_device_firmware_metrics:
+    'Compare existing test run IDs using shared GNSS, power and SIM metrics; matched conditions are not verified.',
 };
 
 function validToolName(name: unknown): name is McpToolName {
