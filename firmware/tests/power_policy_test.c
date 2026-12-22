@@ -119,8 +119,44 @@ static void test_vehicle_hold_precedence(void)
 	       !result.gnss_allowed && !result.upload_allowed);
 }
 
+static void test_gnss_duty_cycling_selection(void)
+{
+	gl_power_policy_result result = {
+		.effective_mode = "normal_moving", .gnss_interval_s = 30,
+		.gnss_allowed = true,
+	};
+	assert(!gl_power_gnss_duty_cycling_enabled(&result, false));
+	assert(gl_power_gnss_duty_cycling_enabled(&result, true));
+	result.effective_mode = "walking";
+	result.gnss_interval_s = 20;
+	assert(gl_power_gnss_duty_cycling_enabled(&result, true));
+	result.effective_mode = "cycling";
+	result.gnss_interval_s = 10;
+	assert(gl_power_gnss_duty_cycling_enabled(&result, true));
+	result.effective_mode = "vehicle";
+	result.gnss_interval_s = 5;
+	assert(gl_power_gnss_duty_cycling_enabled(&result, true));
+
+	const char *excluded[] = { "high_accuracy", "usb_power", "stationary",
+		"long_stationary", "eco_moving", "low_power", "critical_reserve", "unknown" };
+	for (size_t i = 0; i < sizeof(excluded) / sizeof(excluded[0]); ++i) {
+		result.effective_mode = excluded[i];
+		assert(!gl_power_gnss_duty_cycling_enabled(&result, true));
+	}
+	result.effective_mode = "normal_moving";
+	result.gnss_interval_s = 0;
+	assert(!gl_power_gnss_duty_cycling_enabled(&result, true));
+	result.gnss_interval_s = 31;
+	assert(!gl_power_gnss_duty_cycling_enabled(&result, true));
+	result.gnss_interval_s = 30;
+	result.gnss_allowed = false;
+	assert(!gl_power_gnss_duty_cycling_enabled(&result, true));
+	assert(!gl_power_gnss_duty_cycling_enabled(NULL, true));
+}
+
 int main(void)
 {
+	test_gnss_duty_cycling_selection();
 	test_vehicle_hold_precedence();
 	gl_power_policy_state state = {0};
 	gl_power_policy_state warning_state = {0};

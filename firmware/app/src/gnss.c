@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
+#include <zephyr/sys/printk.h>
 #include <zephyr/spinlock.h>
 #include <modem/nrf_modem_lib.h>
 #include <nrf_modem_gnss.h>
@@ -28,6 +29,10 @@ static bool tracking_ttff_reported;
 static atomic_t tracking_sequence;
 static atomic_t tracking_consumed;
 static atomic_t tracking_blocked;
+static atomic_t tracking_power_saving_desired;
+static atomic_t tracking_power_saving_active;
+/* Last successfully selected modem mode persists across engine stops. */
+static atomic_t tracking_power_saving_applied;
 static struct k_spinlock tracking_lock;
 
 static void gnss_event_handler(int event)
@@ -124,6 +129,9 @@ int gl_gnss_start(unsigned timeout_ms)
 	 */
 	err = nrf_modem_gnss_fix_retry_set(retry_s > UINT16_MAX ? 0 : (uint16_t)retry_s);
 	if (err < 0) goto fail;
+	/* The modem power-mode API applies only to continuous navigation. This
+	 * single-fix path stays at the modem default full-accuracy behavior.
+	 */
 	err = nrf_modem_gnss_start();
 	if (err < 0) goto fail;
 	return 0;
@@ -182,12 +190,44 @@ int gl_gnss_acquire(unsigned timeout_ms, struct gl_gnss_fix *fix)
 
 static int tracking_engine_start(void)
 {
+	atomic_set(&tracking_power_saving_active, 0);
 	int err = nrf_modem_gnss_event_handler_set(gnss_event_handler);
 	if (err < 0) return err;
 	/* NCS 3.2 / nRF Modem GNSS: interval 1 is continuous 1 Hz navigation;
 	 * retry has no effect in this mode. */
 	err = nrf_modem_gnss_fix_interval_set(1);
 	if (err < 0) return err;
+	bool power_saving = atomic_get(&tracking_power_saving_desired) != 0;
+	int power_mode_err = nrf_modem_gnss_power_mode_set(power_saving
+		? NRF_MODEM_GNSS_PSM_DUTY_CYCLING_PERFORMANCE
+		: NRF_MODEM_GNSS_PSM_DISABLED);
+	if (power_mode_err < 0) {
+		printk("GEOLOGKIT_GNSS_POWER request=%s rc=%d\n",
+			power_saving ? "performance" : "full", power_mode_err);
+		if (power_saving) {
+			/* With no earlier successful enable, the modem's documented default
+			 * is full power. If performance was previously applied, explicitly
+			 * restore full mode before continuing or fail this start.
+			 */
+			if (atomic_get(&tracking_power_saving_applied)) {
+				int fallback_err = nrf_modem_gnss_power_mode_set(NRF_MODEM_GNSS_PSM_DISABLED);
+				if (fallback_err < 0) {
+					printk("GEOLOGKIT_GNSS_POWER fallback=full rc=%d\n", fallback_err);
+					return fallback_err;
+				}
+				atomic_set(&tracking_power_saving_applied, 0);
+			}
+			power_saving = false;
+		} else {
+			/* Do not claim high-accuracy tracking if normal mode could not be
+			 * explicitly selected after a previous performance-mode session.
+			 * Without a known prior enable, the documented default is full power.
+			 */
+			if (atomic_get(&tracking_power_saving_applied)) return power_mode_err;
+		}
+	} else {
+		atomic_set(&tracking_power_saving_applied, power_saving ? 1 : 0);
+	}
 	err = nrf_modem_gnss_fix_retry_set(0);
 	if (err < 0) return err;
 	k_spinlock_key_t key = k_spin_lock(&tracking_lock);
@@ -195,7 +235,21 @@ static int tracking_engine_start(void)
 	tracking_first_fix_ms = 0u;
 	tracking_ttff_reported = false;
 	k_spin_unlock(&tracking_lock, key);
-	return nrf_modem_gnss_start();
+	err = nrf_modem_gnss_start();
+	if (err < 0) return err;
+	atomic_set(&tracking_power_saving_active, power_saving ? 1 : 0);
+	return 0;
+}
+
+void gl_gnss_tracking_set_power_saving(bool enabled)
+{
+	atomic_set(&tracking_power_saving_desired, enabled ? 1 : 0);
+}
+
+bool gl_gnss_tracking_power_saving_active(void)
+{
+	return atomic_get(&tracking_power_saving_active) != 0 &&
+		atomic_get(&capture_state) == TRACKING_RUNNING;
 }
 
 int gl_gnss_tracking_start(void)
@@ -299,6 +353,7 @@ int gl_gnss_tracking_resume(void)
 int gl_gnss_tracking_pause(void)
 {
 	if (!atomic_cas(&capture_state, TRACKING_RUNNING, TRACKING_PAUSED)) return -EINVAL;
+	atomic_set(&tracking_power_saving_active, 0);
 	k_spinlock_key_t key = k_spin_lock(&tracking_lock);
 	atomic_set(&tracking_consumed, atomic_get(&tracking_sequence));
 	k_spin_unlock(&tracking_lock, key);
@@ -314,6 +369,7 @@ int gl_gnss_tracking_stop(void)
 	atomic_val_t state = atomic_get(&capture_state);
 	if (state != TRACKING_RUNNING && state != TRACKING_PAUSED) return -EINVAL;
 	atomic_set(&capture_state, CAPTURE_IDLE);
+	atomic_set(&tracking_power_saving_active, 0);
 	if (state == TRACKING_PAUSED) return 0;
 	return nrf_modem_gnss_stop();
 }

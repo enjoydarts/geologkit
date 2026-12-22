@@ -35,7 +35,7 @@
 #if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
 #define FIRMWARE_VERSION CONFIG_MCUBOOT_IMGTOOL_SIGN_VERSION
 #elif defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS) || (defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY) && defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY) && defined(CONFIG_GEOLOGKIT_STATUS_LED))
-#define FIRMWARE_VERSION "0.1.21"
+#define FIRMWARE_VERSION "0.1.22"
 #elif defined(CONFIG_GEOLOGKIT_STATUS_LED) || defined(CONFIG_GEOLOGKIT_DEVICE_IDENTITY)
 #define FIRMWARE_VERSION "0.1.5"
 #elif defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
@@ -93,6 +93,9 @@ static int64_t location_next_attempt_ms;
 static int64_t location_last_attempt_ms;
 static uint32_t previous_gnss_interval_s;
 static bool controlled_stationary_sleep;
+static bool location_battery_powered;
+static bool location_duty_cycling_requested;
+static bool location_tracking_duty_cycling_requested;
 #endif
 
 static void power_add_flag(gl_power_data *power, const char *flag)
@@ -114,7 +117,7 @@ static void power_initialize(gl_power_data *power)
     power->effective_mode = "normal_moving";
     power->mode_reason = "automatic_policy_disabled";
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED) && defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
-    power->policy_version = 7;
+    power->policy_version = 8;
 #else
     power->policy_version = 4;
 #endif
@@ -249,6 +252,14 @@ static void power_apply_policy(gl_health *health)
     }
 #endif
 #if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+    /* Keep the last confirmed source through a transient gauge read error.
+     * At startup, unknown power uses the full-performance profile. */
+    if (strcmp(health->power.power_source, "battery") == 0)
+        location_battery_powered = true;
+    else if (input.usb_powered)
+        location_battery_powered = false;
+    location_duty_cycling_requested = gl_power_gnss_duty_cycling_enabled(
+        &power_policy, location_battery_powered);
     const bool allow_battery_catchup = input.automatic_enabled && !input.usb_powered &&
         input.soc_known && input.soc_pct > 20.0 && !power_policy.warning_active &&
         power_policy_state.stage == 0U && strcmp(power_policy.requested_mode, "normal_moving") == 0;
@@ -306,6 +317,12 @@ static void power_finish_window(gl_health *health)
     } else if (power_window_classified_ms) {
         power_add_flag(&health->power, "battery_only_time_partial");
     }
+#if defined(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK)
+    if (gl_gnss_tracking_power_saving_active())
+        power_add_flag(&health->power, "gnss_psm_performance_configured");
+    else if (location_duty_cycling_requested && location_tracking_started)
+        power_add_flag(&health->power, "gnss_psm_performance_unavailable");
+#endif
     power_current_sum_ma = 0.0;
     power_current_sample_count = 0;
     power_window_classified_ms = 0;
@@ -604,6 +621,23 @@ static void poll_location(gl_batch_encoder *encoder)
 #endif
         return;
     }
+    /* Modem GNSS power mode can only change while tracking is stopped.
+     * Restart once when switching continuous profiles. Let an already
+     * running bounded stationary acquisition finish before changing its
+     * profile; USB and explicit high-accuracy requests take effect promptly. */
+    const bool full_accuracy_requested = !location_battery_powered ||
+        strcmp(power_policy.effective_mode, "high_accuracy") == 0 ||
+        strcmp(power_policy.effective_mode, "usb_power") == 0;
+    if (tracking && (!intermittent || full_accuracy_requested) &&
+        location_tracking_duty_cycling_requested != location_duty_cycling_requested) {
+        const int stop_rc = gl_gnss_tracking_stop();
+        location_tracking_started = false;
+        location_intermittent = false;
+        controlled_stationary_sleep = false;
+        tracking = false;
+        location_next_attempt_ms = now + (stop_rc ? 5000 : 0);
+        if (stop_rc) return;
+    }
 #endif
     struct gl_gnss_fix fix = {0};
     int rc;
@@ -611,6 +645,7 @@ static void poll_location(gl_batch_encoder *encoder)
 #if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
         if (now < location_next_attempt_ms) return;
         location_next_attempt_ms = now + 5000;
+        gl_gnss_tracking_set_power_saving(location_duty_cycling_requested);
 #else
         if (now < next_attempt) return;
         next_attempt = now + 5000;
@@ -632,6 +667,7 @@ static void poll_location(gl_batch_encoder *encoder)
 #endif
 #if defined(CONFIG_GEOLOGKIT_POWER_TELEMETRY)
         location_tracking_started = true;
+        location_tracking_duty_cycling_requested = location_duty_cycling_requested;
         location_intermittent = intermittent;
         if (intermittent) location_acquisition_deadline_ms = now + 120000;
 #endif

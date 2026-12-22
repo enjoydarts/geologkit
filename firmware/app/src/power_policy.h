@@ -79,4 +79,8 @@ int gl_power_policy_update(gl_power_policy_state *state,
 			   const gl_power_policy_input *input,
 			   gl_power_policy_result *result);
 
+/* Select GNSS performance duty cycling for known battery-powered movement. */
+bool gl_power_gnss_duty_cycling_enabled(const gl_power_policy_result *result,
+					 bool battery_powered);
+
 #endif

@@ -50,6 +50,12 @@ int gl_gnss_acquire(unsigned timeout_ms, struct gl_gnss_fix *fix);
  * resume once LTE/GNSS functional mode is restored. */
 int gl_gnss_tracking_start(void);
 int gl_gnss_tracking_poll(struct gl_gnss_fix *fix);
+/* Selects the modem's duty-cycling performance mode for the next tracking
+ * engine start/resume. Changing the desired setting does not restart GNSS.
+ */
+void gl_gnss_tracking_set_power_saving(bool enabled);
+/* True only while tracking is running with performance duty cycling applied. */
+bool gl_gnss_tracking_power_saving_active(void);
 /* Returns 1 only for a <=35s old, valid PVT with <=50m accuracy and sane speed. */
 int gl_gnss_tracking_speed_snapshot(double *speed_mps, uint64_t *pvt_monotonic_ms);
 int gl_gnss_tracking_pause(void);

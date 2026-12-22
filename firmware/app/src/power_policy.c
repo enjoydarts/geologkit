@@ -4,6 +4,19 @@
 #include <math.h>
 #include <string.h>
 
+bool gl_power_gnss_duty_cycling_enabled(const gl_power_policy_result *result,
+					 bool battery_powered)
+{
+	if (!result || !battery_powered || !result->gnss_allowed ||
+	    result->gnss_interval_s < 1U || result->gnss_interval_s > 30U ||
+	    !result->effective_mode) return false;
+
+	return strcmp(result->effective_mode, "normal_moving") == 0 ||
+	       strcmp(result->effective_mode, "walking") == 0 ||
+	       strcmp(result->effective_mode, "cycling") == 0 ||
+	       strcmp(result->effective_mode, "vehicle") == 0;
+}
+
 static bool mode_valid(const char *mode)
 {
 	static const char *const modes[] = {
