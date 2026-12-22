@@ -16,17 +16,15 @@ MCP exposes owner-read tools `get_device_diagnostics`, `get_device_incidents`, `
 
 A provider state refresh requires the explicit owner API refresh request, a default-off feature flag, a separately scoped read OAT and a confirmed owner mapping from GeoLogKit device to nRF Cloud organization, project and provider device ID. Mapping is an operational D1 provisioning action. No provider mapping or refresh is enabled automatically. The device detail page queries the diagnostics and cache only when the owner selects the diagnostics button. Refreshes are explicit and never originate from the device. Refresh is rate limited and the cached state is marked stale after one hour. The response exposes a small typed summary and does not include raw shadow JSON or coordinates.
 
-No provider refresh has been validated for the production account. Verify token permissions, actual device mapping, endpoint response and rate limits before enabling. nRF Cloud's old account usage API has no documented replacement. Admin → Billing and provider invoices remain the sources for billing reconciliation. GeoLogKit's detailed rate card is an estimate until checked against the account's contract and statements.
+Verify token permissions, device mapping, endpoint response and rate limits before enabling provider refresh. nRF Cloud's old account usage API has no documented replacement. The provider billing summary and invoices remain the sources for billing reconciliation. GeoLogKit's detailed rate card is an estimate until checked against the applicable contract and statements.
 
 ## Scope limits
 
 Provider alert/webhook integration is deferred pending confirmation of the contract, event availability, signature format and delivery semantics. Current incident summaries use only existing GeoLogKit observations. Server-side diagnostics forwarding is deferred pending confirmation of an official ingestion API, device identity mapping and meter cost. Device-side Memfault diagnostics are deferred and are not part of the battery-powered profiles. No FOTA, bootloader, partition, signing-key, OTP or HUK behavior is changed.
 
-## Acceptance evidence
+## Design constraints
 
-- Firmware source and build configurations have no changes for this firmware-free observability feature.
 - No new device-originated request, wake, sensor operation or radio session is introduced.
 - Missing fields, stale cache, unavailable provider data and incomplete comparison windows remain explicit.
-- Provider contract charges, API access and account mappings are unverified until confirmed in the provider account.
-
-Local verification passed: workspace lint and typecheck, 142 API tests, 21 Web tests, the motion-capture script test, 26 OSM/terrain Python tests, existing firmware host tests, and the workspace build including Wrangler dry-run. The tests cover owner scope, bounded diagnostics, comparison reuse, cache-only MCP reads, disabled provider access, malformed/oversized responses, refresh rate limits and stale cache. No actual provider state, cloud costs, production performance or battery changes have been measured for this branch.
+- Provider contract charges, API access and account mappings must be confirmed independently.
+- Tests cover owner scope, bounded diagnostics, comparison reuse, cache-only MCP reads, disabled provider access, malformed or oversized responses, refresh rate limits, and stale cache.

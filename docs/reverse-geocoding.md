@@ -1,4 +1,4 @@
-# Reverse geocoding (v1.4 C3)
+# Reverse geocoding
 
 Reverse geocoding is an explicit owner action on a previously stored, authorized location record. It requires verified Pro/Enterprise entitlement, confirmation of data transfer to nRF Cloud, a reserved request unit, and the provider credential in a Worker secret. The initial setting is disabled.
 
@@ -8,7 +8,7 @@ No map load, pagination, SSR, polling or panning may trigger an address lookup. 
 
 Official reference: [GetAddressDataFromCoordinates](https://docs.nrfcloud.com/api/location/get-address-data-from-coordinates).
 
-On 2026-12-20 the owner enabled C2C and configured the token as Worker secrets. One explicit real lookup completed successfully; three prior unsuccessful or ambiguous attempts remain uncertain in the usage ledger. Derived address display is transient pending retention/redistribution verification.
+Before enabling provider access, confirm the applicable plan, data-transfer conditions, retention, and redistribution terms for your deployment. Keep credentials in Worker secrets and leave the feature disabled until those checks are complete.
 
 ## Japanese address lookup
 

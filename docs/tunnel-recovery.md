@@ -16,4 +16,4 @@ The evaluator requires same-device, same-boot GNSS anchors, known observation ti
 
 ## Validation
 
-Synthetic API fixtures cover accepted paths, ambiguity, turn restrictions, incomplete coverage and unresolved inputs. These tests do not establish real-world route accuracy. Before relying on estimates, compare repeated clear-sky, urban-obstruction and known-tunnel routes against a reference, including outage length, lateral error, uncertainty, false tunnel classifications and reacquisition. No tunnel route or recovery accuracy has been measured with this device. Keep all inferred paths visibly separate from recorded locations.
+Synthetic API fixtures cover accepted paths, ambiguity, turn restrictions, incomplete coverage and unresolved inputs. These tests do not establish real-world route accuracy. Before relying on estimates, compare repeated clear-sky, urban-obstruction and known-tunnel routes against a reference, including outage length, lateral error, uncertainty, false tunnel classifications and reacquisition. Keep all inferred paths visibly separate from recorded locations.

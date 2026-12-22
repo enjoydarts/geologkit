@@ -1,6 +1,6 @@
 # nRF Cloud usage and budget controls
 
-Budget scope is the provider organization and billing period. An owner-managed GeoLogKit project maps to that scope. USD values are represented internally as integer microdollars. A versioned rate card is retained with each reservation and usage attempt so later prices do not alter earlier estimates.
+Budget scope is the provider organization and billing period. USD values are represented internally as integer microdollars. A versioned rate card is retained with each reservation and usage attempt so later prices do not alter earlier estimates.
 
 | Meter                          | Free planning cap (month/day) | Pro suggested cap (month/day) |
 | ------------------------------ | ----------------------------: | ----------------------------: |
@@ -8,7 +8,7 @@ Budget scope is the provider organization and billing period. An owner-managed G
 | A-GNSS/P-GNSS                  |                      200 / 10 |                      300 / 10 |
 | Reverse geocoding              |                      Disabled |                      100 / 10 |
 
-Free's combined plan cap is 1,200 location requests out of the currently published 1,500 allowance. Pro's proposed $5 budget has been approved as a warning threshold by the current owner; the owner explicitly accepts eligible service usage beyond this estimate and the suggested request counts. Preserve room for device management fees, monthly minimum, other meters and external use. The 15-minute ground-fix cooldown applies to both profiles. Onomondo trial traffic, low-battery protection and the underlying cellular quota remain independent constraints.
+The table contains configurable planning values, not provider entitlements or guaranteed prices. Verify current plan allowances, fees, other meters and external usage against the provider account before enabling requests. The 15-minute ground-fix cooldown applies to both profiles. Trial traffic, low-battery protection and the underlying cellular quota remain independent constraints.
 
 ## Reservation and outcomes
 
@@ -28,4 +28,4 @@ The legacy nRF Cloud `GET /v1/account/usage` endpoint is deprecated and has no r
 
 ## Email alerts
 
-The owner opted into email at 100% of the designated monetary or request planning limit. Deduplicate notification delivery by organization, billing period, meter and threshold. Usage-based monetary warnings have a distinct notification key so that a previous reservation-based warning cannot suppress a later usage-based warning. The production sender uses a dedicated Email Sending subdomain with verified delivery addresses; recipient configuration is stored outside source control. The test message was accepted for delivery on 2026-12-19. A provider timeout remains an uncertain delivery and must not trigger uncontrolled duplicate notifications. No coordinates or credentials appear in alert emails.
+Configure email alerts at the thresholds appropriate for your deployment. Deduplicate notification delivery by organization, billing period, meter and threshold. Usage-based monetary warnings have a distinct notification key so that a previous reservation-based warning cannot suppress a later usage-based warning. Keep sender credentials and recipient configuration outside source control. A provider timeout is an uncertain delivery and must not trigger uncontrolled duplicate notifications. No coordinates or credentials should appear in alert emails.

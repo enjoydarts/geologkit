@@ -1,9 +1,9 @@
 # Secure FOTA groundwork
 
-The module is behind a disabled-by-default build gate. The current generated
-image uses tracked NCS/board signing keys; until unique production boot keys
-and a tested boot self-test/confirmation path are present, FOTA must fail
-closed. No image has been published or offered by this code.
+The module is behind a disabled-by-default build gate. Development builds use
+NCS/board development signing keys. Enable FOTA only after establishing a unique
+trusted production boot chain and validating boot self-test, confirmation and
+rollback behavior on the target hardware.
 
 ## Offer service contract
 
@@ -125,10 +125,10 @@ a durable floor, preventing a lower version from being accepted later.
   PSA implementation from the NCS-pinned Mbed TLS source. This test checks
   raw `X || Y` configuration keys converted to the SEC1 uncompressed point
   required by PSA and raw `r || s` signatures. Run `make -C firmware
-  test-fota-psa` with NCS v3.2.0 sources available and host CMake on PATH
-  (or pass `CMAKE=/path/to/cmake`). The host software backend passed the
-  positive vector, modified messages and signatures, and invalid-key cases.
-  Target hardware PSA integration remains to be verified before enablement.
+test-fota-psa` with NCS v3.2.0 sources available and host CMake on PATH
+  (or pass `CMAKE=/path/to/cmake`). Validate the positive vector, modified
+  messages and signatures, and invalid-key cases. Target hardware PSA
+  integration must be independently verified before enablement.
 
 Use `thingy91x_nrf9151_ns_secure_fota.overlay` alongside the normal production
 overlay so Zephyr Settings/NVS uses the reserved external `settings_storage`
@@ -136,4 +136,4 @@ partition. The default internal `storage_partition` overlaps the application
 region in this layout. `app_secure_fota.conf` is a template with API host and
 release key blank and boot-chain audit disabled. The signing preflight script
 requires explicit audit acknowledgement and rejects tracked development keys.
-An isolated NCS 3.2.0 sysbuild using ephemeral test-only keys linked the gated FOTA profile (165,072 / 227,992 bytes of RAM). Hardware signature verification, rollback and power-loss recovery remain unverified. A trusted production boot chain and independent production release key are required before enabling FOTA on a device.
+Hardware signature verification, rollback and power-loss recovery must be validated with the intended hardware and trusted boot chain. Use an independent release key and never distribute development keys as production signing keys.

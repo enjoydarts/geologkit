@@ -25,10 +25,10 @@ After verifying the public source checksum and boundary polygon, build a graph u
 .geologkit-osm/venv/bin/python scripts/osm/build-route-graph.py \
   .geologkit-osm/Tokyo.osm.pbf \
   --bbox 139.82,35.60,139.87,35.63 --mode road_vehicle \
-  --dataset-id tokyo-bay-east-20261212 \
+  --dataset-id tokyo-bay-demo \
   --source-uri https://download.bbbike.org/osm/bbbike/Tokyo/Tokyo.osm.pbf \
   --coverage-confirmed \
-  --output .geologkit-osm/graphs/tokyo-bay-east-20261212.json
+  --output .geologkit-osm/graphs/tokyo-bay-demo.json
 ```
 
 The importer rejects graphs above 2,000 nodes, 5,000 edges or 512 KiB of JSON. Split large public areas into smaller extents where appropriate. For large PBF extracts a disk-backed pyosmium location index may be selected with `--index`, e.g. `sparse_file_array,.geologkit-osm/node-cache.data`. Each invocation emits the exact graph JSON and an accompanying `.manifest.json`. The source and graph are SHA-256 hashed. Source snapshot coverage and graph completeness are distinct from evidence that a vehicle traveled a particular route.
@@ -42,15 +42,11 @@ python3 -m unittest discover -s scripts/osm -p 'test_*.py'
 
 The catalog tool verifies every graph before writing the immutable graph objects under `roads/osm/v1/<dataset_id>/<graph_sha256>.json` and the `roads/osm/v1/catalog.json` pointer. Merge previously prepared manifests before regenerating the catalog; changing the active catalog never removes stored historical graphs.
 
-## Production publish
+## Publish datasets to your own R2 bucket
 
-Upload each immutable graph to the existing private R2 bucket. Use `cf cli search "upload R2 object"`, `cf schema r2 objects put`, and `cf r2 objects put --help` for the installed CLI. For each object, first use `--dry-run`, then upload it, download it and verify the SHA-256 and byte length. Only after all graphs are verified, publish the catalog in the same order. Avoid updating the catalog with a stale or incomplete manifest. The API checks the stored graph bytes, provenance, mode and coverage on every use; it leaves the gap unresolved if the catalog is unavailable or fails validation.
+Upload each immutable graph to the private R2 bucket configured for your deployment. Use `cf cli search "upload R2 object"`, `cf schema r2 objects put`, and `cf r2 objects put --help` for the installed CLI. For each object, first use `--dry-run`, then upload it, download it and verify the SHA-256 and byte length. Only after all graphs are verified, publish the catalog in the same order. Avoid updating the catalog with a stale or incomplete manifest. The API checks the stored graph bytes, provenance, mode and coverage on every use; it leaves the gap unresolved if the catalog is unavailable or fails validation.
 
 The current implementation deliberately loads bounded graphs. A nationwide PBF source is not automatically nationwide route coverage; each published coverage region must fit the graph and search limits. List the actual active datasets in the route-recovery UI and preserve explicit unresolved/ambiguous outcomes.
-
-The first production catalog was published on 2026-12-20 with the BBBike snapshot dated 2026-12-12. Tokyo Bay East coverage includes 1,374 nodes and 2,607 directed edges; the 358,954-byte graph and catalog were read back from R2 and matched exactly. A local API test using this real public graph and a synthetic gap passed. That initial publication covered a limited region.
-
-Two more Tokyo regional graphs, one road-vehicle graph (1,588 nodes, 3,392 directed edges) and one walking graph (1,238 nodes, 2,684 directed edges), were published on 2026-12-20. Each immutable graph and the revised three-entry catalog were downloaded again and matched byte-for-byte.
 
 ## Spatial catalogues for wider coverage
 
@@ -60,9 +56,9 @@ The national importer indexes the source once using an on-disk node-location ind
 
 ```sh
 .geologkit-osm/venv/bin/python scripts/osm/stage-national.py \
-  .geologkit-osm/japan-261218.osm.pbf \
+  .geologkit-osm/japan-YYMMDD.osm.pbf \
   --database .geologkit-osm/japan-spatial.sqlite \
-  --source-uri https://download.geofabrik.de/asia/japan-261218.osm.pbf \
+  --source-uri https://download.geofabrik.de/asia/japan-YYMMDD.osm.pbf \
   --index sparse_file_array,.geologkit-osm/japan-nodes.idx
 .geologkit-osm/venv/bin/python scripts/osm/build-spatial-graphs.py \
   --database .geologkit-osm/japan-spatial.sqlite \
@@ -71,16 +67,12 @@ The national importer indexes the source once using an on-disk node-location ind
 python3 scripts/osm/pack-spatial-graphs.py .geologkit-osm/r2-national/manifests \
   .geologkit-osm/r2-national .geologkit-osm/r2-packed-national
 python3 scripts/osm/publish-packed-graphs.py .geologkit-osm/r2-packed-national \
-  --bucket geologkit-prod-exports --jobs 4
+  --bucket YOUR_PRIVATE_EXPORT_BUCKET --jobs 4
 ```
 
 Confirm the publisher checksum and matching extract boundary before staging. The local index may be restarted with the same source bytes; region builds keep completed grid-cell progress. The packer validates raw graph checksums and compresses each graph and cell catalogue into independent gzip members within content-addressed packs of at most 32 MiB. The API retrieves the required members with R2 byte-range requests, validates their lengths and raw SHA-256 hashes, and bounds decompression. The publisher validates all referenced packs, checks every raw graph and catalogue, uses `cf` dry-run for each mutation, reads back immutable packs, and only then updates regional pointers. Run one publisher at a time per target dataset.
 
-To update the nationwide index, download a new dated Geofabrik extract and its matching boundary, verify the source checksum, and use distinct output directories for the new snapshot. Publish only after the build and validation steps complete. Previously published immutable objects remain available. The monthly batch below automates this process.
-
-On 2026-12-20, the spatial pipeline indexed the public Tokyo extract (279,069 eligible ways and 1,645 restrictions). It emitted two bounded Tokyo Bay East graphs spanning two spatial cells; all four objects were added to the private production R2 and read back byte-for-byte.
-
-The first national publication completed on 2026-12-20 using the checksum-verified Geofabrik Japan PBF dated 2026-12-18. It generated 336,688 bounded vehicle and walking graphs over 79,748 indexed cells in 354 regions. Six minimum-size oversized subregions were excluded. All 291 graph packs, 354 catalogue packs and 354 regional pointers were verified by R2 readback; the published objects total approximately 10.04 GB. The local refresh baseline records the source checksums and publication timestamp.
+To update the nationwide index, download a new dated Geofabrik extract and its matching boundary, verify the source checksum, and use distinct output directories for the new snapshot. Publish only after the build and validation steps complete. Previously published immutable objects remain available.
 
 ## Local railway geometry prototype
 
@@ -102,25 +94,8 @@ python3 -m unittest scripts/osm/test_build_rail_geometry.py
 
 If the extract header lacks a replication timestamp, supply its verified snapshot version with `--version`. This prototype produces line geometry for later proximity and alignment analysis. Presence near a railway alone does not establish rail travel, and the file contains no device telemetry.
 
-## Monthly national refresh
+## Refresh datasets
 
-Run the batch on a host with about 100 GB of free disk space and the pinned `osmium==4.3.0` dependency installed in `.geologkit-osm/venv`. It selects the newest dated Japan extract with a checksum on Geofabrik's public index, resumes its download, verifies the MD5 before indexing, calculates the SHA-256 for provenance, builds and packs the snapshot, and publishes with the `cf` dry-run and read-back checks above. Regional pointers are written only after every immutable object passes validation. The batch takes a lock to prevent overlapping runs and records the source hashes after successful publication, so subsequent runs skip unchanged data. Each completed phase is checkpointed. Failed snapshots remain available for diagnosis. Successful runs retain the dated source and compressed packs locally and remove the generated raw graph and spatial-index working files from their own snapshot directory.
+Repeat the staged import and publication when a new verified source snapshot is available. Preserve the original public source checksums, use separate working directories and publish immutable graph objects before their pointers. A national index can require substantial disk space, download bandwidth and R2 storage. Test a small regional dataset first and estimate costs for your deployment.
 
-Schedule this command monthly on the machine that holds the source index and working disk:
-
-```sh
-python3 scripts/osm/refresh-national.py --check
-python3 scripts/osm/refresh-national.py
-```
-
-The user-level macOS `launchd` job `com.geologkit.osm-refresh` runs at 03:00 on the first day of each month in the host's timezone. Register it on the build host after checking that the `cf` credentials work without an interactive prompt.
-
-```sh
-python3 scripts/osm/write-refresh-launchagent.py /tmp/com.geologkit.osm-refresh.plist
-mkdir -p ~/Library/LaunchAgents
-install -m 600 /tmp/com.geologkit.osm-refresh.plist ~/Library/LaunchAgents/com.geologkit.osm-refresh.plist
-launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.geologkit.osm-refresh.plist
-launchctl print "gui/$(id -u)/com.geologkit.osm-refresh"
-```
-
-The machine must be logged in and connected for the build and upload. macOS runs a missed calendar event after waking from sleep. Logs and per-snapshot status are stored in `.geologkit-osm/refresh/`. The Worker continues serving the current R2 index while the next snapshot is being built.
+The repository also contains a maintainer-oriented scheduled refresh helper. It must be adapted to your own paths, account and destination bucket before use. For portable self-hosting, prefer the explicit stage, build, pack and publish commands above with your own reviewed configuration.

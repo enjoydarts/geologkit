@@ -1,10 +1,10 @@
 # Sensor calibration and checks
 
-No calibration coefficients or orientation transform have been applied to production telemetry. The optional USB workflow below collects real six-face, axis-rotation, and magnetic-sweep measurements; it emits an accelerometer candidate as `valid_unapplied` only when all six stable faces form three opposed axis pairs. It does not persist coefficients or produce a heading. BME680 returned status `ok` over USB, but was not compared with a reference instrument. Do not present raw sensor values as calibrated measurements.
+The telemetry implementation does not apply calibration coefficients or an orientation transform. The optional USB workflow below collects six-face, axis-rotation, and magnetic-sweep measurements. It emits an accelerometer candidate as `valid_unapplied` when all six stable faces form three opposed axis pairs. It does not persist coefficients or produce a heading. Validate BME680 readings against a reference instrument before treating them as calibrated measurements.
 
 ## Capture metadata
 
-Record board revision and mounting orientation, SDK revision, firmware commit, target/config, sensor status, requested and effective ODR, full scale, timestamp source, sample count, missed intervals, I/O errors, FIFO overflow, saturation, power source, duration, ambient temperature and reference instrument. Keep metadata out of the telemetry contract until separately approved. Do not turn absent measurements into zero.
+Record board revision and mounting orientation, SDK revision, firmware commit, target/config, sensor status, requested and effective ODR, full scale, timestamp source, sample count, missed intervals, I/O errors, FIFO overflow, saturation, power source, duration, ambient temperature and reference instrument. Keep experimental metadata in the capture results until a compatible telemetry contract is defined. Do not turn absent measurements into zero.
 
 ## Planned checks
 
