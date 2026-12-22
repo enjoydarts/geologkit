@@ -108,6 +108,10 @@ static atomic_t modem_ready;
 static atomic_t power_upload_interval = ATOMIC_INIT(UPLOAD_INTERVAL_SECONDS);
 static atomic_t battery_catchup_allowed;
 static atomic_t power_upload_allowed = ATOMIC_INIT(1);
+static atomic_t power_long_stationary;
+#if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
+static int64_t last_groundfix_uptime_ms;
+#endif
 static atomic_t usb_powered = ATOMIC_INIT(0);
 #if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS)
 static atomic_t agnss_provider_started;
@@ -368,13 +372,15 @@ static int fota_poll_and_download(const struct gl_provision_snapshot *provision)
 #endif
 
 void gl_autonomous_set_power_policy(uint32_t upload_interval_seconds, bool upload_allowed,
-                                    bool usb, bool allow_battery_catchup)
+                                    bool usb, bool allow_battery_catchup,
+                                    bool long_stationary)
 {
     if (upload_interval_seconds >= 60U && upload_interval_seconds <= 3600U)
         atomic_set(&power_upload_interval, (atomic_val_t)upload_interval_seconds);
     atomic_set(&power_upload_allowed, upload_allowed ? 1 : 0);
     atomic_set(&usb_powered, usb ? 1 : 0);
     atomic_set(&battery_catchup_allowed, allow_battery_catchup ? 1 : 0);
+    atomic_set(&power_long_stationary, long_stationary ? 1 : 0);
 }
 
 void gl_autonomous_note_gnss_result(bool valid)
@@ -973,6 +979,21 @@ static int reconcile_pending_cloud_attempt(const struct gl_provision_snapshot *p
 	return rc;
 }
 
+static bool groundfix_cooldown_active(const struct gl_cub_meter_state *meter,
+				      uint64_t utc_s, uint32_t local_cooldown_s)
+{
+	bool long_stationary = atomic_get(&power_long_stationary) != 0;
+	uint32_t cooldown_s = gl_cub_groundfix_cooldown_s(
+		meter && meter->grant_valid ? meter->grant.fallback_cooldown_s : 0U,
+		local_cooldown_s, long_stationary);
+	if (meter && meter->last_groundfix_utc_s && utc_s >= meter->last_groundfix_utc_s &&
+	    utc_s - meter->last_groundfix_utc_s < cooldown_s) return true;
+	if (long_stationary && last_groundfix_uptime_ms != 0 &&
+	    k_uptime_get() - last_groundfix_uptime_ms <
+	    (int64_t)GL_CUB_LONG_STATIONARY_COOLDOWN_S * 1000) return true;
+	return false;
+}
+
 static void try_groundfix(const struct gl_provision_snapshot *provision)
 {
     int64_t utc_ms;
@@ -986,15 +1007,16 @@ static void try_groundfix(const struct gl_provision_snapshot *provision)
         return;
     }
     if (!atomic_get(&gnss_needs_fallback) || !k_msgq_num_free_get(&groundfix_results)) return;
+    uint32_t local_cooldown_s = 0U;
 #if defined(CONFIG_GEOLOGKIT_STATUS_LED)
     struct gl_device_config local_config;
     gl_device_config_get(&local_config);
+    local_cooldown_s = local_config.fallback_cooldown_s;
     int64_t now_ms = k_uptime_get();
     if (device_config_fallback_ms && now_ms - device_config_fallback_ms <
         (int64_t)local_config.fallback_cooldown_s * 1000) return;
 #endif
-    if (meter && meter->last_groundfix_utc_s && utc_s >= meter->last_groundfix_utc_s &&
-        utc_s - meter->last_groundfix_utc_s < GL_CUB_FALLBACK_COOLDOWN_S) return;
+    if (groundfix_cooldown_active(meter, utc_s, local_cooldown_s)) return;
     if (!meter || !meter->grant_valid || utc_s >= meter->grant.expires_at_utc_s ||
         meter->total_reserved >= meter->grant.max_allocation) {
 		int rc = fetch_cloud_grant(provision, GL_CUB_METER_GROUNDFIX, "groundfix", utc_s);
@@ -1004,6 +1026,7 @@ static void try_groundfix(const struct gl_provision_snapshot *provision)
     }
     meter = gl_cloud_store_meter(GL_CUB_METER_GROUNDFIX);
     if (!meter || strcmp(meter->grant.device_id, provision->device_uuid)) return;
+    if (groundfix_cooldown_active(meter, utc_s, local_cooldown_s)) return;
     char attempt_id[GL_CUB_ATTEMPT_ID_MAX + 1];
     int rc = gl_cloud_store_reserve(GL_CUB_METER_GROUNDFIX, utc_s, attempt_id);
     if (rc) return;
@@ -1016,6 +1039,7 @@ static void try_groundfix(const struct gl_provision_snapshot *provision)
     if (rc == -EALREADY) { (void)gl_cloud_store_ack(GL_CUB_METER_GROUNDFIX, attempt_id); return; }
     if (rc) return;
     if (!gl_provision_is_started() || !atomic_get(&power_upload_allowed)) return;
+    last_groundfix_uptime_ms = k_uptime_get();
     gl_location fix;
     int fallback_rc = gl_location_fallback_request(&fix, attempt_id);
     if (fallback_rc == 0 || fallback_rc == -ENODATA || fallback_rc == -ETIMEDOUT)

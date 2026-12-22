@@ -98,8 +98,9 @@ static void set_schedule(gl_power_policy_result *r, const gl_power_policy_input 
 	if (strcmp(r->effective_mode, "stationary") == 0) {
 		r->gnss_interval_s = 600; r->environment_interval_s = 300; r->upload_interval_s = 900;
 	} else if (strcmp(r->effective_mode, "long_stationary") == 0) {
-		r->gnss_interval_s = 0; r->environment_interval_s = 300; r->upload_interval_s = 900;
-		r->gnss_allowed = false;
+		/* Keep a bounded GNSS observation window once per hour during an
+		 * extended stationary hold. Battery reserve can still override this. */
+		r->gnss_interval_s = 3600; r->environment_interval_s = 300; r->upload_interval_s = 900;
 	} else if (strcmp(r->effective_mode, "walking") == 0) {
 		r->gnss_interval_s = 20; r->environment_interval_s = 60; r->upload_interval_s = 300;
 	} else if (strcmp(r->effective_mode, "cycling") == 0) {

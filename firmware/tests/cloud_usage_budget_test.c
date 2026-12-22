@@ -29,6 +29,14 @@ static void install(struct gl_cloud_usage_budget *s, struct gl_cub_grant *g, uin
 
 int main(void)
 {
+	assert(gl_cub_groundfix_cooldown_s(0U, 0U, false) == GL_CUB_FALLBACK_COOLDOWN_S);
+	assert(gl_cub_groundfix_cooldown_s(60U, 0U, false) == GL_CUB_FALLBACK_COOLDOWN_S);
+	assert(gl_cub_groundfix_cooldown_s(1800U, 1200U, false) == 1800U);
+	assert(gl_cub_groundfix_cooldown_s(900U, 5400U, false) == 5400U);
+	assert(gl_cub_groundfix_cooldown_s(900U, 0U, true) ==
+	       GL_CUB_LONG_STATIONARY_COOLDOWN_S);
+	assert(gl_cub_groundfix_cooldown_s(7200U, 0U, true) == 7200U);
+
 	struct gl_cloud_usage_budget s, restored;
 	char attempt[GL_CUB_ATTEMPT_ID_MAX + 1U];
 	uint8_t encoded[GL_CUB_SERIALIZED_SIZE];

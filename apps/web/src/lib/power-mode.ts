@@ -2,7 +2,7 @@ export const powerModeLabel = (mode: string | null | undefined) =>
   ({
     normal_moving: '通常移動',
     stationary: '静止中',
-    long_stationary: '長時間静止（GNSS休止）',
+    long_stationary: '長時間静止',
     walking: '徒歩（推定）',
     cycling: '自転車（推定）',
     vehicle: '自動車・バイク（推定）',

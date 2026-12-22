@@ -19,7 +19,8 @@ int gl_autonomous_time_sync_gnss(uint64_t utc_ms);
 void gl_autonomous_queue_health(gl_health *health);
 /* The optional power policy can suspend new uplinks while preserving the queue. */
 void gl_autonomous_set_power_policy(uint32_t upload_interval_seconds, bool upload_allowed,
-                                    bool usb_powered, bool allow_battery_catchup);
+                                    bool usb_powered, bool allow_battery_catchup,
+                                    bool long_stationary);
 /* Feed the latest GNSS observation into the optional ground-fix decision. */
 void gl_autonomous_note_gnss_result(bool valid);
 bool gl_autonomous_take_groundfix(gl_location *location);

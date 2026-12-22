@@ -6,7 +6,7 @@ Adaptive power behavior is an opt-in firmware capability. The normal schedule ta
 | ------------------ | ----------: | -----------------: | ------------: |
 | `normal_moving`    |        30 s |               60 s |         300 s |
 | `stationary`       |       600 s |              300 s |         900 s |
-| `long_stationary`  |        Held |              300 s |         900 s |
+| `long_stationary`  |      3600 s |              300 s |         900 s |
 | `walking`          |        20 s |               60 s |         300 s |
 | `cycling`          |        10 s |               60 s |         120 s |
 | `vehicle`          |         5 s |               30 s |          60 s |
@@ -16,7 +16,9 @@ Adaptive power behavior is an opt-in firmware capability. The normal schedule ta
 | `usb_power`        |         5 s |               30 s |          60 s |
 | `critical_reserve` |        Held |            Minimal |          Held |
 
-With automatic mode enabled on battery power, valid quiet accelerometer windows can permit stationary entry when activity interrupt capability is available. Confirmed quiet over a longer interval can select long-stationary behavior, which pauses GNSS until fresh movement or loss of required motion evidence. Movement classes use recent GNSS speed observations with hysteresis: walking below 2.5 m/s, cycling below 8 m/s, and faster travel as vehicle. Brief low or missing speed may retain a committed vehicle cadence for up to 90 seconds when supporting speed and motion evidence remain fresh. These are sampling categories, not verified transport modes.
+With automatic mode enabled on battery power, valid quiet accelerometer windows can permit stationary entry when activity interrupt capability is available. Confirmed quiet over a longer interval can select long-stationary behavior, targeting a GNSS acquisition about once per hour with a maximum acquisition window of 120 seconds. Ground Fix fallback requests in this mode have a minimum cooldown of one hour and remain subject to cloud budget and other cooldown limits. Environmental sampling and uploads target 300 and 900 seconds respectively. Movement resumes the moving schedule. Earlier firmware may report GNSS held in this mode; use the device-reported interval to determine its effective schedule.
+
+Movement classes use recent GNSS speed observations with hysteresis: walking below 2.5 m/s, cycling below 8 m/s, and faster travel as vehicle. Brief low or missing speed may retain a committed vehicle cadence for up to 90 seconds when supporting speed and motion evidence remain fresh. These are sampling categories, not verified transport modes.
 
 Activity, USB or manual settings, incomplete or stale motion evidence, and battery protection can override automatic scheduling. Manual modes retain their configured schedules. Critical reserve suspends new uploads and preserves the existing queue; an in-flight bounded HTTPS request may finish before radio deactivation. A GNSS interval is not a promise of a position fix.
 

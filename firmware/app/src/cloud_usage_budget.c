@@ -30,6 +30,20 @@ static bool same_grant(const struct gl_cub_grant *a, const struct gl_cub_grant *
 	       a->fallback_cooldown_s == b->fallback_cooldown_s && a->warn_only == b->warn_only;
 }
 
+uint32_t gl_cub_groundfix_cooldown_s(uint32_t grant_cooldown_s,
+				     uint32_t local_cooldown_s,
+				     bool long_stationary)
+{
+	uint32_t cooldown_s = grant_cooldown_s == 0U ?
+		GL_CUB_FALLBACK_COOLDOWN_S : grant_cooldown_s;
+	if (cooldown_s < GL_CUB_FALLBACK_COOLDOWN_S)
+		cooldown_s = GL_CUB_FALLBACK_COOLDOWN_S;
+	if (local_cooldown_s > cooldown_s) cooldown_s = local_cooldown_s;
+	if (long_stationary && cooldown_s < GL_CUB_LONG_STATIONARY_COOLDOWN_S)
+		cooldown_s = GL_CUB_LONG_STATIONARY_COOLDOWN_S;
+	return cooldown_s;
+}
+
 int gl_cub_init(struct gl_cloud_usage_budget *s, const char *device_id,
 		const char *period_id)
 {

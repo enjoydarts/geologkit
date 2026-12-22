@@ -14,6 +14,7 @@
 #define GL_CUB_ATTEMPT_ID_MAX 80U
 #define GL_CUB_MAX_GRANT_TTL_S UINT64_C(86400)
 #define GL_CUB_FALLBACK_COOLDOWN_S UINT32_C(900)
+#define GL_CUB_LONG_STATIONARY_COOLDOWN_S UINT32_C(3600)
 #define GL_CUB_SERIALIZED_SIZE 1400U
 #define GL_CUB_METER_COUNT 4U
 
@@ -57,6 +58,12 @@ struct gl_cloud_usage_budget {
 	uint32_t magic;
 	struct gl_cub_meter_state meters[GL_CUB_METER_COUNT];
 };
+
+/* Effective Ground Fix UTC cooldown. Zero grant cooldown selects the minimum;
+ * local and long-stationary policies can only lengthen it. */
+uint32_t gl_cub_groundfix_cooldown_s(uint32_t grant_cooldown_s,
+				     uint32_t local_cooldown_s,
+				     bool long_stationary);
 
 /* Initialize an empty state. Call decode() instead when restoring persisted state. */
 int gl_cub_init(struct gl_cloud_usage_budget *state, const char *device_id,

@@ -73,7 +73,9 @@ static void test_vehicle_hold_precedence(void)
 	input.quiet_duration_s = 1800;
 	input.monotonic_ms = 3000;
 	assert(gl_power_policy_update(&state, &input, &result) == 0);
-	assert(strcmp(result.effective_mode, "long_stationary") == 0 && !result.gnss_allowed);
+	assert(strcmp(result.effective_mode, "long_stationary") == 0 && result.gnss_allowed &&
+	       result.gnss_interval_s == 3600 && result.environment_interval_s == 300 &&
+	       result.upload_interval_s == 900);
 	input.stationary_quiet_confirmed = false;
 	input.motion_state = GL_POWER_MOTION_MOVING;
 	input.monotonic_ms = 4000;
@@ -205,10 +207,31 @@ int main(void)
 	       result.gnss_interval_s == 420);
 	motion_input.quiet_duration_s = 2400;
 	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
-	assert(strcmp(result.effective_mode, "long_stationary") == 0 && !result.gnss_allowed &&
-	       result.environment_interval_s == 300 && result.upload_interval_s == 900);
-	motion_input.quiet_duration_s = 60;
+	assert(strcmp(result.effective_mode, "long_stationary") == 0 && result.gnss_allowed &&
+	       result.gnss_interval_s == 3600 && result.environment_interval_s == 300 &&
+	       result.upload_interval_s == 900);
+	/* Critical reserve keeps precedence over the hourly long-stationary fix.
+	 * After battery recovery, fresh movement returns to normal cadence. */
+	motion_input.soc_pct = 4.0;
+	for (unsigned i = 0; i < 3; ++i)
+		assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "critical_reserve") == 0 &&
+	       !result.gnss_allowed && !result.upload_allowed);
+	motion_input.soc_pct = 10.0;
+	for (unsigned i = 0; i < 3; ++i)
+		assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "low_power") == 0 && result.gnss_allowed &&
+	       result.gnss_interval_s == 3600);
+	motion_input.soc_pct = 15.0;
+	for (unsigned i = 0; i < 3; ++i)
+		assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
 	motion_input.stationary_quiet_confirmed = false;
+	motion_input.motion_state = GL_POWER_MOTION_MOVING;
+	motion_input.monotonic_ms += 1000;
+	assert(gl_power_policy_update(&state, &motion_input, &result) == 0);
+	assert(strcmp(result.effective_mode, "normal_moving") == 0 && result.gnss_allowed &&
+	       result.gnss_interval_s == 30);
+	motion_input.quiet_duration_s = 60;
 	/* A successful, scheduled GNSS stop can hold stationary cadence only while
 	 * quiet motion is fresh and an activity IRQ can wake the sensor. */
 	motion_input.controlled_stationary_sleep = true;
