@@ -135,6 +135,37 @@ describe('owner cloud budget notifications', () => {
     expect(usage.daily).not.toHaveBeenCalled();
   });
 
+  it('allows a genuine usage-based budget alert after a legacy reservation-based claim', async () => {
+    const db = fakeDb();
+    const email = fakeEmail();
+    const env = {
+      ...db,
+      ...email,
+      ALERT_FROM: 'alerts@example.test',
+      ALERT_TO: 'owner@example.test',
+    };
+    const prefix = ['owner-1', 'private-org-scope', periodStart, periodEnd].join('|');
+    db.claims.add(`${prefix}|budget_usd|100`);
+    usage.daily.mockResolvedValue({ ok: true, records: [] });
+    const warningOverview = { ...verifiedOverview, enforcement: 'warn_only', meters: [] };
+    usage.overview.mockResolvedValueOnce({ ...warningOverview, estimate: { remaining_usd: 3.01 } });
+    expect(
+      (await notifyOwnerCloudBudget(env, 'owner-1', now)).filter((row) => row.status === 'sent'),
+    ).toHaveLength(0);
+    usage.overview.mockResolvedValue({ ...warningOverview, estimate: { remaining_usd: -0.5 } });
+    expect(
+      (await notifyOwnerCloudBudget(env, 'owner-1', now)).filter((row) => row.status === 'sent'),
+    ).toHaveLength(1);
+    expect(
+      (await notifyOwnerCloudBudget(env, 'owner-1', now)).filter(
+        (row) => row.status === 'duplicate',
+      ),
+    ).toHaveLength(1);
+    expect(email.messages).toHaveLength(1);
+    expect(email.messages[0].text).toContain('推定利用額: $5.50 USD');
+    expect(db.claims.has(`${prefix}|budget_usage_usd|100`)).toBe(true);
+  });
+
   it('skips unknown and invalid plans, and isolates query failures', async () => {
     const db = fakeDb();
     const email = fakeEmail();

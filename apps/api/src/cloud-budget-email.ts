@@ -109,19 +109,22 @@ function emailContent(alert: CloudBudgetThreshold) {
   const pct = alert.thresholdPct;
   const status = pct >= 100 ? '到達または超過しました' : `約${pct}%に達しました`;
   const period = `${date(alert.periodStartMs)} – ${date(alert.periodEndMs)}`;
+  const usageBased = alert.meterKey === 'budget_usage_usd';
   const heading =
     alert.kind === 'count'
       ? `nRF Cloudの${alert.meterKey}利用数が${status}`
-      : `nRF Cloudの利用予算が${status}`;
+      : `nRF Cloudの${usageBased ? '推定利用額' : '予約を含む予算判定額'}が月間予算の${pct}%に${pct >= 100 ? '到達または超過しました' : '達しました'}`;
   const subject = `GeoLogKit: ${alert.kind === 'count' ? 'nRF Cloud利用枠' : 'nRF Cloud利用予算'}が${pct}%に到達`;
   const detail =
     alert.kind === 'count'
       ? `使用数: ${alert.count.toLocaleString('ja-JP')} ${alert.unit} / 上限: ${alert.cap.toLocaleString('ja-JP')} ${alert.unit}`
-      : `予算判定額: ${money(alert.amountMicroUsd)} / 月間予算: ${money(alert.budgetMicroUsd)}`;
+      : `${usageBased ? '推定利用額' : '予算判定額'}: ${money(alert.amountMicroUsd)} / 月間予算: ${money(alert.budgetMicroUsd)}`;
   const disclaimer =
     alert.kind === 'count'
       ? 'この利用数はGeoLogKitの予算判定用集計で、provider側の確定利用数とは異なる場合があります。'
-      : 'この金額はGeoLogKitの予算判定用集計です。nRF Cloudの確定請求額とは異なる場合があります。';
+      : usageBased
+        ? '記録されたリクエストと料金表に基づく見積額です。nRF Cloudの確定請求額とは異なる場合があります。'
+        : '端末向け利用枠の予約額を含むGeoLogKitの予算判定額です。nRF Cloudの確定請求額とは異なる場合があります。';
   const text = [
     `${heading}。`,
     `対象期間: ${period} (UTC)`,

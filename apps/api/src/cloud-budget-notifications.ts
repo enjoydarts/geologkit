@@ -68,8 +68,9 @@ export async function notifyOwnerCloudBudget(
 
     const budgetMicroUsd = microUsd(plan.budget_usd);
     const remainingMicroUsd = signedMicroUsd(overview.estimate?.remaining_usd);
+    const warningOnly = overview.enforcement === 'warn_only';
     if (budgetMicroUsd !== null && budgetMicroUsd > 0 && remainingMicroUsd !== null) {
-      const projectedMicroUsd = Math.max(0, budgetMicroUsd - remainingMicroUsd);
+      const budgetAmountMicroUsd = Math.max(0, budgetMicroUsd - remainingMicroUsd);
       for (const thresholdPct of THRESHOLDS) {
         results.push(
           await sendCloudBudgetThresholdEmail(
@@ -79,9 +80,10 @@ export async function notifyOwnerCloudBudget(
               orgScope,
               periodStartMs,
               periodEndMs,
-              meterKey: 'budget_usd',
+              // Usage-based warnings need their own claim so earlier reservation warnings cannot suppress them.
+              meterKey: warningOnly ? 'budget_usage_usd' : 'budget_usd',
               thresholdPct,
-              amountMicroUsd: projectedMicroUsd,
+              amountMicroUsd: budgetAmountMicroUsd,
               budgetMicroUsd,
             },
             now,

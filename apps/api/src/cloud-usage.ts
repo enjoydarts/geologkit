@@ -725,19 +725,20 @@ export async function getNrfCloudUsageOverview(db: CloudDb, ownerId: string, now
       : Math.max(0, (settings.period_end_ms - settings.period_start_ms) / 86400000);
   const forecast =
     elapsedDays >= 7 && periodDays > elapsedDays
-      ? minCost + activeCost + Math.round((variableEstimate * periodDays) / elapsedDays)
+      ? Math.max(minCost, activeCost + Math.round((variableEstimate * periodDays) / elapsedDays))
       : null;
   const blocked = settingDto.blocked_reason;
   const alerts: string[] = [];
   if (blocked) alerts.push(blocked);
   if (!settingDto.rates_confirmed) alerts.push('rate_card_unconfirmed');
-  const projected = Math.max(
+  const reservationProjected = Math.max(
     estimated,
     activeCost + Math.max(reserved + uncertain + settled, attemptsEstimate),
   );
+  const budgetAmount = settings?.enforcement === 'warn_only' ? estimated : reservationProjected;
   if (budget > 0) {
     for (const threshold of [50, 80, 95, 100])
-      if (projected * 100 >= budget * threshold) alerts.push(`budget_${threshold}_percent`);
+      if (budgetAmount * 100 >= budget * threshold) alerts.push(`budget_${threshold}_percent`);
   }
   return {
     plan: {
@@ -755,7 +756,7 @@ export async function getNrfCloudUsageOverview(db: CloudDb, ownerId: string, now
       minimum_usd: settingDto.rates_confirmed ? usd(minCost) : null,
       reserved_usd: settingDto.rates_confirmed ? usd(reserved) : null,
       uncertain_usd: settingDto.rates_confirmed ? usd(uncertain) : null,
-      remaining_usd: settingDto.rates_confirmed ? usd(budget - projected) : null,
+      remaining_usd: settingDto.rates_confirmed ? usd(budget - budgetAmount) : null,
       actual_usd: null,
       forecast_usd: !settingDto.rates_confirmed || forecast === null ? null : usd(forecast),
     },

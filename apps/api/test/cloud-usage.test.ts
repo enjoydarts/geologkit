@@ -266,6 +266,119 @@ describe('nRF Cloud usage controls', () => {
     }
   });
 
+  it('bases warning-only budgets on recorded attempts despite expired grant reservations', async () => {
+    const { sqlite, db } = dbFixture();
+    try {
+      const now = Date.UTC(2026, 11, 19, 12);
+      const day = 86_400_000;
+      const input = {
+        plan: 'pro',
+        period_start_ms: Date.UTC(2026, 11, 1),
+        period_end_ms: Date.UTC(2027, 0, 1),
+        org_scope: 'org',
+        project_ref: 'project',
+        policy_version: 1,
+        rate_card_version: 1,
+        rates_confirmed: true,
+        budget_usd: 5,
+        enforcement: 'warn_only',
+        overage_consent: true,
+        c2c_enabled: false,
+        c2c_consent: false,
+      };
+      expect((await updateNrfCloudSettings(db, 'owner', input, 0, now)).ok).toBe(true);
+      const first = await issueNrfCloudGrant(db, 'owner', 'device', 'groundfix', now);
+      const second = await issueNrfCloudGrant(db, 'owner', 'device', 'groundfix', now + day);
+      const third = await issueNrfCloudGrant(db, 'owner', 'device', 'groundfix', now + 2 * day);
+      if (!first.ok || !second.ok || !third.ok) throw new Error('grant missing');
+      const request = {
+        grant_id: third.grant.grant_id,
+        meter: 'groundfix',
+        request_id: 'ground-1',
+      };
+      expect(
+        await reserveNrfCloudAttempt(
+          db,
+          'owner',
+          'device',
+          { ...request, result: 'reserved' },
+          now + 2 * day + 1,
+        ),
+      ).toMatchObject({ ok: true });
+      expect(
+        await reserveNrfCloudAttempt(
+          db,
+          'owner',
+          'device',
+          { ...request, result: 'uncertain' },
+          now + 2 * day + 2,
+        ),
+      ).toMatchObject({ ok: true });
+
+      const overview = await getNrfCloudUsageOverview(db, 'owner', now + 3 * day);
+      expect(overview.estimate.reserved_usd).toBeGreaterThan(5);
+      expect(overview.estimate).toMatchObject({
+        estimated_usd: 1.99,
+        uncertain_usd: 0.002,
+        remaining_usd: 3.01,
+        forecast_usd: 1.99,
+      });
+      expect(overview.alerts).not.toContain('budget_100_percent');
+      expect(overview.meters.find((m) => m.key === 'wifi_cell_request')).toMatchObject({
+        attempted: 1,
+        uncertain: 1,
+      });
+
+      expect(
+        (
+          await updateNrfCloudSettings(
+            db,
+            'owner',
+            { ...input, enforcement: 'hard_stop', overage_consent: false },
+            1,
+            now + 3 * day,
+          )
+        ).ok,
+      ).toBe(true);
+      const hardStop = await getNrfCloudUsageOverview(db, 'owner', now + 3 * day);
+      expect(hardStop.estimate.remaining_usd).toBeLessThan(0);
+      expect(hardStop.alerts).toContain('budget_100_percent');
+
+      // Use a higher fixture-only rate to exercise a real usage-based budget crossing.
+      sqlite.exec(
+        "UPDATE nrf_cloud_rate_cards SET rate_micro_usd=5000000 WHERE meter_key='agnss_pgnss_request'",
+      );
+      expect((await updateNrfCloudSettings(db, 'owner', input, 2, now + 3 * day)).ok).toBe(true);
+      const assistance = await issueNrfCloudGrant(
+        db,
+        'owner',
+        'device',
+        'agnss_pgnss',
+        now + 3 * day,
+      );
+      if (!assistance.ok) throw new Error('grant missing');
+      expect(
+        await reserveNrfCloudAttempt(
+          db,
+          'owner',
+          'device',
+          {
+            grant_id: assistance.grant.grant_id,
+            meter: 'agnss_pgnss',
+            request_id: 'assist-1',
+            result: 'reserved',
+          },
+          now + 3 * day + 1,
+        ),
+      ).toMatchObject({ ok: true });
+      const exceeded = await getNrfCloudUsageOverview(db, 'owner', now + 3 * day + 2);
+      expect(exceeded.estimate).toMatchObject({ estimated_usd: 5.102, remaining_usd: -0.102 });
+      expect(exceeded.alerts).toContain('budget_100_percent');
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('limits ground-fix frequency while allowing distinct assistance requests within their quota', async () => {
     const { sqlite, db } = dbFixture();
     try {

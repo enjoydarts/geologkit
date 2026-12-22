@@ -5,6 +5,7 @@
   const estimate = $derived(overview?.estimate);
   const meters = $derived(overview?.meters ?? []);
   const alerts = $derived(overview?.alerts ?? []);
+  const usageBasedBudget = $derived(plan?.enforcement === 'warn_only');
   const records = $derived(data.daily?.records ?? []);
   const planNames: Record<string, string> = {
     unknown: '未確認',
@@ -24,18 +25,18 @@
     report: 'レポート',
     active_device_month: '有効デバイス',
   };
-  const alertNames: Record<string, string> = {
+  const alertNames: Record<string, string> = $derived({
     plan_unknown: '契約プランを確認してください',
     period_invalid: '請求期間が確認できません',
     confirmation_expired: '契約確認が古くなっています。Billingで再確認してください',
     org_scope_unknown: '組織・プロジェクトを確認してください',
     rate_card_unconfirmed: '料金表は未確認のため、金額を見積として表示できません',
     overage_consent_required: '予算超過ポリシーの同意が必要です',
-    budget_50_percent: '予算の50%に到達',
-    budget_80_percent: '予算の80%に到達',
-    budget_95_percent: '予算の95%に到達',
-    budget_100_percent: '予算の100%に到達または超過',
-  };
+    budget_50_percent: `${usageBasedBudget ? '推定利用額' : '予約を含む予算判定額'}が予算の50%に到達`,
+    budget_80_percent: `${usageBasedBudget ? '推定利用額' : '予約を含む予算判定額'}が予算の80%に到達`,
+    budget_95_percent: `${usageBasedBudget ? '推定利用額' : '予約を含む予算判定額'}が予算の95%に到達`,
+    budget_100_percent: `${usageBasedBudget ? '推定利用額' : '予約を含む予算判定額'}が予算に到達または超過`,
+  });
   const formatMoney = (value: unknown) =>
     typeof value === 'number' && Number.isFinite(value)
       ? new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value)
@@ -205,7 +206,7 @@
 
   {#if estimateKnown && !usageKnown}
     <p class="usage-method-note">
-      推定額はGeoLogKitの記録・予約・未確定分から算出しています。nRF
+      推定額はGeoLogKitが記録したリクエストと料金表から算出しています。端末向けに確保した予約枠は別集計です。nRF
       Cloud側の請求利用量と確定請求額はまだ照合されていません。
     </p>
   {/if}
@@ -306,7 +307,7 @@
 
   <section class="panel usage-budget" aria-label="予算状態">
     <div class="panel-head">
-      <h3>予算と予約</h3>
+      <h3>予算と利用枠</h3>
     </div>
     <dl>
       <div>
@@ -314,21 +315,23 @@
         <dd>{formatMoney(plan?.budget_usd)}</dd>
       </div>
       <div>
-        <dt>残り予算</dt>
+        <dt>{usageBasedBudget ? '推定利用額ベースの残り' : '予約を含む残り予算'}</dt>
         <dd>{formatMoney(estimate?.remaining_usd)}</dd>
       </div>
       <div>
-        <dt>予約済み</dt>
+        <dt>利用枠の予約額（期限切れを含む）</dt>
         <dd>{formatMoney(estimate?.reserved_usd)}</dd>
       </div>
       <div>
-        <dt>不確定分</dt>
+        <dt>結果未確定のリクエスト額</dt>
         <dd>{formatMoney(estimate?.uncertain_usd)}</dd>
       </div>
     </dl>
     <p>
-      表示する金額は契約・料金表の確認状態に依存します。GeoLogKitの予算設定はnRF
-      Cloudの契約や請求額を変更せず、請求の上限も保証しません。
+      {usageBasedBudget
+        ? '予算は記録されたリクエスト、デバイス料金、最低料金から算出した推定利用額で判定します。'
+        : '予算の停止判定では、端末向けの予約枠も考慮します。'}
+      表示する金額は契約・料金表の確認状態に依存します。GeoLogKitの予算設定はnRF Cloudの契約や請求額を変更せず、請求の上限も保証しません。
     </p>
   </section>
 
