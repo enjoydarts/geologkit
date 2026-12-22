@@ -72,24 +72,26 @@
   </article>
 </div>
 <section class="panel">
-  <label>
-    端末<select
-      value={data.deviceId ?? ''}
-      onchange={(event) =>
-        (location.href = `?device=${encodeURIComponent(event.currentTarget.value)}`)}
-    >
-      {#each data.devices as device}<option value={device.id}>{device.name}</option>{/each}
-    </select>
-  </label>
-  <label>
-    このページのプロファイル <select bind:value={profile}>
-      <option value="all">すべて</option><option value="soracom_air_jp">SORACOM</option><option
-        value="onomondo_trial"
+  <div class="network-filters">
+    <label>
+      端末<select
+        value={data.deviceId ?? ''}
+        onchange={(event) =>
+          (location.href = `?device=${encodeURIComponent(event.currentTarget.value)}`)}
       >
-        Onomondo trial
-      </option><option value="onomondo_production">Onomondo production</option>
-    </select>
-  </label>
+        {#each data.devices as device}<option value={device.id}>{device.name}</option>{/each}
+      </select>
+    </label>
+    <label>
+      このページのプロファイル <select bind:value={profile}>
+        <option value="all">すべて</option><option value="soracom_air_jp">SORACOM</option><option
+          value="onomondo_trial"
+        >
+          Onomondo trial
+        </option><option value="onomondo_production">Onomondo production</option>
+      </select>
+    </label>
+  </div>
   <p class="muted">
     RSRP/RSRQ/SNRは取得できた測定値だけを表示します。通信量は端末推定値であり、事業者の計量と異なる場合があります。
   </p>
@@ -171,8 +173,32 @@
 </section>
 
 <style>
+  .network-filters {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+  .network-filters label {
+    display: grid;
+    min-width: 0;
+    gap: 6px;
+  }
+  .network-filters select {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .metrics .small-value {
+    overflow-wrap: anywhere;
+  }
+  .table-wrap {
+    max-width: 100%;
+    overscroll-behavior-x: contain;
+  }
   .pagination {
     display: flex;
+    min-width: 0;
     justify-content: space-between;
     align-items: center;
     gap: 12px;

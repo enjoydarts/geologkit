@@ -112,6 +112,11 @@
   .login form label {
     display: grid;
     gap: 8px;
+    min-width: 0;
+  }
+  .login input {
+    width: 100%;
+    min-width: 0;
   }
   .login form {
     gap: 16px;

@@ -302,7 +302,13 @@
   .device-state div {
     display: flex;
     justify-content: space-between;
+    align-items: flex-start;
+    flex-wrap: wrap;
     gap: 12px;
+  }
+  .device-state div > :last-child {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .device-state span,
   .audit small {
@@ -318,5 +324,23 @@
   }
   .audit h4 {
     margin: 0;
+  }
+  .firmware-panel,
+  .device-state,
+  .audit {
+    min-width: 0;
+  }
+  @media (max-width: 420px) {
+    .firmware-panel {
+      gap: 12px;
+    }
+    .device-state div {
+      flex-direction: column;
+      gap: 2px;
+    }
+    .firmware-panel textarea {
+      min-width: 0;
+      max-width: 100%;
+    }
   }
 </style>

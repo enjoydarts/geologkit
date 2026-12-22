@@ -88,6 +88,7 @@ try {
   await page.goto(
     `http://127.0.0.1:4178/mcp/authorize?request_id=${requestId}&name=Synthetic%20MCP&scope=geologkit%3Alocation`,
   );
+  await page.waitForLoadState('networkidle');
   await page.getByText('Synthetic MCP client').waitFor();
   await page.getByRole('checkbox', { name: /正確な座標/ }).check();
   await page.getByRole('button', { name: '許可する' }).click();
@@ -98,6 +99,7 @@ try {
   console.log('MCP consent browser flow passed');
   expireNext = true;
   await page.goto(`http://127.0.0.1:4178/mcp/authorize?request_id=${requestId}`);
+  await page.waitForLoadState('networkidle');
   await page.getByRole('button', { name: '許可する' }).click();
   await page.getByRole('alert').filter({ hasText: '認可要求が期限切れ' }).waitFor();
   console.log('MCP consent expired intent feedback passed');

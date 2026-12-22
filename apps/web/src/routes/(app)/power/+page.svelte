@@ -648,10 +648,12 @@
     cursor: pointer;
   }
   .power-history {
+    min-width: 0;
     margin-bottom: 16px;
   }
   .period-tabs {
     display: flex;
+    flex-wrap: wrap;
     gap: 4px;
     padding: 3px;
     border: 1px solid var(--glk-border);
@@ -674,6 +676,7 @@
   }
   .power-charts {
     display: grid;
+    min-width: 0;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 12px;
   }
@@ -689,6 +692,7 @@
     height: 220px;
   }
   .mode-history {
+    min-width: 0;
     margin-top: 18px;
     padding-top: 14px;
     border-top: 1px solid var(--glk-border);
@@ -705,10 +709,12 @@
   .mode-timeline {
     display: grid;
     grid-auto-flow: column;
-    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-columns: minmax(3px, 1fr);
     height: 58px;
     margin-top: 12px;
-    overflow: hidden;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-inline: contain;
     border-radius: 7px;
     background: var(--glk-sunken);
     border: 1px solid var(--glk-border);
@@ -844,6 +850,7 @@
   }
   .power-detail-grid {
     display: grid;
+    min-width: 0;
     grid-template-columns: minmax(0, 1.2fr) minmax(320px, 0.8fr);
     align-items: start;
     gap: 16px;
@@ -852,8 +859,10 @@
     min-width: 0;
   }
   .table-scroll {
+    max-width: 100%;
     max-height: 360px;
     overflow: auto;
+    overscroll-behavior: contain;
   }
   table {
     width: 100%;
@@ -882,6 +891,7 @@
     grid-template-columns: minmax(130px, 0.8fr) minmax(120px, 1fr) minmax(100px, 1fr);
     gap: 8px;
     align-items: center;
+    min-width: 0;
     padding: 8px 0;
     border-bottom: 1px solid var(--glk-border);
   }
@@ -893,6 +903,7 @@
   }
   .simulator {
     display: grid;
+    min-width: 0;
     gap: 12px;
     margin-top: 16px;
   }
@@ -971,6 +982,9 @@
     }
     .period-tabs button {
       padding: 0 8px;
+    }
+    .selected-mode-detail {
+      align-items: flex-start;
     }
   }
   @media (max-width: 380px) {

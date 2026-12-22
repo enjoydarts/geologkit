@@ -50,7 +50,16 @@
     let chart: import('echarts').ECharts | undefined;
     let cancelled = false;
     let observer: MutationObserver | undefined;
-    const resize = () => chart?.resize();
+    const resize = () => {
+      if (!chart) return;
+      chart.resize();
+      chart.setOption({
+        grid: {
+          left: host.clientWidth <= 360 ? 42 : 54,
+          right: host.clientWidth <= 360 ? 10 : 20,
+        },
+      });
+    };
     const formatTime = (value: number) =>
       new Date(value).toLocaleString('ja-JP', {
         month: 'numeric',
@@ -85,8 +94,8 @@
             },
           },
           grid: {
-            left: 54,
-            right: 20,
+            left: host.clientWidth <= 360 ? 42 : 54,
+            right: host.clientWidth <= 360 ? 10 : 20,
             top: seriesList.length > 1 ? 46 : 24,
             bottom: 42,
             containLabel: true,
@@ -240,28 +249,37 @@
 <style>
   .chart {
     width: 100%;
+    max-width: 100%;
     min-width: 0;
     height: 260px;
     color: var(--glk-text, #142e2b);
   }
   .chart-data {
     margin-top: 4px;
+    min-width: 0;
+    max-width: 100%;
     color: var(--glk-muted, #526760);
     font: 400 12px/18px var(--glk-font, sans-serif);
   }
   .chart-data summary {
     width: fit-content;
+    max-width: 100%;
     min-height: 36px;
     display: flex;
     align-items: center;
     cursor: pointer;
   }
   .table-scroll {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
     max-height: 280px;
     overflow: auto;
+    overscroll-behavior: contain;
   }
   table {
     width: 100%;
+    min-width: max-content;
     border-collapse: collapse;
     color: var(--glk-text, #142e2b);
     font: 400 13px/20px var(--glk-font, sans-serif);

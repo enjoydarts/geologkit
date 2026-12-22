@@ -177,7 +177,7 @@ try {
     0,
     'SIM panel moved off device details',
   );
-  await page.getByRole('link', { name: 'SIM通信量' }).click();
+  await page.locator('main').getByRole('link', { name: 'SIM通信量' }).click();
   await page.waitForURL(/\/sim-usage\?device=synthetic-logger$/);
   const devices = await page.locator('#device-select option').allTextContents();
   assert.deepEqual(devices, ['Synthetic logger', 'Synthetic logger 2']);

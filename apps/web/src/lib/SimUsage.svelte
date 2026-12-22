@@ -562,7 +562,7 @@
   .usage-hero strong {
     font-size: clamp(1.5rem, 4vw, 2.1rem);
     display: inline-block;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .usage-hero .muted:first-child {
     display: block;
@@ -708,6 +708,7 @@
   }
   .daily-row span {
     overflow-wrap: anywhere;
+    min-width: 0;
   }
   .daily-row span:not(:first-child) small {
     display: none;
@@ -722,6 +723,10 @@
     .usage-metrics {
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 0.9rem;
+    }
+    .usage-metrics > div {
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
     .usage-hero {
       align-items: start;
@@ -747,6 +752,17 @@
     }
     .usage-hero strong {
       font-size: 1.55rem;
+    }
+  }
+  @media (max-width: 359px) {
+    .usage-metrics {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .daily-row {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .daily-row span:first-child {
+      grid-column: auto;
     }
   }
 </style>

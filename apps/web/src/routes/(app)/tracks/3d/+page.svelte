@@ -48,21 +48,44 @@
 
 <style>
   .filter {
+    min-width: 0;
     padding: 16px;
     margin-bottom: 16px;
   }
   form {
     display: flex;
+    min-width: 0;
+    width: 100%;
     gap: 12px;
     flex-wrap: wrap;
     align-items: flex-end;
   }
+  .filter > form,
+  .filter > p {
+    flex: 1 1 100%;
+  }
   label {
     display: grid;
+    flex: 1 1 150px;
+    min-width: 0;
     gap: 4px;
   }
   input,
   select {
-    min-width: 100px;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  form button {
+    flex: 0 0 auto;
+  }
+  @media (max-width: 420px) {
+    .filter {
+      padding: 12px;
+    }
+    form {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 </style>

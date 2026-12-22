@@ -400,6 +400,8 @@
     gap: 16px;
     padding-bottom: 18px;
     border-bottom: 1px solid var(--glk-border);
+    min-width: 0;
+    flex-wrap: wrap;
   }
   .integration-heading h3,
   .form-heading h3 {
@@ -448,6 +450,7 @@
   .form-heading > span {
     color: var(--glk-muted);
     font-size: 12px;
+    overflow-wrap: anywhere;
   }
   .form-grid {
     display: grid;
@@ -551,6 +554,17 @@
     opacity: 0.55;
     cursor: not-allowed;
   }
+  .integration-panel,
+  .integration-form,
+  .form-grid > label {
+    min-width: 0;
+  }
+  .confirm-row span,
+  .integration-guidance,
+  .form-note {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
   @media (max-width: 600px) {
     dl,
     .form-grid {
@@ -562,6 +576,15 @@
     }
     .form-footer button {
       width: 100%;
+    }
+  }
+  @media (max-width: 359px) {
+    .integration-heading h3,
+    .form-heading h3 {
+      font-size: 20px;
+    }
+    .integration-guidance {
+      padding: 12px;
     }
   }
 </style>

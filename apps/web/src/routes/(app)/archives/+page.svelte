@@ -277,6 +277,7 @@
     display: grid;
     gap: 14px;
     margin-bottom: 18px;
+    min-width: 0;
   }
   .archive-note > p,
   .archive-footnote {
@@ -312,6 +313,7 @@
   }
   .archive-list code {
     overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .archive-status {
     padding: 12px;
@@ -320,6 +322,11 @@
   }
   .archive-error {
     color: var(--glk-danger, #a12222);
+  }
+  .archive-list li,
+  .archive-select label,
+  .segment-actions {
+    min-width: 0;
   }
   .archive-footnote {
     font-size: 13px;
@@ -331,6 +338,9 @@
     }
     .segment-head span {
       margin-left: 0;
+    }
+    .segment-actions > button {
+      flex: 1 1 9rem;
     }
   }
 </style>

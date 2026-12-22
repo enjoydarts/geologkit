@@ -439,6 +439,8 @@
   .period-control {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
+    min-width: 0;
     gap: 12px;
     margin-bottom: 10px;
     color: var(--glk-muted);
@@ -461,12 +463,16 @@
   }
   .secondary-charts {
     display: grid;
+    min-width: 0;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 18px;
     margin-top: 12px;
   }
   .secondary-charts h4 {
     margin: 8px 0;
+  }
+  .secondary-charts > div {
+    min-width: 0;
   }
   .time-counts {
     display: flex;
@@ -513,6 +519,7 @@
   }
   .motion-grid {
     display: grid;
+    min-width: 0;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 16px;
     margin-bottom: 16px;
@@ -525,7 +532,12 @@
   }
   .motion-state {
     display: grid;
+    min-width: 0;
     gap: 8px;
+  }
+  .motion-state p,
+  .motion-state small {
+    overflow-wrap: anywhere;
   }
   .motion-state strong {
     font-size: 28px;
@@ -572,6 +584,7 @@
   }
   .motion-events li {
     display: grid;
+    min-width: 0;
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 6px 16px;
     padding: 16px 0;
@@ -590,18 +603,22 @@
   }
   @media (max-width: 900px) {
     .motion-sensors {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
   @media (max-width: 600px) {
     .motion-grid {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
     .secondary-charts {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
     .motion-events li {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .period-control small {
+      flex: 1 1 100%;
+      margin-left: 0;
     }
   }
 </style>

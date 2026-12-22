@@ -354,6 +354,10 @@
     gap: 12px;
     margin: 12px 0;
   }
+  .comparison-periods,
+  .comparison-periods > * {
+    min-width: 0;
+  }
   .comparison-period {
     display: grid;
     grid-template-columns: minmax(120px, 1fr) repeat(2, minmax(180px, 1fr)) auto;
@@ -366,6 +370,15 @@
   .comparison-table td {
     min-width: 185px;
   }
+  .table-wrap {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+  }
+  .comparison-table {
+    min-width: max-content;
+  }
   details {
     margin-top: 24px;
     padding-top: 16px;
@@ -376,10 +389,16 @@
     font-weight: 600;
     margin-bottom: 12px;
   }
-  @media (max-width: 760px) {
+  @media (max-width: 850px) {
     .comparison-period {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
       gap: 4px;
+    }
+    .comparison-table th:first-child {
+      min-width: 170px;
+    }
+    .comparison-table td {
+      min-width: 160px;
     }
   }
 </style>

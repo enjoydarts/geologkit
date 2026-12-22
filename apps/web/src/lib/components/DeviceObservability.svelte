@@ -222,6 +222,7 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: 1rem;
+    flex-wrap: wrap;
   }
   .observability-header h3 {
     margin: 0 0 0.35rem;
@@ -234,13 +235,15 @@
   }
   .diag-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
     gap: 0.9rem;
     margin: 1rem 0;
   }
   .diag-grid div {
     display: grid;
     gap: 0.25rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .diag-grid span {
     font-size: 0.85rem;
@@ -254,5 +257,17 @@
   }
   h4 {
     margin: 1rem 0 0.5rem;
+  }
+  .observability,
+  .observability-header > div {
+    min-width: 0;
+  }
+  @media (max-width: 420px) {
+    .observability-header > button {
+      width: 100%;
+    }
+    .diag-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 </style>

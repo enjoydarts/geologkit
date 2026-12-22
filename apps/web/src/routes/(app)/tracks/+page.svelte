@@ -260,6 +260,11 @@
     display: grid;
     gap: 14px;
     margin-top: 18px;
+    min-width: 0;
+  }
+  .recovery-panel > *,
+  .recovery-panel form > * {
+    min-width: 0;
   }
   .recovery-panel > p,
   .recovery-panel form > p {
@@ -270,10 +275,19 @@
     display: grid;
     gap: 14px;
   }
+  .recovery-panel form > label {
+    display: grid;
+    gap: 6px;
+  }
+  .recovery-panel form select {
+    width: 100%;
+    max-width: 100%;
+  }
   .dataset-attribution {
     overflow-wrap: anywhere;
   }
   .globe-link {
+    flex: 0 0 auto;
     padding: 9px 12px;
     border: 1px solid var(--glk-border);
     border-radius: var(--glk-radius-sm);
@@ -297,5 +311,10 @@
   }
   .recovery-error {
     color: var(--glk-danger, #a12222) !important;
+  }
+  @media (max-width: 480px) {
+    .estimated-toggle {
+      padding: 10px;
+    }
   }
 </style>

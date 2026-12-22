@@ -59,7 +59,8 @@
   .consent {
     max-width: 40rem;
     margin: 2rem auto;
-    padding: 1.5rem;
+    padding: clamp(0.875rem, 4vw, 1.5rem);
+    min-width: 0;
   }
   dt {
     font-weight: 600;
@@ -68,11 +69,34 @@
   dd {
     margin-left: 0;
     overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .actions {
     display: flex;
     gap: 0.75rem;
     flex-wrap: wrap;
     margin-top: 1.5rem;
+  }
+  .consent form,
+  .consent label {
+    min-width: 0;
+  }
+  .consent label {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.65rem;
+  }
+  .consent label input {
+    flex: 0 0 auto;
+    margin-top: 0.25rem;
+  }
+  @media (max-width: 420px) {
+    .consent {
+      margin: 1rem 0;
+    }
+    .actions {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 </style>

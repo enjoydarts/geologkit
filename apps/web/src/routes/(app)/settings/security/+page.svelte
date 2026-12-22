@@ -135,7 +135,7 @@
   .credential-row {
     display: flex;
     justify-content: space-between;
-    align-items: center;
+    align-items: flex-start;
     gap: 16px;
     padding: 14px 0;
     border-bottom: 1px solid var(--glk-border);
@@ -143,8 +143,20 @@
   .credential-row div {
     display: grid;
     gap: 6px;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .credential-row small {
     color: var(--glk-muted);
+  }
+  @media (max-width: 420px) {
+    .credential-row {
+      flex-direction: column;
+      gap: 10px;
+    }
+    .credential-row button,
+    .passkey-panel form > button {
+      width: 100%;
+    }
   }
 </style>

@@ -15,12 +15,11 @@
   box-sizing: border-box;
 }
 html {
-  min-width: 320px;
   background: var(--glk-bg);
 }
 body {
   margin: 0;
-  min-width: 320px;
+  min-width: 0;
   min-height: 100vh;
   background: var(--glk-bg);
   color: var(--glk-text);
@@ -32,6 +31,7 @@ input,
 select,
 textarea {
   font: inherit;
+  max-width: 100%;
 }
 button,
 a,
@@ -212,6 +212,7 @@ a {
 
 main {
   width: min(calc(100% - var(--glk-sidebar)), var(--glk-content-max));
+  min-width: 0;
   min-height: 100vh;
   margin-left: var(--glk-sidebar);
   padding: 24px 32px 40px;
@@ -233,6 +234,11 @@ h1 {
   font-weight: 650;
   letter-spacing: -0.02em;
 }
+h1,
+h2,
+h3 {
+  overflow-wrap: anywhere;
+}
 h2 {
   margin: 3px 0;
   font-size: 25px;
@@ -253,6 +259,7 @@ p {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
 }
 .theme-toggle,
 .icon-button,
@@ -295,6 +302,11 @@ p {
   align-items: end;
   gap: 16px;
   margin: 24px 0 16px;
+}
+.intro > *,
+.panel-head > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .metrics {
   display: grid;
@@ -484,6 +496,8 @@ p {
   color: var(--glk-text);
   font-weight: 500;
   text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .privacy-note {
   margin-top: 12px;
@@ -522,6 +536,7 @@ p {
 }
 .table-wrap {
   max-width: 100%;
+  min-width: 0;
   overflow: auto;
 }
 table {
@@ -557,6 +572,7 @@ td {
 }
 .export-form label {
   display: grid;
+  min-width: 0;
   gap: 7px;
   color: var(--glk-muted);
   font-size: 13px;
@@ -638,6 +654,8 @@ input.outline {
   align-items: center;
   gap: 8px;
   font-size: 14px;
+  min-width: 0;
+  max-width: 100%;
 }
 .metric-label {
   color: var(--glk-muted);
@@ -753,14 +771,16 @@ input.outline {
     z-index: 30;
     width: 100%;
     height: 56px;
-    padding: 0 16px;
+    padding: 0 max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left));
     flex-direction: row;
     justify-content: space-between;
+    gap: 12px;
     border-right: 0;
     border-bottom: 1px solid var(--glk-border);
   }
   .brand {
     min-height: 44px;
+    flex: none;
   }
   .brand-wordmark {
     display: none;
@@ -769,10 +789,21 @@ input.outline {
     width: 40px;
     height: 40px;
   }
-  .device-chip,
   .side-nav,
   .side-bottom {
     display: none;
+  }
+  .device-chip {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    padding: 0 10px;
+    max-width: 320px;
+  }
+  .device-chip select {
+    min-height: 44px;
+    font-size: 16px;
+    text-overflow: ellipsis;
   }
   main {
     width: 100%;
@@ -784,6 +815,16 @@ input.outline {
     min-height: 44px;
     margin-bottom: 20px;
     padding-bottom: 12px;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+  .page-header h1 {
+    flex: 1 1 140px;
+    min-width: 0;
+  }
+  .header-right {
+    flex-wrap: wrap;
+    margin-left: auto;
   }
   h1 {
     font-size: 20px;
@@ -840,7 +881,13 @@ input.outline {
     position: absolute;
     right: 8px;
     bottom: calc(100% + 8px);
-    min-width: 190px;
+    width: min(260px, calc(100vw - 24px));
+    max-height: calc(100vh - 84px);
+    max-height: calc(
+      100dvh - 84px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)
+    );
+    overflow-y: auto;
+    overscroll-behavior: contain;
     display: grid;
     padding: 6px;
     background: var(--glk-surface);
@@ -860,6 +907,7 @@ input.outline {
     border-radius: var(--glk-radius-sm);
     text-decoration: none;
     text-align: left;
+    overflow-wrap: anywhere;
   }
   .mobile-more-menu a:hover,
   .mobile-more-menu button:hover {
@@ -899,6 +947,22 @@ input.outline {
   }
   .panel {
     padding: 14px;
+  }
+  .panel-head {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .filter label {
+    flex-wrap: wrap;
+  }
+  .filter label > input,
+  .filter label > select {
+    max-width: 100%;
+  }
+  input:not([type='checkbox']):not([type='radio']),
+  select,
+  textarea {
+    font-size: 16px;
   }
 }
 @media (max-width: 359px) {

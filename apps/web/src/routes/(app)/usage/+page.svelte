@@ -432,6 +432,23 @@
     gap: 24px;
     min-width: 0;
   }
+  .usage-section,
+  .usage-budget,
+  .invoice-panel,
+  .invoice-breakdown {
+    min-width: 0;
+  }
+  .usage-section .table-wrap {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+  }
+  .usage-context > span,
+  .usage-context strong {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
   .invoice-panel {
     display: grid;
     gap: 16px;
@@ -468,6 +485,9 @@
     gap: 12px;
     padding: 12px 0;
     border-bottom: 1px solid var(--glk-border);
+  }
+  .invoice-meter-row > * {
+    min-width: 0;
   }
   .invoice-form .invoice-confirm {
     display: flex;
@@ -606,6 +626,19 @@
   @media (max-width: 359px) {
     .usage-overview {
       grid-template-columns: 1fr;
+    }
+    .invoice-breakdown {
+      padding: 10px;
+    }
+    .invoice-meter-row {
+      gap: 8px;
+    }
+    .usage-actions {
+      width: 100%;
+    }
+    .usage-billing-link {
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
   }
 </style>

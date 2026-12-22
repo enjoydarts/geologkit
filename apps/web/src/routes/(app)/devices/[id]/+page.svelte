@@ -882,4 +882,39 @@
   .legacy-budget .status-row + .status-row {
     margin-top: 8px;
   }
+  .status-row {
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .status-row > span,
+  .status-row > b {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .led-settings,
+  .high-accuracy-setting,
+  .legacy-budget,
+  .adaptive-schedule {
+    min-width: 0;
+  }
+  @media (max-width: 420px) {
+    .led-options {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 10px;
+    }
+    .led-choice,
+    .automatic-setting,
+    .adaptive-schedule,
+    .high-accuracy-setting {
+      padding: 12px;
+    }
+    .status-row {
+      align-items: flex-start;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .status-row > b {
+      text-align: left;
+    }
+  }
 </style>

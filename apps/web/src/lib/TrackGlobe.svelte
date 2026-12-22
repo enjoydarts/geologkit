@@ -676,6 +676,7 @@
   .globe-page {
     display: grid;
     gap: 14px;
+    min-width: 0;
   }
   header,
   .row,
@@ -685,6 +686,7 @@
     align-items: center;
     gap: 12px;
     flex-wrap: wrap;
+    min-width: 0;
   }
   header,
   .row {
@@ -695,8 +697,19 @@
   }
   .controls label {
     display: flex;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
     gap: 6px;
     align-items: center;
+  }
+  .controls select {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .controls input[type='checkbox'] {
+    flex: 0 0 auto;
+    width: auto;
   }
   .map-wrap {
     position: relative;
@@ -732,7 +745,8 @@
     left: 12px;
     top: 12px;
     margin: 0;
-    max-width: 85%;
+    max-width: min(85%, calc(100% - 24px));
+    overflow-wrap: anywhere;
     background: var(--glk-surface);
     color: var(--glk-text);
     padding: 8px;
@@ -748,9 +762,13 @@
   .missing {
     color: #888;
   }
+  .legend > * {
+    min-width: 0;
+  }
   .timeline {
     display: grid;
     gap: 8px;
+    min-width: 0;
     padding: 16px;
   }
   .timeline p {
@@ -769,10 +787,19 @@
     color: var(--glk-muted);
     font-size: 0.82rem;
     line-height: 1.6;
+    overflow-wrap: anywhere;
   }
   @media (max-width: 640px) {
     .map-wrap {
-      min-height: 70vh;
+      min-height: min(70vh, 560px);
+    }
+    .controls,
+    .legend {
+      gap: 8px;
+    }
+    .row > span {
+      flex: 1 1 100%;
+      overflow-wrap: anywhere;
     }
   }
 </style>

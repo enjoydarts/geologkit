@@ -128,6 +128,8 @@
           <a
             class:active={page.url.pathname.startsWith('/devices/')}
             aria-current={page.url.pathname.startsWith('/devices/') ? 'page' : undefined}
+            aria-label="端末設定"
+            data-short="端"
             href={path(`/devices/${selected.id}`)}
           >
             端末設定
@@ -184,6 +186,7 @@
           class:active={page.url.pathname === item.href}
           aria-current={page.url.pathname === item.href ? 'page' : undefined}
           href={path(item.href)}
+          onclick={() => (moreOpen = false)}
         >
           {item.label}
         </a>
@@ -192,9 +195,20 @@
         <summary aria-label="その他のメニュー">その他</summary>
         <div class="mobile-more-menu">
           {#each links.slice(3) as item (item.href)}
-            <a href={path(item.href)}>{item.label}</a>
+            <a
+              href={path(item.href)}
+              aria-current={page.url.pathname === item.href ? 'page' : undefined}
+              onclick={() => (moreOpen = false)}
+            >
+              {item.label}
+            </a>
           {/each}
-          {#if selected}<a href={path(`/devices/${selected.id}`)}>端末設定</a>{/if}
+          {#if selected}<a
+              href={path(`/devices/${selected.id}`)}
+              onclick={() => (moreOpen = false)}
+            >
+              端末設定
+            </a>{/if}
           <button type="button" onclick={toggleTheme}>
             テーマ: {theme === 'dark' ? 'Dark' : 'Light'}
           </button>

@@ -37,6 +37,9 @@
   .chart-grid {
     align-items: start;
   }
+  .chart-grid > .panel {
+    min-width: 0;
+  }
   @media (max-width: 700px) {
     .chart-grid {
       grid-template-columns: 1fr;
