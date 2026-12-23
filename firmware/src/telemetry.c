@@ -85,12 +85,19 @@ static bool valid_location(const gl_location *location)
 {
     static const char *const methods[] = { "gnss", "wifi", "cell", "groundfix", "none" };
     static const char *const statuses[] = { "ok", "no_fix", "timeout", "error" };
+    static const char *const cloud_methods[] = { "wifi", "cell", "groundfix" };
+    static const char *const fulfilled_with[] = { "wifi", "scell", "mcell" };
     if (!location) return true;
     if (!one_of(location->method, methods, sizeof methods / sizeof methods[0]) ||
         !one_of(location->status, statuses, sizeof statuses / sizeof statuses[0])) return false;
     if (strcmp(location->status, "ok") == 0 &&
         (!in_range(location->latitude, -90, 90) || !in_range(location->longitude, -180, 180))) return false;
     static const char *const datums[] = { "ellipsoid", "orthometric", "unknown" };
+    if (location->fulfilled_with &&
+        (strcmp(location->status, "ok") != 0 ||
+         !one_of(location->method, cloud_methods, sizeof cloud_methods / sizeof cloud_methods[0]) ||
+         !one_of(location->fulfilled_with, fulfilled_with,
+                 sizeof fulfilled_with / sizeof fulfilled_with[0]))) return false;
     return (!location->has_accuracy || in_range(location->accuracy_m, 0, 1000000000)) &&
            (!location->has_altitude || (strcmp(location->status, "ok") == 0 &&
              in_range(location->altitude_m, -100000, 100000) &&
@@ -195,7 +202,12 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
     if (location) {
         record_begin(&writer, encoder, time, next++, "location");
         bool fixed = strcmp(location->status, "ok") == 0;
-        append(&writer, "\"method\":\"%s\",\"status\":\"%s\",\"lat\":", location->method, location->status);
+        append(&writer, "\"method\":\"%s\",\"status\":\"%s\",", location->method, location->status);
+        if (location->fulfilled_with) {
+            /* validated against a fixed set above */
+            append(&writer, "\"fulfilled_with\":\"%s\",", location->fulfilled_with);
+        }
+        append(&writer, "\"lat\":");
         number(&writer, location->latitude, fixed, 7);
         append(&writer, ",\"lon\":");
         number(&writer, location->longitude, fixed, 7);

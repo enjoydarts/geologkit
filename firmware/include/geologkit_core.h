@@ -51,6 +51,7 @@ typedef struct {
     const char *altitude_datum;
     const char *method;
     const char *status;
+    const char *fulfilled_with; /* Optional nRF Cloud ground fix result type. */
 } gl_location;
 typedef struct {
     uint64_t window_start_monotonic_ms;

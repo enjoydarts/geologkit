@@ -265,7 +265,61 @@ const api = createServer((req, res) => {
         sim_usage_days: [],
       })),
     };
-  else if (p === '/api/usage/nrf-cloud')
+  else if (p.endsWith('/location-usage')) {
+    const from = Number(url.searchParams.get('from') ?? now - 7 * 86400000);
+    const to = Number(url.searchParams.get('to') ?? now);
+    const firstDay = Math.floor(from / 86400000) * 86400000;
+    const lastDay = Math.floor((to - 1) / 86400000) * 86400000;
+    const days = Array.from(
+      { length: Math.min(7, (lastDay - firstDay) / 86400000 + 1) },
+      (_, i) => lastDay - i * 86400000,
+    );
+    const methods = [
+      { key: 'gnss', records: 23, successful: 21, accuracy_count: 21, average_accuracy_m: 6.4 },
+      { key: 'wifi', records: 7, successful: 7, accuracy_count: 7, average_accuracy_m: 29.2 },
+      { key: 'scell', records: 3, successful: 3, accuracy_count: 3, average_accuracy_m: 120 },
+      { key: 'mcell', records: 2, successful: 2, accuracy_count: 2, average_accuracy_m: 340 },
+      {
+        key: 'groundfix_unknown',
+        records: 4,
+        successful: 4,
+        accuracy_count: 4,
+        average_accuracy_m: 45,
+      },
+    ];
+    value = {
+      from,
+      to,
+      methods,
+      daily: methods.flatMap((method) =>
+        days.map((day_ms, index) => ({
+          day_ms,
+          key: method.key,
+          successful:
+            Math.floor(method.successful / days.length) +
+            (index < method.successful % days.length ? 1 : 0),
+        })),
+      ),
+      cloud: {
+        groundfix: {
+          attempted: 8,
+          succeeded: 7,
+          uncertain: 1,
+          failed: 0,
+          pending: 0,
+          reconciled: 0,
+        },
+        agnss_pgnss: {
+          attempted: 10,
+          succeeded: 9,
+          uncertain: 0,
+          failed: 1,
+          pending: 0,
+          reconciled: 0,
+        },
+      },
+    };
+  } else if (p === '/api/usage/nrf-cloud')
     value = {
       plan,
       rates_confirmed: true,
@@ -443,6 +497,7 @@ try {
     ['/motion', 'モーション'],
     ['/network', 'ネットワーク'],
     ['/comparison', '測位比較'],
+    ['/location-usage?period=7d', '日別の成功件数'],
     ['/usage', 'メーター別利用量'],
     ['/sim-usage', 'SIM通信量'],
     ['/exports', 'エクスポート'],
@@ -516,13 +571,22 @@ try {
     }
     console.log(`Checked ${route}`);
   }
+  await page.goto(base + '/location-usage?device=' + device.id + '&period=7d');
+  await page.locator('.period a[aria-current="page"]').filter({ hasText: '7日' }).waitFor();
+  await page.getByRole('link', { name: '24時間' }).click();
+  await page.waitForURL(/period=24h/);
+  assert.match(page.url(), new RegExp(`device=${device.id}`), 'period selection preserves device');
+  await page.locator('.period a[aria-current="page"]').filter({ hasText: '24時間' }).waitFor();
   await page.setViewportSize({ width: 320, height: 440 });
   await page.goto(base);
+  await page.waitForLoadState('networkidle');
   await page.getByLabel('その他のメニュー').click();
   const more = page.locator('.mobile-more-menu');
   const menu = await more.boundingBox();
   assert.ok(menu && menu.y >= 0 && menu.y + menu.height <= 440, 'mobile menu stays in viewport');
-  await more.getByRole('link', { name: '端末設定' }).click();
+  const deviceSettingsLink = more.getByRole('link', { name: '端末設定' });
+  await deviceSettingsLink.scrollIntoViewIfNeeded();
+  await deviceSettingsLink.click();
   await page.getByText('端末情報', { exact: true }).first().waitFor();
   assert.equal(
     await page.locator('.mobile-more').getAttribute('open'),

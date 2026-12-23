@@ -13,6 +13,24 @@ const schema = JSON.parse(
 const jsonSchemaValidator = z.fromJSONSchema(schema);
 
 describe('generated Telemetry v1 JSON Schema', () => {
+  it('accepts fulfilled_with only on successful location records and keeps it optional', () => {
+    const batch = makeBatch({ count: 2 });
+    const successful = batch.records.find(
+      (record) => record.kind === 'location' && record.data.status === 'ok',
+    );
+    expect(successful).toBeDefined();
+    successful.data.fulfilled_with = 'scell';
+    expect(telemetrySchema.safeParse(batch).success).toBe(true);
+    successful.data.fulfilled_with = 'gps';
+    expect(telemetrySchema.safeParse(batch).success).toBe(false);
+    const failed = batch.records.find(
+      (record) => record.kind === 'location' && record.data.status !== 'ok',
+    );
+    if (failed) {
+      failed.data.fulfilled_with = 'wifi';
+      expect(telemetrySchema.safeParse(batch).success).toBe(false);
+    }
+  });
   it('accepts simulator data and rejects inconsistent location coordinates', () => {
     const batch = makeBatch();
     for (const validator of [telemetrySchema, jsonSchemaValidator]) {

@@ -20,6 +20,32 @@ static void test_telemetry(bool fixture_only) {
  assert(strstr(json, "\"observed_at_ms\":null") && strstr(json, "\"temperature_c\":0.000"));
  assert(strstr(json, "\"lat\":-32.1234567") && strstr(json, "\"humidity_pct\":null"));
  if (fixture_only) { puts(json); return; }
+ /* Older/ordinary location records omit the optional fulfilled_with field. */
+ assert(!strstr(json, "fulfilled_with"));
+ gl_batch_encoder fulfilled_encoder = encoder;
+ gl_location cloud_location = location;
+ cloud_location.method = "groundfix";
+ cloud_location.has_ttff_ms = false;
+ cloud_location.fulfilled_with = "wifi";
+ assert(gl_encode_batch(&fulfilled_encoder, &time, &cloud_location, NULL, NULL, json, sizeof json, &length) == 0);
+ assert(strstr(json, "\"method\":\"groundfix\"") &&
+        strstr(json, "\"fulfilled_with\":\"wifi\""));
+ cloud_location.fulfilled_with = "scell";
+ assert(gl_encode_batch(&fulfilled_encoder, &time, &cloud_location, NULL, NULL, json, sizeof json, &length) == 0);
+ assert(strstr(json, "\"fulfilled_with\":\"scell\""));
+ cloud_location.fulfilled_with = "mcell";
+ assert(gl_encode_batch(&fulfilled_encoder, &time, &cloud_location, NULL, NULL, json, sizeof json, &length) == 0);
+ assert(strstr(json, "\"fulfilled_with\":\"mcell\""));
+ cloud_location.fulfilled_with = "unknown";
+ assert(gl_encode_batch(&fulfilled_encoder, &time, &cloud_location, NULL, NULL, json, sizeof json, &length) != 0);
+ cloud_location.fulfilled_with = "wifi";
+ cloud_location.status = "error";
+ assert(gl_encode_batch(&fulfilled_encoder, &time, &cloud_location, NULL, NULL, json, sizeof json, &length) != 0);
+ cloud_location.status = "ok";
+ cloud_location.method = "gnss";
+ assert(gl_encode_batch(&fulfilled_encoder, &time, &cloud_location, NULL, NULL, json, sizeof json, &length) != 0);
+ cloud_location.method = "none";
+ assert(gl_encode_batch(&fulfilled_encoder, &time, &cloud_location, NULL, NULL, json, sizeof json, &length) != 0);
  location.latitude = 100;
  assert(gl_encode_batch(&encoder, &time, &location, NULL, NULL, json, sizeof json, &length) != 0);
  assert(encoder.sequence == 10);

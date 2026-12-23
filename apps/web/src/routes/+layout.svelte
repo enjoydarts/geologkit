@@ -22,6 +22,7 @@
     { href: '/motion', label: 'モーション', short: '動' },
     { href: '/network', label: '通信', short: '通' },
     { href: '/comparison', label: '測位比較', short: '比' },
+    { href: '/location-usage', label: '測位活用', short: '測' },
     { href: '/usage', label: 'クラウド使用量', short: '課' },
     { href: '/sim-usage', label: 'SIM通信量', short: 'SIM' },
     { href: '/exports', label: 'エクスポート', short: '出' },

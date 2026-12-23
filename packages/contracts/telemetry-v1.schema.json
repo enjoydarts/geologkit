@@ -258,6 +258,14 @@
                         "type": "string",
                         "const": "ok"
                       },
+                      "fulfilled_with": {
+                        "type": "string",
+                        "enum": [
+                          "wifi",
+                          "scell",
+                          "mcell"
+                        ]
+                      },
                       "lat": {
                         "type": "number",
                         "minimum": -90,

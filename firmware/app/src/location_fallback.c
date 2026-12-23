@@ -11,11 +11,13 @@
 #include <modem/location.h>
 #include <modem/lte_lc.h>
 #include <modem/modem_key_mgmt.h>
+#include <net/nrf_cloud_rest.h>
 #include <zephyr/drivers/flash.h>
 #include <zephyr/fs/nvs.h>
 #include <zephyr/kernel.h>
 #include <zephyr/storage/flash_map.h>
 #include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/sys/crc.h>
 #include <zephyr/sys/printk.h>
 
@@ -47,7 +49,36 @@ static struct k_sem result_ready;
 
 /* This private form avoids sharing mutable SDK event memory with the caller. */
 static struct location_data last_location;
+static const char *last_fulfilled_with;
 static enum location_event_id last_event;
+static atomic_t cloud_location_type = ATOMIC_INIT(LOCATION_TYPE__INVALID);
+
+/* NCS's Location facade currently drops nRF Cloud's result.type. Capture the
+ * value from its one existing REST response; this wrapper never issues a request. */
+int __real_nrf_cloud_rest_location_get(
+	struct nrf_cloud_rest_context *const rest_ctx,
+	struct nrf_cloud_rest_location_request const *const request,
+	struct nrf_cloud_location_result *const result);
+
+int __wrap_nrf_cloud_rest_location_get(
+	struct nrf_cloud_rest_context *const rest_ctx,
+	struct nrf_cloud_rest_location_request const *const request,
+	struct nrf_cloud_location_result *const result)
+{
+	int rc = __real_nrf_cloud_rest_location_get(rest_ctx, request, result);
+	atomic_set(&cloud_location_type, rc == 0 && result ? result->type : LOCATION_TYPE__INVALID);
+	return rc;
+}
+
+static const char *fulfilled_with_get(void)
+{
+	switch (atomic_set(&cloud_location_type, LOCATION_TYPE__INVALID)) {
+	case LOCATION_TYPE_WIFI: return "wifi";
+	case LOCATION_TYPE_SINGLE_CELL: return "scell";
+	case LOCATION_TYPE_MULTI_CELL: return "mcell";
+	default: return NULL;
+	}
+}
 static bool initialized;
 /* A caller-side timeout cannot prove that an in-flight REST worker stopped.
  * After cancellation, fail closed until reboot instead of risking late-result
@@ -166,6 +197,7 @@ static void location_event_handler(const struct location_event_data *event)
 	switch (event->id) {
 	case LOCATION_EVT_LOCATION:
 		last_location = event->location;
+		last_fulfilled_with = fulfilled_with_get();
 		last_event = event->id;
 		k_sem_give(&result_ready);
 		break;
@@ -280,6 +312,8 @@ int gl_location_fallback_request(gl_location *location, const char *budget_attem
 	config.methods[ARRAY_SIZE(methods) - 1U].cellular.timeout = GL_LF_CELL_SCAN_TIMEOUT_MS;
 	config.methods[ARRAY_SIZE(methods) - 1U].cellular.cell_count = GL_LF_CELL_COUNT;
 	last_location = (struct location_data){0};
+	last_fulfilled_with = NULL;
+	atomic_set(&cloud_location_type, LOCATION_TYPE__INVALID);
 	last_event = 0;
 	k_sem_reset(&result_ready);
 	rc = location_request(&config);
@@ -301,6 +335,7 @@ int gl_location_fallback_request(gl_location *location, const char *budget_attem
 		location->longitude = last_location.longitude;
 		location->accuracy_m = last_location.accuracy;
 		location->has_accuracy = true;
+		location->fulfilled_with = last_fulfilled_with;
 		location->status = "ok";
 		rc = 0;
 	} else {

@@ -49,6 +49,7 @@ const locationFields = z.strictObject({
 const locationData = z.discriminatedUnion('status', [
   locationFields.extend({
     status: z.literal('ok'),
+    fulfilled_with: z.enum(['wifi', 'scell', 'mcell']).optional(),
     lat: boundedNumber(-90, 90),
     lon: boundedNumber(-180, 180),
   }),

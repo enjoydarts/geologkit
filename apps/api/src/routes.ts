@@ -17,6 +17,7 @@ import type { EmailServiceBinding } from './cloud-budget-email';
 import { getDeviceDiagnostics, getDeviceIncidents } from './device-diagnostics';
 import { getNrfCloudShadow, refreshNrfCloudShadow } from './nrf-cloud-shadow';
 import { compareDeviceRuns, type ComparisonWindow } from './device-comparison';
+import { getLocationUsage } from './location-usage';
 
 type Bindings = {
   DB: D1Database;
@@ -507,6 +508,13 @@ ownerRoutes.get('/api/devices/:id/incidents', async (c) => {
   const interval = range(c, 7);
   if (!interval) return err(c, 422, 'invalid_range');
   return c.json(await getDeviceIncidents(c.env.DB, c.get('ownerId'), id, interval));
+});
+ownerRoutes.get('/api/devices/:id/location-usage', async (c) => {
+  const id = c.req.param('id');
+  if (!(await own(c, id))) return err(c, 404, 'device_not_found');
+  const interval = range(c, 31);
+  if (!interval) return err(c, 422, 'invalid_range');
+  return c.json(await getLocationUsage(c.env.DB, c.get('ownerId'), id, interval));
 });
 ownerRoutes.get('/api/devices/:id/nrf-cloud-shadow', async (c) => {
   const id = c.req.param('id');

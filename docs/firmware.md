@@ -28,6 +28,8 @@ For a self-hosted API, set the LTE transport host in [`firmware/app/src/lte_tran
 
 The optional motion, GNSS and LTE preflight diagnostic configurations have isolated build directories. Enable motion or power telemetry in the backend only for the profiles you intend to test. Use [calibration](calibration.md) and [USB raw motion capture](motion-capture.md) to understand measurement limits. FOTA remains disabled by default; see [secure FOTA groundwork](secure-fota.md) for its prerequisites.
 
+The optional nRF Cloud Ground Fix profile can record the service that fulfilled a successful location request as `fulfilled_with` (`wifi`, `scell`, or `mcell`). The location-usage dashboard uses that field to report actual successful fixes by service. Earlier records without this information remain classified as Ground Fix or cellular with an unknown service. Update the API before installing firmware that emits the new field, since older telemetry validators reject unfamiliar fields.
+
 ## Tests
 
 The host tests run independently of the Nordic SDK and cover telemetry, queues, power policy, cloud request budgets and firmware manifest validation.
