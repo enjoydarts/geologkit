@@ -7,6 +7,8 @@
 #include <zephyr/storage/flash_map.h>
 
 #define CLOUD_GRANT_RECORD_ID 0x4742U
+#define CLOUD_AGNSS_DISPATCH_ID 0x4743U
+#define CLOUD_PGPS_DISPATCH_ID 0x4744U
 
 /* All calls are serialized by the autonomous uplink worker. */
 static struct nvs_fs store;
@@ -14,6 +16,29 @@ static struct gl_cloud_usage_budget current;
 static struct gl_cloud_usage_budget candidate;
 static uint8_t serialized[GL_CUB_SERIALIZED_SIZE];
 static bool ready, have_state;
+
+static uint16_t assistance_record_id(enum gl_assistance_product product)
+{
+	return product == GL_ASSISTANCE_AGNSS ? CLOUD_AGNSS_DISPATCH_ID : CLOUD_PGPS_DISPATCH_ID;
+}
+
+int gl_cloud_store_assistance_last(enum gl_assistance_product product, uint64_t *utc_s)
+{
+	if (!ready || !utc_s) return -EACCES;
+	if (product != GL_ASSISTANCE_AGNSS && product != GL_ASSISTANCE_PGPS) return -EINVAL;
+	*utc_s = 0;
+	ssize_t n = nvs_read(&store, assistance_record_id(product), utc_s, sizeof(*utc_s));
+	if (n == -ENOENT) return 0;
+	return n == (ssize_t)sizeof(*utc_s) ? 0 : (n < 0 ? (int)n : -EILSEQ);
+}
+
+int gl_cloud_store_assistance_mark(enum gl_assistance_product product, uint64_t utc_s)
+{
+	if (!ready || !utc_s) return -EACCES;
+	if (product != GL_ASSISTANCE_AGNSS && product != GL_ASSISTANCE_PGPS) return -EINVAL;
+	ssize_t n = nvs_write(&store, assistance_record_id(product), &utc_s, sizeof(utc_s));
+	return n == (ssize_t)sizeof(utc_s) || n == 0 ? 0 : (n < 0 ? (int)n : -EIO);
+}
 
 static int persist(void)
 {

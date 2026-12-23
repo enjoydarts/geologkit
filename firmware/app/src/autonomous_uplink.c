@@ -44,6 +44,7 @@
 #endif
 #if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS)
 #include "nrf_cloud_assistance.h"
+#include "gnss_assistance_policy.h"
 #endif
 #if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_PGPS)
 #include "nrf_cloud_pgps_assistance.h"
@@ -117,6 +118,8 @@ static atomic_t usb_powered = ATOMIC_INIT(0);
 static atomic_t agnss_provider_started;
 static atomic_t agnss_assistance_applied;
 static atomic_t agnss_provider_uncertain;
+static struct k_spinlock gnss_failure_lock;
+static uint64_t first_gnss_failure_s, last_gnss_failure_s;
 #endif
 #if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
 static atomic_t fota_health_ready;
@@ -385,6 +388,19 @@ void gl_autonomous_set_power_policy(uint32_t upload_interval_seconds, bool uploa
 
 void gl_autonomous_note_gnss_result(bool valid)
 {
+#if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS)
+    uint64_t now_s = (uint64_t)k_uptime_get() / 1000U + 1U;
+    k_spinlock_key_t key = k_spin_lock(&gnss_failure_lock);
+    if (valid) {
+        first_gnss_failure_s = 0;
+        last_gnss_failure_s = 0;
+    } else {
+        if (!last_gnss_failure_s || now_s - last_gnss_failure_s > GL_AGNSS_FAILURE_FRESHNESS_S)
+            first_gnss_failure_s = now_s;
+        last_gnss_failure_s = now_s;
+    }
+    k_spin_unlock(&gnss_failure_lock, key);
+#endif
 #if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
     atomic_set(&gnss_needs_fallback, valid ? 0 : 1);
 #else
@@ -1051,26 +1067,13 @@ static void try_groundfix(const struct gl_provision_snapshot *provision)
 }
 
 #if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_AGNSS)
-static uint32_t last_expiry_request_fingerprint;
-static int64_t last_expiry_attempt_uptime_ms;
-static bool last_expiry_attempt_succeeded;
-
-static uint32_t agnss_request_fingerprint(const struct nrf_modem_gnss_agnss_data_frame *request)
+static bool agnss_recovery_needed(void)
 {
-	uint32_t hash = UINT32_C(2166136261);
-#define HASH_REQUEST_BYTE(v) do { hash ^= (uint8_t)(v); hash *= UINT32_C(16777619); } while (0)
-	for (size_t i = 0; i < sizeof(request->data_flags); ++i)
-		HASH_REQUEST_BYTE(request->data_flags >> (i * 8));
-	HASH_REQUEST_BYTE(request->system_count);
-	for (size_t i = 0; i < request->system_count; ++i) {
-		HASH_REQUEST_BYTE(request->system[i].system_id);
-		uint64_t masks[] = { request->system[i].sv_mask_ephe, request->system[i].sv_mask_alm };
-		for (size_t m = 0; m < ARRAY_SIZE(masks); ++m)
-			for (size_t b = 0; b < sizeof(masks[m]); ++b)
-				HASH_REQUEST_BYTE(masks[m] >> (b * 8));
-	}
-#undef HASH_REQUEST_BYTE
-	return hash;
+	uint64_t now_s = (uint64_t)k_uptime_get() / 1000U + 1U;
+	k_spinlock_key_t key = k_spin_lock(&gnss_failure_lock);
+	bool needed = gl_agnss_recovery_needed(now_s, first_gnss_failure_s, last_gnss_failure_s);
+	k_spin_unlock(&gnss_failure_lock, key);
+	return needed;
 }
 
 static bool try_agnss_assistance(const struct gl_provision_snapshot *provision)
@@ -1081,9 +1084,18 @@ static bool try_agnss_assistance(const struct gl_provision_snapshot *provision)
 	    !atomic_get(&power_upload_allowed) || !date_time_is_valid()) return false;
 	int64_t now_ms;
 	if (date_time_now(&now_ms) || now_ms < EPOCH_2020_MS) return false;
+	uint64_t utc_s = (uint64_t)now_ms / 1000U;
+	const struct gl_cub_meter_state *meter = gl_cloud_store_meter(GL_CUB_METER_AGNSS);
+	if (meter && meter->pending) {
+		/* Reconcile interrupted requests even while the cooldown is active. */
+		(void)reconcile_pending_cloud_attempt(provision, GL_CUB_METER_AGNSS, "agnss_pgnss", meter, NULL);
+		return true;
+	}
 	struct nrf_modem_gnss_agnss_data_frame request;
 	bool request_from_event = gl_nrf_cloud_agnss_take(&request);
 	if (!request_from_event) {
+		if (atomic_get(&power_long_stationary) && !atomic_get(&gnss_needs_fallback))
+			return false;
 		int expiry_rc = gl_nrf_cloud_agnss_expiry_request(&request);
 		if (expiry_rc == -ENODATA) return false;
 		if (expiry_rc) {
@@ -1094,24 +1106,9 @@ static bool try_agnss_assistance(const struct gl_provision_snapshot *provision)
 	printk("GEOLOGKIT_AGNSS {\"status\":\"request_ready\",\"source\":\"%s\",\"flags\":%u,\"systems\":%u}\n",
 	       request_from_event ? "modem_event" : "modem_expiry", (unsigned)request.data_flags,
 	       (unsigned)request.system_count);
-	uint32_t request_fingerprint = agnss_request_fingerprint(&request);
-	if (!request_from_event && last_expiry_attempt_uptime_ms > 0 &&
-	    request_fingerprint == last_expiry_request_fingerprint) {
-		int64_t cooldown_ms = last_expiry_attempt_succeeded ? 3600000 : 900000;
-		int64_t age_ms = k_uptime_get() - last_expiry_attempt_uptime_ms;
-		if (age_ms >= 0 && age_ms < cooldown_ms) {
-			printk("GEOLOGKIT_AGNSS {\"status\":\"expiry_cooldown\",\"age_s\":%lld,\"success\":%s}\n",
-			       (long long)(age_ms / 1000), last_expiry_attempt_succeeded ? "true" : "false");
-			return false;
-		}
-	}
 #if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_PGPS)
 	int pgps_rc = gl_nrf_cloud_pgps_apply_request(&request);
 	if (!pgps_rc) {
-		for (size_t i = 0; i < request.system_count; ++i) {
-			request.system[i].sv_mask_ephe = 0;
-			request.system[i].sv_mask_alm = 0;
-		}
 		bool has_other_need = request.data_flags != 0;
 		for (size_t i = 0; i < request.system_count; ++i)
 			has_other_need = has_other_need || request.system[i].sv_mask_ephe ||
@@ -1119,12 +1116,16 @@ static bool try_agnss_assistance(const struct gl_provision_snapshot *provision)
 		if (!has_other_need) return true;
 	}
 #endif
-	uint64_t utc_s = (uint64_t)now_ms / 1000U;
-	const struct gl_cub_meter_state *meter = gl_cloud_store_meter(GL_CUB_METER_AGNSS);
-	if (meter && meter->pending) {
-		/* Never replay an A-GNSS attempt whose provider outcome was lost at reset. */
-		(void)reconcile_pending_cloud_attempt(provision, GL_CUB_METER_AGNSS, "agnss_pgnss", meter, NULL);
-		return true;
+	uint64_t last_dispatch_s;
+	int history_rc = gl_cloud_store_assistance_last(GL_ASSISTANCE_AGNSS, &last_dispatch_s);
+	bool recovery = !atomic_get(&power_long_stationary) && agnss_recovery_needed();
+	uint64_t interval_s = recovery ? GL_AGNSS_RECOVERY_INTERVAL_S : GL_AGNSS_INTERVAL_S;
+	if (history_rc || !gl_assistance_interval_elapsed(utc_s, last_dispatch_s, interval_s)) {
+		/* The modem's expiry information is checked again on the next
+		 * session, so obsolete requests do not need to be replayed. */
+		printk("GEOLOGKIT_AGNSS {\"status\":\"cooldown\",\"recovery\":%s,\"code\":%d}\n",
+		       recovery ? "true" : "false", history_rc);
+		return false;
 	}
 	if (!meter || !meter->grant_valid || utc_s >= meter->grant.expires_at_utc_s ||
 	    meter->total_reserved >= meter->grant.max_allocation) {
@@ -1168,14 +1169,15 @@ static bool try_agnss_assistance(const struct gl_provision_snapshot *provision)
 		printk("GEOLOGKIT_AGNSS {\"status\":\"ledger_blocked\",\"code\":%d}\n", rc);
 		return true;
 	}
-	atomic_inc(&agnss_provider_started);
-	int provider_rc = gl_nrf_cloud_agnss_process();
-	if (provider_rc) atomic_inc(&agnss_provider_uncertain);
-	else atomic_inc(&agnss_assistance_applied);
-	if (!request_from_event) {
-		last_expiry_request_fingerprint = request_fingerprint;
-		last_expiry_attempt_uptime_ms = k_uptime_get();
-		last_expiry_attempt_succeeded = provider_rc == 0;
+	/* Persist before contacting nRF Cloud, including interrupted attempts. */
+	int provider_rc = gl_cloud_store_assistance_mark(GL_ASSISTANCE_AGNSS, utc_s);
+	if (provider_rc) {
+		gl_nrf_cloud_agnss_cancel();
+	} else {
+		atomic_inc(&agnss_provider_started);
+		provider_rc = gl_nrf_cloud_agnss_process();
+		if (provider_rc) atomic_inc(&agnss_provider_uncertain);
+		else atomic_inc(&agnss_assistance_applied);
 	}
 	rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id,
 				  "agnss_pgnss", provider_rc ? "uncertain" : "succeeded");
@@ -1197,17 +1199,21 @@ static void log_agnss_observability(void)
 #if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_PGPS)
 static bool try_pgps_cache_fill(const struct gl_provision_snapshot *provision)
 {
-	if (!gl_nrf_cloud_pgps_needs_fill()) return false;
 	if (!location_fallback_ready || !cloud_grant_ready || provision->trial_only ||
-	    !atomic_get(&power_upload_allowed)) return true;
+	    !atomic_get(&power_upload_allowed)) return false;
 	int64_t now_ms;
-	if (!date_time_is_valid() || date_time_now(&now_ms) || now_ms < EPOCH_2020_MS) return true;
+	if (!date_time_is_valid() || date_time_now(&now_ms) || now_ms < EPOCH_2020_MS) return false;
 	uint64_t utc_s = (uint64_t)now_ms / 1000U;
+	if (!gl_nrf_cloud_pgps_needs_fill()) return false;
+	uint64_t last_dispatch_s;
+	int history_rc = gl_cloud_store_assistance_last(GL_ASSISTANCE_PGPS, &last_dispatch_s);
+	if (history_rc || !gl_assistance_interval_elapsed(utc_s, last_dispatch_s, GL_PGPS_RETRY_INTERVAL_S))
+		return false;
 	int prepare_rc = gl_nrf_cloud_pgps_prepare_request();
 	if (prepare_rc) {
 		if (prepare_rc != -EALREADY && prepare_rc != -ENODATA)
 			printk("GEOLOGKIT_PGPS {\"status\":\"prepare_error\",\"code\":%d}\n", prepare_rc);
-		return gl_nrf_cloud_pgps_needs_fill();
+		return false;
 	}
 	gl_nrf_cloud_pgps_note_ledger_http(0);
 	const struct gl_cub_meter_state *meter = gl_cloud_store_meter(GL_CUB_METER_AGNSS);
@@ -1257,7 +1263,8 @@ static bool try_pgps_cache_fill(const struct gl_provision_snapshot *provision)
 		.jwt = upload_payload + 4096U,
 		.jwt_size = 600U,
 	};
-	int provider_rc = gl_nrf_cloud_pgps_fill(&scratch);
+	int provider_rc = gl_cloud_store_assistance_mark(GL_ASSISTANCE_PGPS, utc_s);
+	if (!provider_rc) provider_rc = gl_nrf_cloud_pgps_fill(&scratch);
 	rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id,
 				  "agnss_pgnss", provider_rc ? "uncertain" : "succeeded");
 	gl_nrf_cloud_pgps_note_ledger_http(uplink_workspace.response.http_status);
@@ -1469,7 +1476,7 @@ static void uplink_worker(void *a, void *b, void *c)
 #if defined(CONFIG_GEOLOGKIT_LOCATION_FALLBACK)
         bool assistance_requested = false;
 #if defined(CONFIG_GEOLOGKIT_NRF_CLOUD_PGPS)
-        /* Cold-cache fill is a separately reserved provider call. Do it first,
+        /* Cache refill is a separately reserved provider call. Do it first,
          * then service any real modem assistance request on a later session. */
         if (rc == 0 && !provision.trial_only && gl_provision_is_started() &&
             atomic_get(&power_upload_allowed))

@@ -146,8 +146,8 @@ config GEOLOGKIT_NRF_CLOUD_PGPS
 	depends on GEOLOGKIT_NRF_CLOUD_AGNSS && NRF_CLOUD_PGPS && NRF_CLOUD_REST && DATE_TIME
 	default n
 	help
-	  Explicitly permit one metered initial P-GPS cache fill per boot after a
-	  persisted cloud grant and ledger reservation. Automatic SDK requests on
+	  Permit a metered P-GPS cache refill when predictions are unavailable,
+	  after a persisted cloud grant and ledger reservation. Automatic SDK requests on
 	  initialization are disabled; the prediction cache uses dedicated external
 	  flash and is never placed in the MCUboot secondary image area.
 

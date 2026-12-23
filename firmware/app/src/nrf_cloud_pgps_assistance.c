@@ -15,16 +15,9 @@
 #define PGPS_FILL_TIMEOUT_MS 120000
 
 K_SEM_DEFINE(pgps_ready_sem, 0, 1);
-K_SEM_DEFINE(pgps_inject_sem, 0, 1);
 static bool pgps_initialized;
-static bool pgps_needs_fill;
 static bool pgps_has_valid_data;
-static bool pgps_attempted_this_boot;
 static int pgps_result;
-static int pgps_inject_result;
-static bool injection_pending;
-static struct nrf_modem_gnss_agnss_data_frame injection_request;
-static struct nrf_cloud_pgps_prediction *injection_prediction;
 static struct k_spinlock request_lock;
 static struct gps_pgps_request pending_request;
 static bool request_pending;
@@ -61,22 +54,6 @@ void gl_nrf_cloud_pgps_stats_get(struct gl_nrf_cloud_pgps_stats *stats)
 	k_spin_unlock(&stats_lock, key);
 }
 
-static void injection_work_handler(struct k_work *work)
-{
-	ARG_UNUSED(work);
-	pgps_inject_result = nrf_cloud_pgps_inject(injection_prediction, &injection_request);
-	k_spinlock_key_t key = k_spin_lock(&stats_lock);
-	if (pgps_inject_result == 0) pgps_stats.inject_applied++;
-	else pgps_stats.inject_failed++;
-	pgps_stats.stage = GL_PGPS_INJECT;
-	pgps_stats.code = pgps_inject_result;
-	k_spin_unlock(&stats_lock, key);
-	injection_pending = false;
-	k_sem_give(&pgps_inject_sem);
-}
-
-K_WORK_DEFINE(pgps_injection_work, injection_work_handler);
-
 static void pgps_event_handler(struct nrf_cloud_pgps_event *event)
 {
 	switch (event->type) {
@@ -85,23 +62,17 @@ static void pgps_event_handler(struct nrf_cloud_pgps_event *event)
 		k_spinlock_key_t key_available = k_spin_lock(&stats_lock);
 		pgps_stats.cache_ready = true;
 		k_spin_unlock(&stats_lock, key_available);
-		pgps_needs_fill = false;
-		if (injection_pending && event->prediction) {
-			injection_prediction = event->prediction;
-			(void)k_work_submit(&pgps_injection_work);
-		}
 		break;
 	case PGPS_EVT_READY:
 		pgps_has_valid_data = true;
 		k_spinlock_key_t key_ready = k_spin_lock(&stats_lock);
 		pgps_stats.cache_ready = true;
 		k_spin_unlock(&stats_lock, key_ready);
-		pgps_needs_fill = false;
 		pgps_result = 0;
 		k_sem_give(&pgps_ready_sem);
 		break;
 	case PGPS_EVT_UNAVAILABLE:
-		pgps_needs_fill = true;
+		pgps_has_valid_data = false;
 		k_spinlock_key_t unavailable_key = k_spin_lock(&stats_lock);
 		pgps_stats.cache_ready = false;
 		k_spin_unlock(&stats_lock, unavailable_key);
@@ -112,7 +83,6 @@ static void pgps_event_handler(struct nrf_cloud_pgps_event *event)
 			pending_request = *event->request;
 			request_pending = true;
 			k_spin_unlock(&request_lock, key);
-			pgps_needs_fill = true;
 		}
 		break;
 	default:
@@ -135,15 +105,26 @@ int gl_nrf_cloud_pgps_init(void)
 	}
 	if (!rc) {
 		pgps_initialized = true;
-		/* Empty/incomplete storage emits UNAVAILABLE with request-on-init off. */
-		pgps_needs_fill = !pgps_has_valid_data;
 	}
 	return rc;
 }
 
 bool gl_nrf_cloud_pgps_needs_fill(void)
 {
-	return pgps_initialized && pgps_needs_fill && !pgps_attempted_this_boot;
+	if (!pgps_initialized) return false;
+	k_spinlock_key_t key = k_spin_lock(&request_lock);
+	bool pending = request_pending;
+	k_spin_unlock(&request_lock, key);
+	if (pending) return true;
+	/* SDK expiry by itself does not emit UNAVAILABLE in every case.
+	 * Re-evaluate against current UTC on each normal uplink session. */
+	struct nrf_cloud_pgps_prediction *prediction = NULL;
+	int rc = nrf_cloud_pgps_find_prediction(&prediction);
+	bool available = rc >= 0 && prediction != NULL;
+	key = k_spin_lock(&stats_lock);
+	pgps_stats.cache_ready = available;
+	k_spin_unlock(&stats_lock, key);
+	return !available;
 }
 
 int gl_nrf_cloud_pgps_prepare_request(void)
@@ -165,31 +146,45 @@ int gl_nrf_cloud_pgps_prepare_request(void)
 	return pending ? 0 : -ENODATA;
 }
 
-int gl_nrf_cloud_pgps_apply_request(const struct nrf_modem_gnss_agnss_data_frame *request)
+int gl_nrf_cloud_pgps_apply_request(struct nrf_modem_gnss_agnss_data_frame *request)
 {
 	if (!pgps_initialized || !request ||
-	    request->system_count > NRF_MODEM_GNSS_MAX_SYSTEMS || pgps_needs_fill) return -ENODATA;
-	bool has_need = request->data_flags != 0;
-	for (size_t i = 0; i < request->system_count; ++i)
-		has_need = has_need || request->system[i].sv_mask_ephe || request->system[i].sv_mask_alm;
-	if (!has_need) return -ENODATA;
-	if (injection_pending) return -EBUSY;
-	(void)k_sem_take(&pgps_inject_sem, K_NO_WAIT);
-	injection_request = *request;
-	injection_prediction = NULL;
-	injection_pending = true;
-	int rc = nrf_cloud_pgps_notify_prediction();
-	if (rc) {
-		injection_pending = false;
-		return rc;
+	    request->system_count > NRF_MODEM_GNSS_MAX_SYSTEMS) return -ENODATA;
+	struct nrf_modem_gnss_agnss_data_frame gps_request = {
+		.data_flags = request->data_flags,
+		.system_count = 1,
+	};
+	size_t gps_index = request->system_count;
+	for (size_t i = 0; i < request->system_count; ++i) {
+		if (request->system[i].system_id == NRF_MODEM_GNSS_SYSTEM_GPS) {
+			gps_request.system[0] = request->system[i];
+			gps_index = i;
+			break;
+		}
 	}
-	rc = k_sem_take(&pgps_inject_sem, K_MSEC(1500));
-	if (rc) {
-		/* The SDK event may still arrive and submit work after this wait. Keep
-		 * the request immutable until that work handler clears pending. */
-		return -ETIMEDOUT;
+	if (!gps_request.system[0].sv_mask_ephe) return -ENODATA;
+	struct nrf_cloud_pgps_prediction *prediction = NULL;
+	int rc = nrf_cloud_pgps_find_prediction(&prediction);
+	if (rc < 0 || !prediction) return rc < 0 ? rc : -ENODATA;
+	uint64_t covered = 0;
+	for (size_t i = 0; i < MIN(prediction->ephemeris_count, NRF_CLOUD_PGPS_NUM_SV); ++i) {
+		uint8_t sv = prediction->ephemerii[i].sv_id;
+		if (sv > 0 && sv <= NRF_CLOUD_PGPS_NUM_SV &&
+		    prediction->ephemerii[i].health != NRF_CLOUD_PGPS_EMPTY_EPHEM_HEALTH)
+			covered |= UINT64_C(1) << (sv - 1U);
 	}
-	return pgps_inject_result;
+	if (!(covered & gps_request.system[0].sv_mask_ephe)) return -ENODATA;
+	/* Run from the serialized uplink thread. notify_prediction() may return
+	 * without emitting an event if the prediction timer is already active. */
+	rc = nrf_cloud_pgps_inject(prediction, &gps_request);
+	if (rc == 0) request->system[gps_index].sv_mask_ephe &= ~covered;
+	k_spinlock_key_t key = k_spin_lock(&stats_lock);
+	if (rc == 0) pgps_stats.inject_applied++;
+	else pgps_stats.inject_failed++;
+	pgps_stats.stage = GL_PGPS_INJECT;
+	pgps_stats.code = rc;
+	k_spin_unlock(&stats_lock, key);
+	return rc;
 }
 
 int gl_nrf_cloud_pgps_fill(const struct gl_nrf_cloud_pgps_scratch *scratch)
@@ -222,7 +217,6 @@ int gl_nrf_cloud_pgps_fill(const struct gl_nrf_cloud_pgps_scratch *scratch)
 		k_spin_unlock(&stats_lock, stat_key);
 		return -ENODATA;
 	}
-	pgps_attempted_this_boot = true;
 	stats_stage(GL_PGPS_JWT, 0);
 	(void)k_sem_take(&pgps_ready_sem, K_NO_WAIT);
 	pgps_result = -ETIMEDOUT;

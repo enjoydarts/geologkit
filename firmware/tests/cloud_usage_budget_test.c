@@ -1,4 +1,5 @@
 #include "../app/src/cloud_usage_budget.h"
+#include "../app/src/gnss_assistance_policy.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -29,6 +30,23 @@ static void install(struct gl_cloud_usage_budget *s, struct gl_cub_grant *g, uin
 
 int main(void)
 {
+	/* A persisted dispatch watermark has the same meaning after a reset.
+	 * Clock rollback cannot bypass it. */
+	const uint64_t last = 100000U;
+	assert(gl_assistance_interval_elapsed(last, 0, GL_AGNSS_INTERVAL_S));
+	assert(!gl_assistance_interval_elapsed(last - 1, last, GL_AGNSS_INTERVAL_S));
+	assert(!gl_assistance_interval_elapsed(last + 14399, last, GL_AGNSS_INTERVAL_S));
+	assert(gl_assistance_interval_elapsed(last + 14400, last, GL_AGNSS_INTERVAL_S));
+	assert(!gl_assistance_interval_elapsed(last + 7199, last, GL_AGNSS_RECOVERY_INTERVAL_S));
+	assert(gl_assistance_interval_elapsed(last + 7200, last, GL_AGNSS_RECOVERY_INTERVAL_S));
+	assert(!gl_assistance_interval_elapsed(last + 7199, last, GL_PGPS_RETRY_INTERVAL_S));
+	assert(gl_assistance_interval_elapsed(last + 7200, last, GL_PGPS_RETRY_INTERVAL_S));
+	assert(!gl_agnss_recovery_needed(2000, 0, 2000));
+	assert(!gl_agnss_recovery_needed(2000, 201, 2000));
+	assert(gl_agnss_recovery_needed(2000, 200, 2000));
+	assert(!gl_agnss_recovery_needed(2301, 200, 2000));
+	assert(!gl_agnss_recovery_needed(1999, 200, 2000));
+
 	assert(gl_cub_groundfix_cooldown_s(0U, 0U, false) == GL_CUB_FALLBACK_COOLDOWN_S);
 	assert(gl_cub_groundfix_cooldown_s(60U, 0U, false) == GL_CUB_FALLBACK_COOLDOWN_S);
 	assert(gl_cub_groundfix_cooldown_s(1800U, 1200U, false) == 1800U);

@@ -35,7 +35,7 @@ power_policy_test: app/src/power_policy.c app/src/power_policy.h tests/power_pol
 	$(CC) $(CFLAGS) -Iapp/src app/src/power_policy.c tests/power_policy_test.c -lm -o $@
 uplink_catchup_test: app/src/uplink_catchup.h tests/uplink_catchup_test.c
 	$(CC) $(CFLAGS) -Iapp/src tests/uplink_catchup_test.c -o $@
-cloud_usage_budget_test: app/src/cloud_usage_budget.c app/src/cloud_usage_budget.h tests/cloud_usage_budget_test.c
+cloud_usage_budget_test: app/src/cloud_usage_budget.c app/src/cloud_usage_budget.h app/src/gnss_assistance_policy.h tests/cloud_usage_budget_test.c
 	$(CC) $(CFLAGS) -Iapp/src app/src/cloud_usage_budget.c tests/cloud_usage_budget_test.c -o $@
 status_led_priority_test: app/src/status_led.h app/tests/status_led_priority_test.c
 	$(CC) $(CFLAGS) -Iapp/src app/tests/status_led_priority_test.c -o $@
