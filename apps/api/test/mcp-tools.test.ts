@@ -585,4 +585,39 @@ describe('MCP data tools', () => {
       reason: 'successful and failed upload totals are not both stored',
     });
   });
+  it('returns adaptive PMIC windows separately from legacy power aggregates', async () => {
+    const { db, record } = fixture();
+    record(device, 'health', base + 120_000, {
+      power: {
+        power_source: 'battery',
+        charging_state: 'not_charging',
+        pmic_sampling: {
+          method: 'battery_trapezoidal_v1',
+          window_ms: 300000,
+          covered_ms: 240000,
+          sample_count: 48,
+          slow_sample_count: 20,
+          estimated_current_ma: 9.5,
+        },
+      },
+    });
+    const power = (await executeMcpTool(db, 'owner', 'get_power_summary', {
+      device_id: device,
+      from: new Date(base).toISOString(),
+      to: new Date(base + 3600000).toISOString(),
+    })) as Record<string, any>;
+    expect(mcpToolOutputSchemas.get_power_summary.safeParse(power).success).toBe(true);
+    expect(power.pmic_sampling).toEqual([
+      {
+        bucket_start: new Date(base).toISOString(),
+        windows: 1,
+        samples: 48,
+        covered_ms: 240000,
+        window_ms: 300000,
+        estimated_current_ma: 9.5,
+        truncated: false,
+      },
+    ]);
+    expect(power.pmic_sampling_assignment).toBe('health_record_observation_time');
+  });
 });

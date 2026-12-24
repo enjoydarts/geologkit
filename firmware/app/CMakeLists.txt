@@ -20,6 +20,7 @@ target_sources_ifdef(CONFIG_GEOLOGKIT_MOTION_TELEMETRY app PRIVATE src/motion_te
 target_sources_ifdef(CONFIG_GEOLOGKIT_LTE_TRANSPORT app PRIVATE src/lte_transport.c src/lte_http_parser.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_AUTONOMOUS_UPLINK app PRIVATE src/autonomous_uplink.c src/telemetry_queue.c src/provision.c src/telemetry_ack.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_POWER_TELEMETRY app PRIVATE src/power_policy.c)
+target_sources_ifdef(CONFIG_GEOLOGKIT_PMIC_ADAPTIVE_SAMPLING app PRIVATE src/pmic_observation.c)
 target_sources_ifdef(CONFIG_GEOLOGKIT_LOCATION_FALLBACK app PRIVATE src/location_fallback.c src/cloud_usage_budget.c src/cloud_usage_store.c)
 if(CONFIG_GEOLOGKIT_LOCATION_FALLBACK AND CONFIG_NRF_CLOUD_REST)
   target_link_options(app INTERFACE "LINKER:--wrap=nrf_cloud_rest_location_get")

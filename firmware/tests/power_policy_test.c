@@ -1,9 +1,74 @@
 #include "power_policy.h"
+#include "pmic_observation.h"
 
 #include <assert.h>
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
+
+static void test_pmic_sampling(void)
+{
+	assert(gl_pmic_sample_period_ms(false) == 1000);
+	assert(gl_pmic_sample_period_ms(true) == 5000);
+	assert(gl_pmic_sample_due(0, -1, 5000));
+	assert(!gl_pmic_sample_due(4999, 0, 5000));
+	assert(gl_pmic_sample_due(5000, 0, 5000));
+	assert(gl_pmic_sample_due(2000, 1000, 1000));
+	assert(gl_pmic_sample_due(500, 1000, 5000));
+
+	gl_pmic_observation observation;
+	gl_pmic_observation_reset(&observation, 0);
+	gl_pmic_observation_record(&observation, 0, 1000, true, 2.0);
+	gl_pmic_observation_record(&observation, 1000, 1000, true, 4.0);
+	gl_pmic_observation_record(&observation, 1000, 1000, true, 99.0);
+	gl_pmic_observation_record(&observation, 6000, 5000, true, 8.0);
+	gl_pmic_observation_break(&observation);
+	gl_pmic_observation_record(&observation, 7000, 1000, true, 0.0);
+	gl_pmic_observation_record(&observation, 8000, 1000, true, NAN);
+	gl_pmic_observation_record(&observation, 9000, 1000, true, -1.0);
+	gl_pmic_observation_record(&observation, 10000, 1000, false, 2.0);
+	gl_pmic_observation_record(&observation, 11000, 1000, true, 4.0);
+	gl_pmic_observation_record(&observation, 18000, 5000, true, 4.0);
+	gl_power_data power = { .has_battery_current_ma = true, .has_current_sample_count = true,
+		.has_current_coverage_ratio = true, .has_elapsed_battery_only_s = true };
+	gl_pmic_observation_finish(&observation, 19000, &power);
+	assert(!power.has_battery_current_ma && !power.has_current_sample_count &&
+	       !power.has_current_coverage_ratio && !power.has_elapsed_battery_only_s);
+	assert(power.pmic_sampling.enabled && power.pmic_sampling.window_ms == 19000);
+	assert(power.pmic_sampling.covered_ms == 6000 && power.pmic_sampling.sample_count == 6);
+	assert(power.pmic_sampling.slow_sample_count == 2);
+	assert(fabs(power.pmic_sampling.estimated_current_ma - 5.5) < 0.001);
+
+	gl_pmic_observation_record(&observation, 19500, 1000, true, 5.0);
+	gl_pmic_observation_record(&observation, 100, 1000, true, 0.0);
+	gl_pmic_observation_record(&observation, 1100, 1000, true, 0.0);
+	gl_pmic_observation_finish(&observation, 1100, &power);
+	assert(power.pmic_sampling.window_ms == 1000 && power.pmic_sampling.covered_ms == 1000);
+	assert(power.pmic_sampling.sample_count == 2 && power.pmic_sampling.estimated_current_ma == 0);
+	gl_pmic_observation_finish(&observation, (int64_t)UINT32_MAX + 1200, &power);
+	assert(!power.pmic_sampling.enabled);
+}
+
+static void test_reused_soc_sample(void)
+{
+	gl_power_policy_state state = {0};
+	gl_power_policy_result result;
+	gl_power_policy_input input = { .automatic_enabled = true,
+		.requested_mode = "normal_moving", .soc_known = true, .soc_pct = 4.0 };
+	assert(gl_power_policy_update(&state, &input, &result) == 0);
+	assert(state.critical_count == 1 && state.warning_count == 1);
+	input.soc_sample_reused = true;
+	for (unsigned i = 1; i < 5; ++i) {
+		input.monotonic_ms = i * 1000;
+		assert(gl_power_policy_update(&state, &input, &result) == 0);
+		assert(!result.warning_active && !result.critical);
+	}
+	input.soc_sample_reused = false;
+	assert(gl_power_policy_update(&state, &input, &result) == 0);
+	assert(gl_power_policy_update(&state, &input, &result) == 0);
+	assert(result.warning_active && result.critical);
+}
 
 static gl_power_policy_result update(gl_power_policy_state *state, bool automatic,
 				    const char *mode, bool soc_known, double soc)
@@ -500,6 +565,8 @@ int main(void)
 	invalid.soc_known = false;
 	invalid.motion_state = (gl_power_motion_state)9;
 	assert(gl_power_policy_update(&state, &invalid, &result) == -EINVAL);
+	test_pmic_sampling();
+	test_reused_soc_sample();
 	puts("power_policy_test: ok");
 	return 0;
 }

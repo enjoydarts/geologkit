@@ -129,7 +129,14 @@ static bool valid_power(const gl_power_data *power)
         "low_power", "usb_power", "critical_reserve", "unknown" };
     static const char *const adaptive_modes[] = { "walking", "cycling", "vehicle", "long_stationary" };
     if (!power->enabled) return true;
-    if ((power->has_battery_current_ma && !in_range(power->battery_current_ma, -10000, 10000)) ||
+    const gl_pmic_sampling_data *pmic = &power->pmic_sampling;
+    if ((pmic->enabled && (power->has_battery_current_ma || power->has_current_sample_count ||
+            power->has_current_coverage_ratio || power->has_elapsed_battery_only_s ||
+            pmic->covered_ms > pmic->window_ms || pmic->sample_count > 100000 ||
+            pmic->slow_sample_count > pmic->sample_count ||
+            (pmic->covered_ms && (pmic->sample_count < 2 ||
+                !in_range(pmic->estimated_current_ma, 0, 10000))))) ||
+        (power->has_battery_current_ma && !in_range(power->battery_current_ma, -10000, 10000)) ||
         (power->has_battery_temp_c && !in_range(power->battery_temp_c, -50, 100)) ||
         (power->has_soc_pct && !in_range(power->soc_pct, 0, 100)) ||
         (power->has_current_coverage_ratio && !in_range(power->current_coverage_ratio, 0, 1)) ||
@@ -367,6 +374,16 @@ int gl_encode_batch(gl_batch_encoder *encoder, const gl_observation_time *time,
             if (power->has_current_coverage_ratio) {
                 append(&writer, ",\"current_coverage_ratio\":");
                 number(&writer, power->current_coverage_ratio, true, 3);
+            }
+            if (power->pmic_sampling.enabled) {
+                const gl_pmic_sampling_data *pmic = &power->pmic_sampling;
+                append(&writer, ",\"pmic_sampling\":{\"method\":\"battery_trapezoidal_v1\","
+                       "\"window_ms\":%" PRIu32 ",\"covered_ms\":%" PRIu32
+                       ",\"sample_count\":%" PRIu32 ",\"slow_sample_count\":%" PRIu32
+                       ",\"estimated_current_ma\":", pmic->window_ms, pmic->covered_ms,
+                       pmic->sample_count, pmic->slow_sample_count);
+                number(&writer, pmic->estimated_current_ma, pmic->covered_ms > 0, 3);
+                append(&writer, "}");
             }
             append(&writer, ",\"quality_flags\":[");
             for (size_t i = 0; i < power->quality_flag_count; ++i) {

@@ -37,13 +37,13 @@ static uint8_t sample_count(uint8_t count, bool condition)
 
 static void update_battery_state(gl_power_policy_state *state, const gl_power_policy_input *input)
 {
-	if (input->soc_known) {
+	if (input->soc_known && !input->soc_sample_reused) {
 		double soc = input->soc_pct;
 		state->warning_count = sample_count(state->warning_count, soc <= 20.0);
 		state->warning_recovery_count = sample_count(state->warning_recovery_count, soc >= 25.0);
 		if (!state->warning_active && state->warning_count >= 3U) state->warning_active = true;
 		if (state->warning_active && state->warning_recovery_count >= 3U) state->warning_active = false;
-	} else {
+	} else if (!input->soc_sample_reused) {
 		state->low_count = state->critical_count = state->recovery_count = 0;
 		state->warning_count = state->warning_recovery_count = 0;
 	}
@@ -67,7 +67,7 @@ static void update_battery_state(gl_power_policy_state *state, const gl_power_po
 	}
 	state->usb_seen = false;
 	state->usb_since_ms = 0;
-	if (!input->soc_known) return;
+	if (!input->soc_known || input->soc_sample_reused) return;
 	double soc = input->soc_pct;
 
 	if (state->stage == 2U) {

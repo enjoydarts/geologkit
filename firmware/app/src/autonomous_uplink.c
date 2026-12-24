@@ -106,6 +106,9 @@ static char upload_record_ids[UPLOAD_RECORD_MAX][GL_TQ_ID_MAX + 1];
 static size_t upload_batch_count, upload_record_count;
 static bool queue_ready, trial_queue_ready;
 static atomic_t modem_ready;
+#if defined(CONFIG_GEOLOGKIT_PMIC_ADAPTIVE_SAMPLING)
+static atomic_t power_sensitive_work = ATOMIC_INIT(1);
+#endif
 static atomic_t power_upload_interval = ATOMIC_INIT(UPLOAD_INTERVAL_SECONDS);
 static atomic_t battery_catchup_allowed;
 static atomic_t power_upload_allowed = ATOMIC_INIT(1);
@@ -243,6 +246,13 @@ bool gl_autonomous_modem_ready(void)
 {
     return atomic_get(&modem_ready) != 0;
 }
+
+#if defined(CONFIG_GEOLOGKIT_PMIC_ADAPTIVE_SAMPLING)
+bool gl_autonomous_power_sensitive_work_active(void)
+{
+    return atomic_get(&modem_ready) == 0 || atomic_get(&power_sensitive_work) != 0;
+}
+#endif
 
 void gl_autonomous_note_health_ready(bool ready)
 {
@@ -1358,6 +1368,9 @@ static void uplink_worker(void *a, void *b, void *c)
             continue;
         }
         gl_provision_set_busy(true);
+#if defined(CONFIG_GEOLOGKIT_PMIC_ADAPTIVE_SAMPLING)
+        atomic_set(&power_sensitive_work, 1);
+#endif
         rc = gl_provision_snapshot(&provision);
         if (!rc) rc = gl_telemetry_queue_bind_device(&queue, provision.device_uuid);
         if (!rc && provision.trial_only) {
@@ -1556,6 +1569,13 @@ idle:
 #endif
         erase_snapshot(&provision);
         gl_provision_set_busy(false);
+#if defined(CONFIG_GEOLOGKIT_PMIC_ADAPTIVE_SAMPLING)
+#if defined(CONFIG_GEOLOGKIT_SECURE_FOTA)
+        atomic_set(&power_sensitive_work, fota_boot_confirmation_done ? 0 : 1);
+#else
+        atomic_set(&power_sensitive_work, 0);
+#endif
+#endif
         k_sleep(K_SECONDS(1));
     }
 }

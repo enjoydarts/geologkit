@@ -114,6 +114,51 @@ describe('generated Telemetry v1 JSON Schema', () => {
     unknown.records.find((record) => record.kind === 'health').data.power.battery_voltage = 3.7;
     expect(telemetrySchema.safeParse(unknown).success).toBe(false);
   });
+  it('accepts opt-in PMIC trapezoidal sampling and keeps it separate from legacy current fields', () => {
+    const batch = makeBatch({ count: 1 });
+    const health = batch.records.find((record) => record.kind === 'health');
+    health.data.power = {
+      power_source: 'battery',
+      charging_state: 'not_charging',
+      pmic_sampling: {
+        method: 'battery_trapezoidal_v1',
+        window_ms: 300000,
+        covered_ms: 295000,
+        sample_count: 60,
+        slow_sample_count: 20,
+        estimated_current_ma: 8.4,
+      },
+    };
+    for (const validator of [telemetrySchema, jsonSchemaValidator])
+      expect(validator.safeParse(batch).success).toBe(true);
+    const badCoverage = structuredClone(batch);
+    badCoverage.records.find(
+      (record) => record.kind === 'health',
+    ).data.power.pmic_sampling.covered_ms = 300001;
+    expect(telemetrySchema.safeParse(badCoverage).success).toBe(false);
+    const legacyMix = structuredClone(batch);
+    legacyMix.records.find((record) => record.kind === 'health').data.power.battery_current_ma =
+      8.4;
+    expect(telemetrySchema.safeParse(legacyMix).success).toBe(false);
+    const invalidEmpty = structuredClone(batch);
+    Object.assign(
+      invalidEmpty.records.find((record) => record.kind === 'health').data.power.pmic_sampling,
+      { covered_ms: 0, sample_count: 1, slow_sample_count: 0, estimated_current_ma: null },
+    );
+    expect(telemetrySchema.safeParse(invalidEmpty).success).toBe(true);
+    const currentWithoutCoverage = structuredClone(batch);
+    Object.assign(
+      currentWithoutCoverage.records.find((record) => record.kind === 'health').data.power
+        .pmic_sampling,
+      { sample_count: 1, slow_sample_count: 1, estimated_current_ma: 1 },
+    );
+    expect(telemetrySchema.safeParse(currentWithoutCoverage).success).toBe(false);
+    const invalidCurrent = structuredClone(batch);
+    invalidCurrent.records.find(
+      (record) => record.kind === 'health',
+    ).data.power.pmic_sampling.estimated_current_ma = null;
+    expect(telemetrySchema.safeParse(invalidCurrent).success).toBe(false);
+  });
   it('accepts optional strict GNSS assistance diagnostics and rejects unknown fields', () => {
     const batch = makeBatch({ count: 1 });
     const health = batch.records.find((record) => record.kind === 'health');

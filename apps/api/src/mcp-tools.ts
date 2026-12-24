@@ -90,6 +90,12 @@ const comparisonOutput = z.object({
       ttff_sample_count: z.number(),
       battery_current_ma_avg: z.number().nullable(),
       battery_current_sample_count: z.number(),
+      pmic_estimated_current_ma_avg: z.number().nullable(),
+      pmic_sampling_windows: z.number(),
+      pmic_sampling_samples: z.number(),
+      pmic_sampling_covered_ms: z.number(),
+      pmic_sampling_window_ms: z.number(),
+      pmic_slow_sample_count: z.number(),
       battery_discharge_mah_estimate: z.number().nullable(),
       battery_discharge_seconds: z.number(),
       battery_discharge_windows: z.number(),
@@ -283,6 +289,18 @@ export const mcpToolOutputSchemas: Record<McpToolName, z.ZodType> = {
     bucket: z.enum(['hour', 'day']),
     data: z.array(bucketRecord),
     state_counts: z.record(z.string(), z.number().int().nonnegative()),
+    pmic_sampling: z.array(
+      z.object({
+        bucket_start: z.string(),
+        windows: z.number().int().nonnegative(),
+        samples: z.number().int().nonnegative(),
+        covered_ms: z.number().int().nonnegative(),
+        window_ms: z.number().int().nonnegative(),
+        estimated_current_ma: z.number().nullable(),
+        truncated: z.boolean(),
+      }),
+    ),
+    pmic_sampling_assignment: z.literal('health_record_observation_time'),
     missing: missingSchema,
   }),
   get_visited_places: z.object({
@@ -879,12 +897,72 @@ export async function executeMcpTool(
         .all<{ state: string | null; count: number }>();
       for (const row of states.results) if (row.state) stateCounts[row.state] = row.count;
     }
+    let pmicSampling: Array<{
+      bucket_start: string;
+      windows: number;
+      samples: number;
+      covered_ms: number;
+      window_ms: number;
+      estimated_current_ma: number | null;
+      truncated: boolean;
+    }> = [];
+    if (name === 'get_power_summary') {
+      const size = b === 'hour' ? 3600000 : 86400000;
+      const rows = await db
+        .prepare(
+          "SELECT observed_at_ms,json_extract(payload_json,'$.data.power.pmic_sampling.window_ms') AS window_ms,json_extract(payload_json,'$.data.power.pmic_sampling.covered_ms') AS covered_ms,json_extract(payload_json,'$.data.power.pmic_sampling.sample_count') AS sample_count,json_extract(payload_json,'$.data.power.pmic_sampling.estimated_current_ma') AS estimated_current_ma FROM telemetry_records WHERE device_id=? AND kind='health' AND observed_at_ms>=? AND observed_at_ms<? AND json_extract(payload_json,'$.data.power.pmic_sampling.method')='battery_trapezoidal_v1' ORDER BY observed_at_ms LIMIT 10001",
+        )
+        .bind(id, from, to)
+        .all<{
+          observed_at_ms: number;
+          window_ms: number;
+          covered_ms: number;
+          sample_count: number;
+          estimated_current_ma: number | null;
+        }>();
+      const buckets = new Map<
+        number,
+        { windows: number; samples: number; covered: number; window: number; weighted: number }
+      >();
+      for (const row of rows.results.slice(0, 10000)) {
+        const t = Math.floor(row.observed_at_ms / size) * size;
+        const item = buckets.get(t) ?? {
+          windows: 0,
+          samples: 0,
+          covered: 0,
+          window: 0,
+          weighted: 0,
+        };
+        item.windows++;
+        item.samples += row.sample_count;
+        item.covered += row.covered_ms;
+        item.window += row.window_ms;
+        if (row.covered_ms > 0 && row.estimated_current_ma !== null)
+          item.weighted += row.estimated_current_ma * row.covered_ms;
+        buckets.set(t, item);
+      }
+      pmicSampling = [...buckets.entries()]
+        .sort(([a], [b]) => a - b)
+        .map(([t, item]) => ({
+          bucket_start: new Date(t).toISOString(),
+          windows: item.windows,
+          samples: item.samples,
+          covered_ms: item.covered,
+          window_ms: item.window,
+          estimated_current_ma: item.covered ? item.weighted / item.covered : null,
+          truncated: rows.results.length > 10000,
+        }));
+    }
     return {
       device_id: id,
       period: period(from, to),
       bucket: b,
       data: selected,
       ...(name === 'get_power_summary' ? { state_counts: stateCounts } : {}),
+      ...(name === 'get_power_summary' ? { pmic_sampling: pmicSampling } : {}),
+      ...(name === 'get_power_summary'
+        ? { pmic_sampling_assignment: 'health_record_observation_time' as const }
+        : {}),
       missing: [
         ...allowed
           .filter((key) => !present.has(key))

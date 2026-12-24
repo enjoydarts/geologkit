@@ -92,6 +92,42 @@ const timerState = <const T extends string>(keys: readonly T[]) =>
     granted: z.boolean().nullable().optional(),
     ...Object.fromEntries(keys.map((key) => [key, optionalNullable(nonNegative)])),
   });
+const pmicSampling = z
+  .strictObject({
+    method: z.literal('battery_trapezoidal_v1'),
+    window_ms: counter.max(0xffffffff),
+    covered_ms: counter.max(0xffffffff),
+    sample_count: counter.max(100000),
+    slow_sample_count: counter.max(100000),
+    estimated_current_ma: boundedNumber(0, 10000).nullable(),
+  })
+  .superRefine((sampling, ctx) => {
+    if (sampling.covered_ms > sampling.window_ms) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['covered_ms'],
+        message: 'covered time exceeds window',
+      });
+    }
+    if (sampling.slow_sample_count > sampling.sample_count) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['slow_sample_count'],
+        message: 'slow count exceeds sample count',
+      });
+    }
+    if (
+      (sampling.covered_ms === 0 && sampling.estimated_current_ma !== null) ||
+      (sampling.covered_ms > 0 &&
+        (sampling.estimated_current_ma === null || sampling.sample_count < 2))
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['estimated_current_ma'],
+        message: 'current requires covered interval and at least two samples',
+      });
+    }
+  });
 const powerData = z
   .strictObject({
     battery_current_ma: optionalNullable(z.number().finite()),
@@ -108,6 +144,7 @@ const powerData = z
     charge_delta_estimated_mah: optionalNullable(z.number().finite()),
     current_sample_count: counter.max(100000).optional(),
     current_coverage_ratio: optionalNullable(boundedNumber(0, 1)),
+    pmic_sampling: pmicSampling.optional(),
     requested_mode: powerMode.optional(),
     effective_mode: effectivePowerMode.optional(),
     mode_reason: z.string().max(64).optional(),
@@ -141,6 +178,19 @@ const powerData = z
         code: 'custom',
         path: ['config_version'],
         message: 'config version requires an effective schedule',
+      });
+    }
+    if (
+      v.pmic_sampling &&
+      (v.battery_current_ma != null ||
+        v.current_sample_count !== undefined ||
+        v.current_coverage_ratio != null ||
+        v.elapsed_battery_only_s != null)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['pmic_sampling'],
+        message: 'adaptive PMIC sampling cannot mix legacy current fields',
       });
     }
   });

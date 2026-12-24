@@ -31,8 +31,8 @@ telemetry_queue_test: app/src/telemetry_queue.c app/src/telemetry_queue.h tests/
 	$(CC) $(CFLAGS) -D_POSIX_C_SOURCE=200809L -pthread -Iapp/src -Itests/queue_mock app/src/telemetry_queue.c tests/telemetry_queue_test.c -o $@
 lte_http_parser_test: app/src/lte_http_parser.c app/src/lte_http_parser.h app/tests/lte_http_parser_test.c
 	$(CC) $(CFLAGS) -Iapp/src app/src/lte_http_parser.c app/tests/lte_http_parser_test.c -o $@
-power_policy_test: app/src/power_policy.c app/src/power_policy.h tests/power_policy_test.c
-	$(CC) $(CFLAGS) -Iapp/src app/src/power_policy.c tests/power_policy_test.c -lm -o $@
+power_policy_test: app/src/power_policy.c app/src/power_policy.h app/src/pmic_observation.c app/src/pmic_observation.h include/geologkit_core.h tests/power_policy_test.c
+	$(CC) $(CFLAGS) -Iinclude -Iapp/src app/src/power_policy.c app/src/pmic_observation.c tests/power_policy_test.c -lm -o $@
 uplink_catchup_test: app/src/uplink_catchup.h tests/uplink_catchup_test.c
 	$(CC) $(CFLAGS) -Iapp/src tests/uplink_catchup_test.c -o $@
 cloud_usage_budget_test: app/src/cloud_usage_budget.c app/src/cloud_usage_budget.h app/src/gnss_assistance_policy.h tests/cloud_usage_budget_test.c

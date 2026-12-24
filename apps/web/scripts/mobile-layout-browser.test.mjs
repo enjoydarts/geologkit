@@ -74,10 +74,23 @@ const health = Array.from({ length: 6 }, (_, i) =>
       soc_pct: 98 - i,
       power_source: 'battery',
       charging_state: 'not_charging',
-      battery_current_ma: 21.2,
-      current_coverage_ratio: 0.98,
-      current_sample_count: 60,
-      elapsed_battery_only_s: 60,
+      ...(i === 5
+        ? {
+            pmic_sampling: {
+              method: 'battery_trapezoidal_v1',
+              window_ms: 300000,
+              covered_ms: 240000,
+              sample_count: 48,
+              slow_sample_count: 20,
+              estimated_current_ma: 9.5,
+            },
+          }
+        : {
+            battery_current_ma: 21.2,
+            current_coverage_ratio: 0.98,
+            current_sample_count: 60,
+            elapsed_battery_only_s: 60,
+          }),
       requested_mode: 'normal_moving',
       effective_mode: 'normal_moving',
       policy_version: 7,
@@ -547,6 +560,13 @@ try {
         `${route}: missing ${expected}, HTTP ${response?.status()}, ${rendered.slice(0, 150)}`,
       );
       continue;
+    }
+    if (route === '/power') {
+      assert(
+        /9\.50 mA（電池のみ推定）.*有効 240000\/300000 ms/.test(rendered),
+        'Power shows adaptive PMIC current with its covered time',
+      );
+      assert.match(rendered, /低頻度 20/, 'Power shows low-frequency sample count');
     }
     // Exercise disclosure content such as charts' data tables and comparison forms.
     await page.locator('main details').evaluateAll((items) => {

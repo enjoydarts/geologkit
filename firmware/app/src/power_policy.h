@@ -14,6 +14,7 @@ typedef struct {
 	bool automatic_enabled;
 	const char *requested_mode;
 	bool soc_known;
+	bool soc_sample_reused;
 	double soc_pct;
 	bool usb_powered;
 	uint64_t monotonic_ms;

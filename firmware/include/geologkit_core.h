@@ -91,6 +91,11 @@ static inline double gl_power_current_a_to_ma(double current_a)
     return current_a * 1000.0;
 }
 typedef struct {
+    uint32_t window_ms, covered_ms, sample_count, slow_sample_count;
+    double estimated_current_ma;
+    bool enabled;
+} gl_pmic_sampling_data;
+typedef struct {
     double battery_current_ma, battery_temp_c, soc_pct, current_coverage_ratio;
     bool has_battery_current_ma, has_battery_temp_c, has_soc_pct, has_current_coverage_ratio;
     const char *soc_quality, *model_id, *power_source, *charging_state;
@@ -103,6 +108,7 @@ typedef struct {
     bool has_config_version, has_schedule;
     bool has_motion_evidence, motion_fresh, stationary_quiet_confirmed, motion_irq_available;
     uint32_t stationary_quiet_duration_s;
+    gl_pmic_sampling_data pmic_sampling;
     const char *quality_flags[8];
     size_t quality_flag_count;
     bool enabled;

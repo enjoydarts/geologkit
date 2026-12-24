@@ -91,7 +91,13 @@
   const estimate = $derived(data.estimate?.estimate ?? null);
   const soc = $derived(current?.soc_pct ?? latestPower.soc_pct ?? latestHealth.battery_pct ?? null);
   const voltageMv = $derived(latestHealth.battery_mv ?? null);
-  const currentMa = $derived(latestPower.battery_current_ma ?? null);
+  const pmicSampling = $derived(latestPower.pmic_sampling ?? null);
+  const currentMa = $derived(
+    latestPower.battery_current_ma ??
+      (pmicSampling?.method === 'battery_trapezoidal_v1'
+        ? pmicSampling.estimated_current_ma
+        : null),
+  );
   const batteryTemp = $derived(latestPower.battery_temp_c ?? null);
   const source = $derived(current?.power_source ?? latestPower.power_source ?? 'unknown');
   const charging = $derived(
@@ -242,6 +248,11 @@
           {typeof currentMa === 'number' ? `${currentMa.toFixed(2)} mA` : '未計測'} · 温度
           {typeof batteryTemp === 'number' ? `${batteryTemp.toFixed(1)} °C` : '未計測'}
         </span>
+        {#if pmicSampling?.method === 'battery_trapezoidal_v1'}<small class="muted">
+            電池のみの区間推定 · 有効 {pmicSampling.covered_ms} / {pmicSampling.window_ms} ms ·
+            {pmicSampling.sample_count} 標本（低頻度 {pmicSampling.slow_sample_count}）
+          </small>{/if}
+        <small class="muted">バッテリー健康度（SOH）は現行ファームウェア未対応です。</small>
       </article>
       <article class="panel power-stat runtime-stat">
         <span class="metric-label">5%保護残量までの推定</span>
@@ -493,9 +504,13 @@
                             : '停止')}
                     </td>
                     <td>
-                      {typeof record.data.power?.battery_current_ma === 'number'
-                        ? `${record.data.power.battery_current_ma.toFixed(2)} mA`
-                        : '未計測'}
+                      {record.data.power?.pmic_sampling?.method === 'battery_trapezoidal_v1'
+                        ? record.data.power.pmic_sampling.estimated_current_ma == null
+                          ? `推定不可 · 有効 ${record.data.power.pmic_sampling.covered_ms} / ${record.data.power.pmic_sampling.window_ms} ms · ${record.data.power.pmic_sampling.sample_count} 標本（低頻度 ${record.data.power.pmic_sampling.slow_sample_count}）`
+                          : `${record.data.power.pmic_sampling.estimated_current_ma.toFixed(2)} mA（電池のみ推定） · 有効 ${record.data.power.pmic_sampling.covered_ms}/${record.data.power.pmic_sampling.window_ms} ms · ${record.data.power.pmic_sampling.sample_count} 標本（低頻度 ${record.data.power.pmic_sampling.slow_sample_count}）`
+                        : typeof record.data.power?.battery_current_ma === 'number'
+                          ? `${record.data.power.battery_current_ma.toFixed(2)} mA（瞬時サンプル平均）`
+                          : '未計測'}
                     </td>
                   </tr>
                 {/each}

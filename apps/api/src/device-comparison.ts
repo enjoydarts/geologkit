@@ -264,8 +264,22 @@ export async function compareDeviceRuns(
       .filter((record) => Number.isFinite(record.observed_at_ms))
       .sort((a, b) => a.observed_at_ms - b.observed_at_ms);
     const power = health.map((record) => record.data.power ?? {});
-    const currents = power.map((record) => record.battery_current_ma).filter(Number.isFinite);
-    const coverage = power.map((record) => record.current_coverage_ratio).filter(Number.isFinite);
+    const legacyPower = power.filter((record) => !record.pmic_sampling);
+    const currents = legacyPower.map((record) => record.battery_current_ma).filter(Number.isFinite);
+    const coverage = legacyPower
+      .map((record) => record.current_coverage_ratio)
+      .filter(Number.isFinite);
+    const pmicWindows = power.flatMap((record) => {
+      const sampling = record.pmic_sampling;
+      if (
+        sampling?.method !== 'battery_trapezoidal_v1' ||
+        !Number.isFinite(sampling.estimated_current_ma) ||
+        !Number.isFinite(sampling.covered_ms) ||
+        sampling.covered_ms <= 0
+      )
+        return [];
+      return [sampling];
+    });
     const soc = byObserved.map((record) => record.data.power?.soc_pct).filter(Number.isFinite);
     let dischargeMah = 0,
       dischargeSeconds = 0,
@@ -356,6 +370,28 @@ export async function compareDeviceRuns(
       ttff_sample_count: ttff.length,
       battery_current_ma_avg: currents.length ? sums(currents) / currents.length : null,
       battery_current_sample_count: currents.length,
+      pmic_estimated_current_ma_avg: pmicWindows.length
+        ? pmicWindows.reduce(
+            (sum, window) => sum + window.estimated_current_ma * window.covered_ms,
+            0,
+          ) / pmicWindows.reduce((sum, window) => sum + window.covered_ms, 0)
+        : null,
+      pmic_sampling_windows: power.filter(
+        (record) => record.pmic_sampling?.method === 'battery_trapezoidal_v1',
+      ).length,
+      pmic_sampling_samples: power.reduce(
+        (sum, record) => sum + (record.pmic_sampling?.sample_count ?? 0),
+        0,
+      ),
+      pmic_sampling_covered_ms: pmicWindows.reduce((sum, window) => sum + window.covered_ms, 0),
+      pmic_sampling_window_ms: power.reduce(
+        (sum, record) => sum + (record.pmic_sampling?.window_ms ?? 0),
+        0,
+      ),
+      pmic_slow_sample_count: power.reduce(
+        (sum, record) => sum + (record.pmic_sampling?.slow_sample_count ?? 0),
+        0,
+      ),
       current_coverage_avg: coverage.length ? sums(coverage) / coverage.length : null,
       soc_start_pct: soc[0] ?? null,
       soc_end_pct: soc.at(-1) ?? null,

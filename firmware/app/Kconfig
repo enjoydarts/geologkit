@@ -159,6 +159,17 @@ config GEOLOGKIT_POWER_TELEMETRY
 	  Enable power telemetry only when the receiving API supports it.
 	  Preserve the existing normal schedule unless another policy is selected.
 
+config GEOLOGKIT_PMIC_ADAPTIVE_SAMPLING
+	bool "Reduce nPM1300 health sampling during confirmed stationary battery use"
+	depends on GEOLOGKIT_POWER_TELEMETRY && GEOLOGKIT_AUTONOMOUS_UPLINK
+	default n
+	help
+	  Sample charger and fuel-gauge health less often only when a fresh motion
+	  snapshot confirms stationary operation on battery power. Keep the normal
+	  fast cadence during movement, charging, USB power, unknown state, or when
+	  motion evidence is unavailable. Does not alter GNSS, environment, or upload
+	  schedules. Enable only for controlled evaluation on supported builds.
+
 config GEOLOGKIT_STATUS_LED
 	bool "Physical status LED modes and button peek"
 	depends on GEOLOGKIT_AUTONOMOUS_UPLINK && GPIO && LED && LED_PWM

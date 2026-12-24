@@ -9,3 +9,7 @@ Model ID and SOC quality identify which algorithm generated a reading. Confirm t
 - Nordic Thingy:91 X product information: https://www.nordicsemi.com/Products/Development-hardware/Nordic-Thingy-91-X
 - Nordic nPM1300/1304 Fuel Gauge application note: https://docs.nordicsemi.com/r/bundle/nan_045/page/app/nan_045/npm1300_fuel_gauge.html
 - Pinned model source: https://github.com/nrfconnect/Asset-Tracker-Template/blob/v1.2.9/app/src/common/lp803448_model.h
+
+## PMIC experiment measurement
+
+The optional adaptive sampling profile reports an estimated battery-only current and the duration covered by its observations. SOC is still a model estimate. State of health requires a supported fuel-gauge interface and a validated battery model, and remains unavailable for the current profile. [PMIC measurement contract](pmic-power-management.md)

@@ -90,6 +90,13 @@ export const deviceDiagnosticsSchema = z.object({
   }),
   power: z.object({
     battery_current_ma: metricSchema,
+    pmic_sampling: z.object({
+      windows: z.number().int().nonnegative(),
+      samples: z.number().int().nonnegative(),
+      covered_ms: z.number().int().nonnegative(),
+      window_ms: z.number().int().nonnegative(),
+      estimated_current_ma: z.number().nullable(),
+    }),
     battery_only_samples: z.number(),
     usb_samples: z.number(),
   }),
@@ -307,8 +314,24 @@ export async function getDeviceDiagnostics(
       obj(data.power).charging_state === 'not_charging',
   );
   const currents = batterySamples.flatMap(({ data }) => {
-    const v = num(obj(data.power).battery_current_ma);
+    const power = obj(data.power);
+    if (power.pmic_sampling) return [];
+    const v = num(power.battery_current_ma);
     return v === null ? [] : [v];
+  });
+  const pmicWindows = batterySamples.flatMap(({ data }) => {
+    const sample = obj(obj(data.power).pmic_sampling);
+    if (sample.method !== 'battery_trapezoidal_v1') return [];
+    const covered = num(sample.covered_ms) ?? 0;
+    const estimate = num(sample.estimated_current_ma);
+    return [
+      {
+        samples: num(sample.sample_count) ?? 0,
+        covered,
+        window: num(sample.window_ms) ?? 0,
+        estimate: covered > 0 ? estimate : null,
+      },
+    ];
   });
   const incidents = deriveIncidents(healthData);
   const samples = {
@@ -381,6 +404,19 @@ export async function getDeviceDiagnostics(
       battery_current_ma: {
         count: currents.length,
         average: currents.length ? currents.reduce((a, b) => a + b, 0) / currents.length : null,
+      },
+      pmic_sampling: {
+        windows: pmicWindows.length,
+        samples: pmicWindows.reduce((sum, item) => sum + item.samples, 0),
+        covered_ms: pmicWindows.reduce((sum, item) => sum + item.covered, 0),
+        window_ms: pmicWindows.reduce((sum, item) => sum + item.window, 0),
+        estimated_current_ma: (() => {
+          const weighted = pmicWindows.filter((item) => item.estimate !== null && item.covered > 0);
+          const covered = weighted.reduce((sum, item) => sum + item.covered, 0);
+          return covered
+            ? weighted.reduce((sum, item) => sum + item.estimate! * item.covered, 0) / covered
+            : null;
+        })(),
       },
       battery_only_samples: batterySamples.length,
       usb_samples: healthData.filter(({ data }) => obj(data.power).power_source === 'usb').length,

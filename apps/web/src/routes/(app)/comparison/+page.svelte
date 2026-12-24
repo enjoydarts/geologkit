@@ -187,6 +187,17 @@
               </td>{/each}
           </tr>
           <tr>
+            <th>PMIC電流推定（低頻度）</th>{#each comparison as item}<td>
+                <strong>{metric(item.pmic_estimated_current_ma_avg, ' mA')}</strong><br /><span
+                  class="muted"
+                >
+                  {item.pmic_sampling_windows ?? 0} 窓 · {item.pmic_sampling_samples ?? 0} 標本 · 有効
+                  {item.pmic_sampling_covered_ms ?? 0} / {item.pmic_sampling_window_ms ?? 0} ms （低頻度
+                  {item.pmic_slow_sample_count ?? 0}）
+                </span>
+              </td>{/each}
+          </tr>
+          <tr>
             <th>SORACOM通信量 · 確定した全日分</th>{#each comparison as item}<td>
                 <strong>{metric(item.sim_usage_complete_day_bytes, ' bytes')}</strong><br /><span
                   class="muted"

@@ -30,6 +30,8 @@ The optional motion, GNSS and LTE preflight diagnostic configurations have isola
 
 The optional nRF Cloud Ground Fix profile can record the service that fulfilled a successful location request as `fulfilled_with` (`wifi`, `scell`, or `mcell`). The location-usage dashboard uses that field to report actual successful fixes by service. Earlier records without this information remain classified as Ground Fix or cellular with an unknown service. Update the API before installing firmware that emits the new field, since older telemetry validators reject unfamiliar fields.
 
+The optional [PMIC health sampling experiment](pmic-power-management.md) uses the same autonomous build and partition map. Use the experiment only with an updated local or test receiver and a recovery-capable device. [PMIC hardware test plan](pmic-hardware-test-plan.md)
+
 ## Tests
 
 The host tests run independently of the Nordic SDK and cover telemetry, queues, power policy, cloud request budgets and firmware manifest validation.

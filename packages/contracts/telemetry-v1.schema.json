@@ -992,6 +992,56 @@
                           }
                         ]
                       },
+                      "pmic_sampling": {
+                        "type": "object",
+                        "properties": {
+                          "method": {
+                            "type": "string",
+                            "const": "battery_trapezoidal_v1"
+                          },
+                          "window_ms": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 4294967295
+                          },
+                          "covered_ms": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 4294967295
+                          },
+                          "sample_count": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 100000
+                          },
+                          "slow_sample_count": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 100000
+                          },
+                          "estimated_current_ma": {
+                            "anyOf": [
+                              {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 10000
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "method",
+                          "window_ms",
+                          "covered_ms",
+                          "sample_count",
+                          "slow_sample_count",
+                          "estimated_current_ma"
+                        ],
+                        "additionalProperties": false
+                      },
                       "requested_mode": {
                         "type": "string",
                         "enum": [

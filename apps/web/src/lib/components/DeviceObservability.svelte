@@ -122,6 +122,16 @@
         </strong>
       </div>
       <div>
+        <span>PMIC低頻度電流推定</span><strong>
+          {format(diagnostics.power.pmic_sampling.estimated_current_ma, ' mA')}
+        </strong><small class="muted">
+          {diagnostics.power.pmic_sampling.windows}窓 ·
+          {diagnostics.power.pmic_sampling.covered_ms} / {diagnostics.power.pmic_sampling.window_ms} ms
+          ·
+          {diagnostics.power.pmic_sampling.samples}標本
+        </small>
+      </div>
+      <div>
         <span>受領済みアップロード</span><strong>
           {diagnostics.uploads.acknowledged_batches}回 / {diagnostics.uploads.accepted_records}件
         </strong>

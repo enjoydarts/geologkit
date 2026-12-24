@@ -10,7 +10,7 @@ static void test_telemetry(bool fixture_only) {
  gl_location location = { .latitude = -32.1234567, .longitude = 0, .accuracy_m = 8, .has_accuracy = true, .altitude_m = -12.5, .altitude_accuracy_m = 2.25, .speed_mps = 0.0, .ttff_ms = 12345, .has_altitude = true, .has_altitude_accuracy = true, .has_speed = true, .has_ttff_ms = true, .altitude_datum = "ellipsoid", .method = "gnss", .status = "ok" };
  gl_environment environment = { .temperature_c = 0, .humidity_pct = 0, .pressure_hpa = 1013.25, .has_temperature = true, .has_pressure = true, .status = "partial" };
  gl_health health = { .battery_pct = 0, .has_battery_pct = true };
- char json[1024]; size_t length;
+ char json[2048]; size_t length;
  assert(gl_encode_batch(&encoder, &time, &location, &environment, &health, json, 10, &length) != 0);
  assert(length == 0 && encoder.sequence == 7 && json[0] == '\0');
  assert(gl_encode_batch(&encoder, &time, &location, &environment, &health, json, sizeof json, &length) == 0);
@@ -117,6 +117,22 @@ static void test_telemetry(bool fixture_only) {
  health.power.requested_mode = "normal_moving";
  health.power.battery_current_ma = 10001.0;
  assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) != 0);
+ health.power.has_battery_current_ma = false;
+ health.power.has_current_sample_count = false;
+ health.power.has_current_coverage_ratio = false;
+ health.power.has_elapsed_battery_only_s = false;
+ health.power.pmic_sampling = (gl_pmic_sampling_data){ .enabled = true, .window_ms = 9000,
+     .covered_ms = 5000, .sample_count = 2, .slow_sample_count = 1, .estimated_current_ma = 0.0 };
+ assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) == 0);
+ assert(strstr(json, "\"battery_current_ma\":null") && !strstr(json, "\"current_sample_count\""));
+ assert(strstr(json, "\"pmic_sampling\":{\"method\":\"battery_trapezoidal_v1\",\"window_ms\":9000,"
+                    "\"covered_ms\":5000,\"sample_count\":2,\"slow_sample_count\":1,"
+                    "\"estimated_current_ma\":0.000}"));
+ health.power.pmic_sampling.covered_ms = 9001;
+ assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) != 0);
+ health.power.pmic_sampling.covered_ms = 0;
+ assert(gl_encode_batch(&encoder, &time, NULL, NULL, &health, json, sizeof json, &length) == 0);
+ assert(strstr(json, "\"estimated_current_ma\":null"));
  health.power.enabled = false;
  health.network = (gl_network_data){ .profile_id = "onomondo_production", .rat = "lte-m",
   .serving_plmn = "44010", .rsrp_dbm = -96, .rsrq_db = -10.5, .snr_db = 5,
@@ -193,6 +209,17 @@ static void test_telemetry(bool fixture_only) {
                         full_health_json, sizeof full_health_json, &length) == 0);
  assert(length <= sizeof full_health_json && strstr(full_health_json, "\"environment\"") &&
         strstr(full_health_json, "\"power\"") && strstr(full_health_json, "\"provider_uncertain\":4294967295"));
+ const size_t legacy_size = length;
+ full_health.power.has_battery_current_ma = false;
+ full_health.power.has_current_sample_count = false;
+ full_health.power.has_current_coverage_ratio = false;
+ full_health.power.has_elapsed_battery_only_s = false;
+ full_health.power.pmic_sampling = (gl_pmic_sampling_data){ .enabled = true,
+     .window_ms = 300000, .covered_ms = 285000, .sample_count = 64, .slow_sample_count = 58,
+     .estimated_current_ma = 4.5 };
+ assert(gl_encode_batch(&envelope_encoder, &time, NULL, &full_environment, &full_health,
+                        full_health_json, sizeof full_health_json, &length) == 0);
+ assert(length < legacy_size + 128 && strstr(full_health_json, "\"slow_sample_count\":58"));
 }
 static void test_motion_telemetry(void) {
  gl_batch_encoder encoder = { .boot_nonce = UINT64_C(0xdecade1234567890), .sequence = UINT32_C(0x80000000), .firmware_version = "0.1.5" };
