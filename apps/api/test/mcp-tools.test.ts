@@ -83,7 +83,7 @@ function fixture() {
 
 describe('MCP data tools', () => {
   it('defines a schema and output contract for every read tool', () => {
-    expect(Object.keys(mcpToolSchemas)).toHaveLength(17);
+    expect(Object.keys(mcpToolSchemas)).toHaveLength(20);
     expect(Object.keys(mcpToolOutputSchemas)).toEqual(Object.keys(mcpToolSchemas));
     expect(
       mcpToolSchemas.get_trip_summary.safeParse({
@@ -92,6 +92,116 @@ describe('MCP data tools', () => {
         to: '2026-01-01T00:00:00+09:00',
       }).success,
     ).toBe(false);
+  });
+
+  it('exposes bounded location and owner nRF Cloud usage through read-only schemas', async () => {
+    const { db, sqlite } = fixture();
+    const from = new Date(base - 60_000).toISOString();
+    const to = new Date(base + 120_000).toISOString();
+    const locationInput = { device_id: device, from, to };
+    expect(mcpToolSchemas.get_location_usage.safeParse(locationInput).success).toBe(true);
+    expect(
+      mcpToolSchemas.get_location_usage.safeParse({
+        ...locationInput,
+        to: new Date(base + 32 * 86400000).toISOString(),
+      }).success,
+    ).toBe(false);
+    const location = (await executeMcpTool(
+      db,
+      'owner',
+      'get_location_usage',
+      locationInput,
+    )) as any;
+    expect(mcpToolOutputSchemas.get_location_usage.safeParse(location).success).toBe(true);
+    expect(location.methods).toEqual(
+      expect.arrayContaining([expect.objectContaining({ key: 'gnss', records: 2, successful: 2 })]),
+    );
+    expect(location.cloud).toMatchObject({
+      groundfix: expect.objectContaining({ attempted: 0 }),
+      agnss_pgnss: expect.objectContaining({ attempted: 0 }),
+    });
+
+    expect(mcpToolSchemas.get_nrf_cloud_usage.safeParse({}).success).toBe(true);
+    const overview = (await executeMcpTool(db, 'owner', 'get_nrf_cloud_usage', {})) as any;
+    expect(mcpToolOutputSchemas.get_nrf_cloud_usage.safeParse(overview).success).toBe(true);
+    expect(overview).toMatchObject({
+      status: { usage_known: false },
+      estimate: { actual_usd: null },
+    });
+    const dailyFrom = new Date(Math.floor(base / 86400000) * 86400000).toISOString();
+    const dailyTo = new Date(Math.floor(base / 86400000) * 86400000 + 2 * 86400000).toISOString();
+    const dailyInput = {
+      from: dailyFrom,
+      to: dailyTo,
+      meter: 'wifi_cell_request',
+      limit: 1,
+    };
+    const day = Math.floor(base / 86400000) * 86400000;
+    sqlite
+      .prepare(
+        'INSERT INTO nrf_cloud_usage_daily(owner_id,day_ms,meter_key,attempted,succeeded,failed,uncertain,estimated_micro_usd) VALUES(?,?,?,?,?,?,?,?)',
+      )
+      .run('owner', day, 'wifi_cell_request', 3, 2, 1, 0, 6000);
+    sqlite
+      .prepare(
+        'INSERT INTO nrf_cloud_usage_daily(owner_id,day_ms,meter_key,attempted,succeeded,failed,uncertain,estimated_micro_usd) VALUES(?,?,?,?,?,?,?,?)',
+      )
+      .run('owner', day + 86400000, 'wifi_cell_request', 1, 1, 0, 0, 2000);
+    sqlite
+      .prepare(
+        'INSERT INTO nrf_cloud_usage_daily(owner_id,day_ms,meter_key,attempted,succeeded,failed,uncertain,estimated_micro_usd) VALUES(?,?,?,?,?,?,?,?)',
+      )
+      .run('other-owner', day, 'wifi_cell_request', 99, 99, 0, 0, 198000);
+    expect(mcpToolSchemas.get_nrf_cloud_daily_usage.safeParse(dailyInput).success).toBe(true);
+    const daily = (await executeMcpTool(
+      db,
+      'owner',
+      'get_nrf_cloud_daily_usage',
+      dailyInput,
+    )) as any;
+    expect(mcpToolOutputSchemas.get_nrf_cloud_daily_usage.safeParse(daily).success).toBe(true);
+    expect(daily).toMatchObject({
+      ok: true,
+      records: [
+        {
+          day_ms: day,
+          meter_key: 'wifi_cell_request',
+          attempted: 3,
+          succeeded: 2,
+          failed: 1,
+          estimated_usd: 0.006,
+        },
+      ],
+      next_cursor: expect.any(String),
+    });
+    const nextPage = (await executeMcpTool(db, 'owner', 'get_nrf_cloud_daily_usage', {
+      ...dailyInput,
+      cursor: daily.next_cursor,
+    })) as any;
+    expect(nextPage.records).toMatchObject([
+      { day_ms: day + 86400000, meter_key: 'wifi_cell_request', attempted: 1, succeeded: 1 },
+    ]);
+    expect(nextPage.next_cursor).toBeNull();
+    expect(
+      mcpToolSchemas.get_nrf_cloud_daily_usage.safeParse({ ...dailyInput, meter: 'invalid' })
+        .success,
+    ).toBe(false);
+  });
+
+  it('keeps usage queries scoped to the authenticated owner', async () => {
+    const { db } = fixture();
+    await expect(
+      executeMcpTool(db, 'owner', 'get_location_usage', {
+        device_id: other,
+        from: new Date(base - 1000).toISOString(),
+        to: new Date(base + 1000).toISOString(),
+      }),
+    ).rejects.toThrow('device_unavailable');
+    const own = (await executeMcpTool(db, 'owner', 'get_nrf_cloud_daily_usage', {
+      from: new Date(base - 86400000).toISOString(),
+      to: new Date(base + 86400000).toISOString(),
+    })) as any;
+    expect(own.ok).toBe(true);
   });
 
   it('hides precise coordinates from status while precise location returns datum as stored', async () => {

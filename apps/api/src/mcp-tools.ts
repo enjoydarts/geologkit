@@ -10,6 +10,8 @@ import {
 } from './device-diagnostics';
 import { nrfCloudShadowSchema, getNrfCloudShadow } from './nrf-cloud-shadow';
 import { compareDeviceRuns } from './device-comparison';
+import { getLocationUsage, locationMethodKeys } from './location-usage';
+import { CLOUD_METERS, getNrfCloudDailyUsage, getNrfCloudUsageOverview } from './cloud-usage';
 import {
   getSimUsage,
   simUsageInputSchema,
@@ -37,12 +39,38 @@ const historyBase = range.extend({ cursor: z.string().max(512).optional(), limit
 const diagnosticsInput = range
   .extend({ limit: boundedLimit })
   .refine((v) => Date.parse(v.to) - Date.parse(v.from) <= 7 * 86400000, 'range exceeds 7 days');
+const locationUsageInput = range.refine(
+  (v) => Date.parse(v.to) - Date.parse(v.from) <= 31 * 86400000,
+  'range exceeds 31 days',
+);
+const ownerDailyUsageInput = z
+  .strictObject({
+    from: iso,
+    to: iso,
+    meter: z.enum(CLOUD_METERS).optional(),
+    cursor: z.string().max(2048).optional(),
+    limit: z.number().int().min(1).max(1000).default(500),
+  })
+  .superRefine((v, ctx) => {
+    if (Date.parse(v.from) >= Date.parse(v.to))
+      ctx.addIssue({ code: 'custom', message: 'from must precede to', path: ['to'] });
+    if (Date.parse(v.to) - Date.parse(v.from) > 366 * 86400000)
+      ctx.addIssue({ code: 'custom', message: 'range exceeds 366 days', path: ['to'] });
+  });
 const comparisonInput = z
   .strictObject({
     device_id: deviceId,
     run_ids: z.array(z.string().trim().min(1).max(128)).min(2).max(8),
   })
   .refine((v) => new Set(v.run_ids).size === v.run_ids.length, 'duplicate run IDs');
+const locationCloudSchema = z.object({
+  attempted: z.number(),
+  succeeded: z.number(),
+  uncertain: z.number(),
+  failed: z.number(),
+  pending: z.number(),
+  reconciled: z.number(),
+});
 const comparisonOutput = z.object({
   device_id: z.string(),
   source: z.literal('geologkit_d1'),
@@ -147,6 +175,9 @@ export const mcpToolSchemas = {
   get_device_incidents: diagnosticsInput,
   get_nrf_cloud_device_status: z.strictObject({ device_id: deviceId }),
   compare_device_firmware_metrics: comparisonInput,
+  get_location_usage: locationUsageInput,
+  get_nrf_cloud_usage: z.strictObject({}),
+  get_nrf_cloud_daily_usage: ownerDailyUsageInput,
 } as const;
 export type McpToolName = keyof typeof mcpToolSchemas;
 export const mcpToolScopes: Record<McpToolName, 'read' | 'precise'> = {
@@ -167,6 +198,9 @@ export const mcpToolScopes: Record<McpToolName, 'read' | 'precise'> = {
   get_device_incidents: 'read',
   get_nrf_cloud_device_status: 'read',
   compare_device_firmware_metrics: 'read',
+  get_location_usage: 'read',
+  get_nrf_cloud_usage: 'read',
+  get_nrf_cloud_daily_usage: 'read',
 };
 export const mcpToolOutputSchemas: Record<McpToolName, z.ZodType> = {
   list_devices: z.object({ devices: z.array(deviceSchema), next_cursor: z.string().nullable() }),
@@ -304,6 +338,84 @@ export const mcpToolOutputSchemas: Record<McpToolName, z.ZodType> = {
   get_device_incidents: deviceIncidentsSchema,
   get_nrf_cloud_device_status: nrfCloudShadowSchema,
   compare_device_firmware_metrics: comparisonOutput,
+  get_location_usage: z.object({
+    device_id: z.string(),
+    from: z.number().int(),
+    to: z.number().int(),
+    methods: z.array(
+      z.object({
+        key: z.enum(locationMethodKeys),
+        records: z.number(),
+        successful: z.number(),
+        accuracy_count: z.number(),
+        average_accuracy_m: z.number().nullable(),
+      }),
+    ),
+    daily: z.array(
+      z.object({ day_ms: z.number(), key: z.enum(locationMethodKeys), successful: z.number() }),
+    ),
+    cloud: z.object({ groundfix: locationCloudSchema, agnss_pgnss: locationCloudSchema }),
+  }),
+  get_nrf_cloud_usage: z.object({
+    plan: z.object({
+      plan: z.enum(['free', 'pro', 'enterprise', 'unknown']),
+      period_start_ms: z.number().nullable(),
+      period_end_ms: z.number().nullable(),
+      budget_usd: z.number(),
+      active_device_count: z.number(),
+    }),
+    status: z.object({
+      blocked_reason: z.string().nullable(),
+      usage_known: z.boolean(),
+      estimate_known: z.boolean(),
+    }),
+    estimate: z.object({
+      estimated_usd: z.number().nullable(),
+      minimum_usd: z.number().nullable(),
+      reserved_usd: z.number().nullable(),
+      uncertain_usd: z.number().nullable(),
+      remaining_usd: z.number().nullable(),
+      actual_usd: z.number().nullable(),
+      forecast_usd: z.number().nullable(),
+    }),
+    meters: z.array(
+      z.object({
+        key: z.string(),
+        rate_usd: z.number(),
+        attempted: z.number(),
+        succeeded: z.number(),
+        failed: z.number(),
+        uncertain: z.number(),
+        reserved: z.number(),
+        settled: z.number(),
+        cap: z.number(),
+        day_cap: z.number(),
+      }),
+    ),
+    alerts: z.array(z.string()),
+    rates_confirmed: z.boolean(),
+    updated_at_ms: z.number().nullable(),
+    enforcement: z.string(),
+  }),
+  get_nrf_cloud_daily_usage: z.object({
+    requested_from: z.number(),
+    requested_to: z.number(),
+    bucket_from_ms: z.number(),
+    bucket_to_ms: z.number(),
+    ok: z.literal(true),
+    records: z.array(
+      z.object({
+        day_ms: z.number(),
+        meter_key: z.string(),
+        attempted: z.number(),
+        succeeded: z.number(),
+        failed: z.number(),
+        uncertain: z.number(),
+        estimated_usd: z.number(),
+      }),
+    ),
+    next_cursor: z.string().nullable(),
+  }),
 };
 
 const units: Record<string, string> = {
@@ -498,9 +610,58 @@ export async function executeMcpTool(
           : null,
     };
   }
+  if (name === 'get_nrf_cloud_usage') {
+    const overview = await getNrfCloudUsageOverview(db, ownerId);
+    // Deliberately omit organization/project references and internal policy/rate card versions.
+    return {
+      plan: {
+        plan: overview.plan.plan,
+        period_start_ms: overview.plan.period_start_ms,
+        period_end_ms: overview.plan.period_end_ms,
+        budget_usd: overview.plan.budget_usd,
+        active_device_count: overview.plan.active_device_count,
+      },
+      status: overview.status,
+      estimate: overview.estimate,
+      meters: overview.meters,
+      alerts: overview.alerts,
+      rates_confirmed: overview.rates_confirmed,
+      updated_at_ms: overview.updated_at_ms,
+      enforcement: overview.enforcement,
+    };
+  }
+  if (name === 'get_nrf_cloud_daily_usage') {
+    const from = Date.parse(args.from as string);
+    const to = Date.parse(args.to as string);
+    const result = await getNrfCloudDailyUsage(
+      db,
+      ownerId,
+      from,
+      to,
+      args.meter as string | undefined,
+      args.cursor as string | undefined,
+      args.limit as number,
+    );
+    if (!result.ok) throw Error(result.code);
+    return {
+      requested_from: from,
+      requested_to: to,
+      bucket_from_ms: Math.floor(from / 86400000) * 86400000,
+      bucket_to_ms: Math.ceil(to / 86400000) * 86400000,
+      ...result,
+    };
+  }
   const id = args.device_id as string;
   if (!(await owned(db, ownerId, id))) throw Error('device_unavailable');
   if (name === 'get_nrf_cloud_device_status') return getNrfCloudShadow(db, ownerId, id);
+  if (name === 'get_location_usage')
+    return {
+      device_id: id,
+      ...(await getLocationUsage(db, ownerId, id, {
+        from: Date.parse(args.from as string),
+        to: Date.parse(args.to as string),
+      })),
+    };
   if (name === 'compare_device_firmware_metrics') {
     const runIds = args.run_ids as string[];
     const comparisons = await compareDeviceRuns(db, ownerId, id, runIds, 5000);

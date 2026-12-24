@@ -52,6 +52,12 @@ const descriptions: Record<McpToolName, string> = {
     'Read cached nRF Cloud shadow summary and freshness; no external refresh.',
   compare_device_firmware_metrics:
     'Compare existing test run IDs using shared GNSS, power and SIM metrics; matched conditions are not verified.',
+  get_location_usage:
+    'Count recorded GNSS, Wi-Fi, SCELL and MCELL location methods and related nRF Cloud request ledger totals for one owned device; UTC range up to 31 days. It reads stored data only.',
+  get_nrf_cloud_usage:
+    'Current owner scoped nRF Cloud usage overview, budget, counters and alerts. Dollar values are GeoLogKit ledger and configured rate estimates; actual provider usage is not known here and no Cloud API is called. Private organization and project references are omitted.',
+  get_nrf_cloud_daily_usage:
+    'Paged owner scoped nRF Cloud daily usage ledger for a UTC range up to 366 days. Rows are UTC day buckets; requested bounds are rounded to UTC day boundaries by the service. Estimated dollars come from GeoLogKit ledger rates, not authoritative provider billing. No Cloud API is called.',
 };
 
 function validToolName(name: unknown): name is McpToolName {

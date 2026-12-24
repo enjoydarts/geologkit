@@ -34,7 +34,7 @@
         }}
     >
       <input type="hidden" name="intent" value={data.consent.intent} />
-      <p>許可すると、所有デバイスの状態・集計を読み取れます。</p>
+      <p>許可すると、所有デバイスの状態・集計、nRF Cloudの利用量と予算を読み取れます。</p>
       {#if data.consent.scopes.includes('geologkit:location')}
         <label>
           <input type="checkbox" name="precise_location" value="yes" /> 正確な座標・軌跡・滞在地点も許可する

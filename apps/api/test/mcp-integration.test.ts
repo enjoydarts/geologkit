@@ -253,6 +253,14 @@ describe('MCP OAuth and Streamable HTTP integration', () => {
       get_device_incidents: { device_id: ownerDevice, from: start, to: end },
       get_nrf_cloud_device_status: { device_id: ownerDevice },
       compare_device_firmware_metrics: { device_id: ownerDevice, run_ids: ['run-1', 'run-2'] },
+      get_location_usage: { device_id: ownerDevice, from: start, to: end },
+      get_nrf_cloud_usage: {},
+      get_nrf_cloud_daily_usage: {
+        from: start,
+        to: end,
+        meter: 'wifi_cell_request',
+        limit: 20,
+      },
     };
     let id = 3;
     for (const name of Object.keys(args) as McpToolName[]) {
@@ -269,6 +277,39 @@ describe('MCP OAuth and Streamable HTTP integration', () => {
       expect(result.result?.isError, name).not.toBe(true);
       expect(result.result?.structuredContent, name).toBeDefined();
     }
+  });
+
+  it('allows all three usage tools with read scope and rejects foreign device usage', async () => {
+    const f = fixture();
+    const { token } = await authorize(f, false);
+    const from = new Date(Date.now() - 60_000).toISOString();
+    const to = new Date(Date.now() + 60_000).toISOString();
+    for (const [name, args] of [
+      ['get_location_usage', { device_id: ownerDevice, from, to }],
+      ['get_nrf_cloud_usage', {}],
+      ['get_nrf_cloud_daily_usage', { from, to, meter: 'agnss_pgnss_request', limit: 5 }],
+    ] as const) {
+      const response = await rpc(f, token, {
+        jsonrpc: '2.0',
+        id: name,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      });
+      expect(response.status, name).toBe(200);
+      const body = (await response.json()) as any;
+      expect(body.result?.isError, name).not.toBe(true);
+      expect(body.result?.structuredContent, name).toBeDefined();
+    }
+    const foreign = await rpc(f, token, {
+      jsonrpc: '2.0',
+      id: 'foreign-usage',
+      method: 'tools/call',
+      params: {
+        name: 'get_location_usage',
+        arguments: { device_id: foreignDevice, from, to },
+      },
+    });
+    expect(((await foreign.json()) as any).result.isError).toBe(true);
   });
 
   it('serves identical SIM usage through OAuth read scope and owner HTTP, with no external identifiers', async () => {
