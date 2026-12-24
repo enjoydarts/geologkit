@@ -614,11 +614,18 @@ static bool pmic_health_sampling_stable_and_safe(const gl_health *health)
         return false;
     }
 #if defined(CONFIG_GEOLOGKIT_MOTION_TELEMETRY)
-    gl_motion_state_snapshot_data motion;
+    gl_motion_state_snapshot_data motion = {0};
     const uint64_t now_ms = (uint64_t)k_uptime_get();
-    return gl_motion_state_snapshot(&motion) &&
-        motion.state == GL_MOTION_STATIONARY && motion.stationary_quiet_confirmed &&
-        motion.activity_irq_available && now_ms >= motion.observed_monotonic_ms &&
+    const bool has_motion = gl_motion_state_snapshot(&motion);
+    const gl_power_motion_state motion_state = motion.state == GL_MOTION_MOVING
+        ? GL_POWER_MOTION_MOVING
+        : motion.state == GL_MOTION_STATIONARY ? GL_POWER_MOTION_STATIONARY
+        : GL_POWER_MOTION_UNKNOWN;
+    return has_motion &&
+        gl_pmic_motion_allows_slow_sampling(motion_state,
+            motion.stationary_quiet_confirmed, motion.activity_irq_available,
+            motion.speed_available, motion.speed_mps) &&
+        now_ms >= motion.observed_monotonic_ms &&
         now_ms - motion.observed_monotonic_ms <= UINT64_C(70000) &&
         !location_tracking_started && location_next_attempt_ms > (int64_t)now_ms &&
         !gl_autonomous_power_sensitive_work_active();

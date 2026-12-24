@@ -2,6 +2,7 @@
 #define GEOLOGKIT_PMIC_OBSERVATION_H
 
 #include "geologkit_core.h"
+#include "power_policy.h"
 
 #define GL_PMIC_SAMPLE_FAST_MS 1000U
 #define GL_PMIC_SAMPLE_IDLE_MS 5000U
@@ -18,6 +19,9 @@ typedef struct {
 } gl_pmic_observation;
 
 uint32_t gl_pmic_sample_period_ms(bool stable_and_safe);
+bool gl_pmic_motion_allows_slow_sampling(gl_power_motion_state motion_state,
+    bool stationary_quiet_confirmed, bool activity_irq_available,
+    bool speed_available, double speed_mps);
 bool gl_pmic_sample_due(int64_t now_ms, int64_t last_ms, uint32_t period_ms);
 void gl_pmic_observation_reset(gl_pmic_observation *window, int64_t now_ms);
 void gl_pmic_observation_break(gl_pmic_observation *window);

@@ -11,6 +11,24 @@ static void test_pmic_sampling(void)
 {
 	assert(gl_pmic_sample_period_ms(false) == 1000);
 	assert(gl_pmic_sample_period_ms(true) == 5000);
+	/* GNSS is intentionally paused during stationary sampling, so UNKNOWN is
+	 * acceptable when quiet ADXL evidence is trusted and no recent speed says moving. */
+	assert(gl_pmic_motion_allows_slow_sampling(GL_POWER_MOTION_UNKNOWN,
+		true, true, false, 0.0));
+	assert(gl_pmic_motion_allows_slow_sampling(GL_POWER_MOTION_STATIONARY,
+		true, true, false, 0.0));
+	assert(!gl_pmic_motion_allows_slow_sampling(GL_POWER_MOTION_MOVING,
+		true, true, false, 0.0));
+	assert(!gl_pmic_motion_allows_slow_sampling(GL_POWER_MOTION_UNKNOWN,
+		false, true, false, 0.0));
+	assert(!gl_pmic_motion_allows_slow_sampling(GL_POWER_MOTION_UNKNOWN,
+		true, false, false, 0.0));
+	assert(!gl_pmic_motion_allows_slow_sampling(GL_POWER_MOTION_UNKNOWN,
+		true, true, true, 0.31));
+	assert(gl_pmic_motion_allows_slow_sampling(GL_POWER_MOTION_UNKNOWN,
+		true, true, true, 0.30));
+	assert(!gl_pmic_motion_allows_slow_sampling(GL_POWER_MOTION_UNKNOWN,
+		true, true, true, NAN));
 	assert(gl_pmic_sample_due(0, -1, 5000));
 	assert(!gl_pmic_sample_due(4999, 0, 5000));
 	assert(gl_pmic_sample_due(5000, 0, 5000));

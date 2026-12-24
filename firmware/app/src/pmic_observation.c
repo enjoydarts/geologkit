@@ -7,6 +7,15 @@ uint32_t gl_pmic_sample_period_ms(bool stable_and_safe)
     return stable_and_safe ? GL_PMIC_SAMPLE_IDLE_MS : GL_PMIC_SAMPLE_FAST_MS;
 }
 
+bool gl_pmic_motion_allows_slow_sampling(gl_power_motion_state motion_state,
+    bool stationary_quiet_confirmed, bool activity_irq_available,
+    bool speed_available, double speed_mps)
+{
+    if (!stationary_quiet_confirmed || !activity_irq_available ||
+        motion_state == GL_POWER_MOTION_MOVING) return false;
+    return !speed_available || (isfinite(speed_mps) && speed_mps >= 0.0 && speed_mps <= 0.30);
+}
+
 bool gl_pmic_sample_due(int64_t now_ms, int64_t last_ms, uint32_t period_ms)
 {
     return last_ms < 0 || now_ms < last_ms || now_ms - last_ms >= period_ms;
