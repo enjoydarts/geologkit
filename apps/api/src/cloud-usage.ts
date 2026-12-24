@@ -484,6 +484,7 @@ export async function reserveNrfCloudAttempt(
   }
   if (parsed.data.result !== 'reserved')
     return { ok: false as const, code: 'reservation_required' };
+  if (grant.expires_at_ms <= now) return { ok: false as const, code: 'reservation_expired' };
   const attemptId = crypto.randomUUID();
   try {
     await db

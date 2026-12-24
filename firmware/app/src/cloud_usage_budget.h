@@ -95,6 +95,12 @@ int gl_cub_reserve(struct gl_cloud_usage_budget *state, enum gl_cub_meter meter,
 int gl_cub_reconcile(struct gl_cloud_usage_budget *state, enum gl_cub_meter meter,
 		     const char *attempt_id, bool authoritative);
 
+/* A reservation can be closed without provider dispatch only for the API's
+ * explicit expiry response to the initial reserved report. */
+bool gl_cub_is_expired_reservation_response(unsigned int http_status,
+					   const char *error_code,
+					   const char *result);
+
 /* Fixed-size versioned encoding with CRC. Output is exactly GL_CUB_SERIALIZED_SIZE.
  * Decode rejects corrupt, incompatible, or malformed persisted records.
  */

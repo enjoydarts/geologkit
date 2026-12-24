@@ -946,16 +946,22 @@ struct attempt_wire {
     char request_id[GL_CUB_ATTEMPT_ID_MAX + 1];
     char status[20];
 };
+struct cloud_error_wire { char code[32]; };
 static const struct json_obj_descr attempt_descr[] = {
     JSON_OBJ_DESCR_PRIM(struct attempt_wire, grant_id, JSON_TOK_STRING_BUF),
     JSON_OBJ_DESCR_PRIM(struct attempt_wire, request_id, JSON_TOK_STRING_BUF),
     JSON_OBJ_DESCR_PRIM(struct attempt_wire, status, JSON_TOK_STRING_BUF),
 };
+static const struct json_obj_descr cloud_error_descr[] = {
+	JSON_OBJ_DESCR_PRIM(struct cloud_error_wire, code, JSON_TOK_STRING_BUF),
+};
 
-static int report_cloud_attempt(const struct gl_provision_snapshot *provision, const char *grant_id,
-				const char *request_id, const char *meter, const char *result)
+static int report_cloud_attempt_ex(const struct gl_provision_snapshot *provision, const char *grant_id,
+				   const char *request_id, const char *meter, const char *result,
+				   bool *expired_reservation)
 {
     uplink_workspace.response.http_status = 0;
+	if (expired_reservation) *expired_reservation = false;
     if (!safe_cloud_id(grant_id, GL_CUB_GRANT_ID_MAX + 1) ||
 	    !safe_cloud_id(request_id, GL_CUB_ATTEMPT_ID_MAX + 1) ||
 	    !safe_cloud_id(meter, 16U)) return -EINVAL;
@@ -966,8 +972,18 @@ static int report_cloud_attempt(const struct gl_provision_snapshot *provision, c
     if (len < 0 || (size_t)len >= sizeof(body)) return -EMSGSIZE;
     int rc = cloud_post(provision, GL_LTE_API_CLOUD_ATTEMPT, body);
     if (rc) {
-		printk("GEOLOGKIT_CLOUD_LEDGER {\"status\":\"http_error\",\"code\":%d,\"http\":%d}\n",
-               rc, uplink_workspace.response.http_status);
+		struct cloud_error_wire error = {0};
+		int64_t fields = uplink_workspace.response.stage == GL_LTE_STAGE_COMPLETE &&
+			uplink_workspace.response.http_status == 409 &&
+			uplink_workspace.response.body_len > 0U ?
+			json_obj_parse(uplink_workspace.response.body, uplink_workspace.response.body_len,
+				       cloud_error_descr, ARRAY_SIZE(cloud_error_descr), &error) : 0;
+		bool expired = fields == 1 && gl_cub_is_expired_reservation_response(
+			uplink_workspace.response.http_status, error.code, result);
+		if (expired_reservation) *expired_reservation = expired;
+		printk("GEOLOGKIT_CLOUD_LEDGER {\"status\":\"http_error\",\"meter\":\"%s\",\"phase\":\"%s\",\"code\":%d,\"http\":%d,\"class\":\"%s\"}\n",
+		       meter, result, rc, uplink_workspace.response.http_status,
+		       expired ? "reservation_expired" : "request_error");
         return rc;
     }
     struct attempt_wire wire = {0};
@@ -980,6 +996,12 @@ static int report_cloud_attempt(const struct gl_provision_snapshot *provision, c
     return -EBADMSG;
 }
 
+static int report_cloud_attempt(const struct gl_provision_snapshot *provision, const char *grant_id,
+				const char *request_id, const char *meter, const char *result)
+{
+	return report_cloud_attempt_ex(provision, grant_id, request_id, meter, result, NULL);
+}
+
 static int reconcile_pending_cloud_attempt(const struct gl_provision_snapshot *provision,
 					    enum gl_cub_meter meter, const char *meter_name,
 					    const struct gl_cub_meter_state *state,
@@ -989,8 +1011,17 @@ static int reconcile_pending_cloud_attempt(const struct gl_provision_snapshot *p
 	uplink_workspace.response.http_status = 0;
 	if (!state || !state->pending || strcmp(state->grant.device_id, provision->device_uuid))
 		return -EINVAL;
-	int rc = report_cloud_attempt(provision, state->grant.grant_id,
-				      state->pending_attempt_id, meter_name, "reserved");
+	bool expired_reservation = false;
+	int rc = report_cloud_attempt_ex(provision, state->grant.grant_id,
+					 state->pending_attempt_id, meter_name, "reserved",
+					 &expired_reservation);
+	if (expired_reservation) {
+		int ack_rc = gl_cloud_store_ack(meter, state->pending_attempt_id);
+		if (ack_failed) *ack_failed = ack_rc != 0;
+		printk("GEOLOGKIT_CLOUD_LEDGER {\"status\":\"expired_reservation_closed\",\"meter\":\"%s\",\"phase\":\"reserved\",\"ack\":%d}\n",
+		       meter_name, ack_rc);
+		return ack_rc;
+	}
 	if (!rc) rc = report_cloud_attempt(provision, state->grant.grant_id,
 					   state->pending_attempt_id, meter_name, "uncertain");
 	if (!rc || rc == -EALREADY) {
@@ -1061,7 +1092,15 @@ static void try_groundfix(const struct gl_provision_snapshot *provision)
 #endif
     meter = gl_cloud_store_meter(GL_CUB_METER_GROUNDFIX);
     /* Commit a device-scoped reservation to the organization ledger before SDK I/O. */
-	rc = report_cloud_attempt(provision, meter->grant.grant_id, attempt_id, "groundfix", "reserved");
+	bool expired_reservation = false;
+	rc = report_cloud_attempt_ex(provision, meter->grant.grant_id, attempt_id,
+				     "groundfix", "reserved", &expired_reservation);
+	if (expired_reservation) {
+		int ack_rc = gl_cloud_store_ack(GL_CUB_METER_GROUNDFIX, attempt_id);
+		printk("GEOLOGKIT_CLOUD_LEDGER {\"status\":\"expired_reservation_closed\",\"meter\":\"groundfix\",\"phase\":\"reserved\",\"ack\":%d}\n",
+		       ack_rc);
+		return;
+	}
     if (rc == -EALREADY) { (void)gl_cloud_store_ack(GL_CUB_METER_GROUNDFIX, attempt_id); return; }
     if (rc) return;
     if (!gl_provision_is_started() || !atomic_get(&power_upload_allowed)) return;

@@ -51,6 +51,90 @@ function dbFixture() {
 }
 
 describe('nRF Cloud usage controls', () => {
+  it('rejects new reservations at grant expiry but keeps existing requests idempotent and reconcilable', async () => {
+    const { sqlite, db } = dbFixture();
+    try {
+      const now = Date.UTC(2026, 11, 19, 12);
+      const settings = await updateNrfCloudSettings(
+        db,
+        'owner',
+        {
+          plan: 'pro',
+          period_start_ms: Date.UTC(2026, 11, 1),
+          period_end_ms: Date.UTC(2027, 0, 1),
+          org_scope: 'org',
+          project_ref: 'project',
+          policy_version: 1,
+          rate_card_version: 1,
+          rates_confirmed: true,
+          budget_usd: 5,
+          enforcement: 'warn_only',
+          overage_consent: true,
+          c2c_enabled: false,
+          c2c_consent: false,
+        },
+        0,
+        now,
+      );
+      expect(settings.ok).toBe(true);
+      const issued = await issueNrfCloudGrant(db, 'owner', 'device', 'groundfix', now);
+      if (!issued.ok) throw new Error('grant missing');
+      const expiry = sqlite
+        .prepare('SELECT expires_at_ms FROM nrf_cloud_usage_grants WHERE grant_id=?')
+        .get(issued.grant.grant_id).expires_at_ms as number;
+      const newRequest = {
+        grant_id: issued.grant.grant_id,
+        meter: 'groundfix',
+        request_id: 'expired-new-request',
+        result: 'reserved',
+      };
+      expect(await reserveNrfCloudAttempt(db, 'owner', 'device', newRequest, expiry)).toMatchObject(
+        { ok: false, code: 'reservation_expired' },
+      );
+      expect(
+        sqlite.prepare('SELECT COUNT(*) AS count FROM nrf_cloud_usage_attempts').get(),
+      ).toMatchObject({ count: 0 });
+      const emptyOverview = await getNrfCloudUsageOverview(db, 'owner', expiry);
+      expect(emptyOverview.meters.find((meter) => meter.key === 'wifi_cell_request')).toMatchObject(
+        { attempted: 0 },
+      );
+
+      const existingRequest = { ...newRequest, request_id: 'created-before-expiry' };
+      expect(
+        await reserveNrfCloudAttempt(db, 'owner', 'device', existingRequest, expiry - 1),
+      ).toMatchObject({ ok: true, duplicate: false });
+      expect(
+        await reserveNrfCloudAttempt(db, 'owner', 'device', existingRequest, expiry),
+      ).toMatchObject({ ok: true, duplicate: true, attempt: { status: 'reserved' } });
+      expect(
+        await reserveNrfCloudAttempt(
+          db,
+          'owner',
+          'device',
+          { ...existingRequest, result: 'uncertain' },
+          expiry + 1,
+        ),
+      ).toMatchObject({ ok: true, duplicate: true, attempt: { status: 'uncertain' } });
+      expect(
+        await reserveNrfCloudAttempt(
+          db,
+          'owner',
+          'device',
+          { ...existingRequest, result: 'succeeded' },
+          expiry + 2,
+        ),
+      ).toMatchObject({ ok: true, duplicate: true, attempt: { status: 'uncertain' } });
+
+      const finalOverview = await getNrfCloudUsageOverview(db, 'owner', expiry + 3);
+      expect(finalOverview.meters.find((meter) => meter.key === 'wifi_cell_request')).toMatchObject(
+        { attempted: 1, succeeded: 0, uncertain: 1 },
+      );
+      expect(finalOverview.estimate.estimated_usd).toBe(1.99);
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('keeps manual confirmed invoice records separate from estimated attempts', async () => {
     const { sqlite, db } = dbFixture();
     try {

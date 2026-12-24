@@ -28,8 +28,39 @@ static void install(struct gl_cloud_usage_budget *s, struct gl_cub_grant *g, uin
 	assert(rc == 0);
 }
 
+static void test_expired_groundfix_recovery(void)
+{
+	struct gl_cloud_usage_budget state, restored;
+	struct gl_cub_grant old = grant(GL_CUB_METER_GROUNDFIX, "grant-gf-old", 1,
+		10000, 11800, 10, 10, 900);
+	struct gl_cub_grant renewed = grant(GL_CUB_METER_GROUNDFIX, "grant-gf-new", 2,
+		11800, 13600, 10, 10, 900);
+	char pending[GL_CUB_ATTEMPT_ID_MAX + 1U], next[sizeof(pending)];
+	uint8_t encoded[GL_CUB_SERIALIZED_SIZE];
+	assert(gl_cub_init(&state, "thingy-test-001", "2026-12") == 0);
+	install(&state, &old, 10000);
+	assert(gl_cub_reserve(&state, GL_CUB_METER_GROUNDFIX, 10001, true, true, pending) == 0);
+	assert(gl_cub_encode(&state, encoded) == 0);
+	assert(gl_cub_decode(&restored, encoded) == 0);
+	assert(gl_cub_install_grant(&restored, &renewed, 11800, true) == -EINPROGRESS);
+	assert(gl_cub_reconcile(&restored, GL_CUB_METER_GROUNDFIX, pending,
+		gl_cub_is_expired_reservation_response(409, "attempt_denied", "reserved")) == -EAGAIN);
+	assert(gl_cub_install_grant(&restored, &renewed, 11800, true) == -EINPROGRESS);
+	assert(gl_cub_reconcile(&restored, GL_CUB_METER_GROUNDFIX, pending,
+		gl_cub_is_expired_reservation_response(409, "reservation_expired", "reserved")) == 0);
+	install(&restored, &renewed, 11800);
+	assert(gl_cub_reserve(&restored, GL_CUB_METER_GROUNDFIX, 11801, true, true, next) == 0);
+	assert(strcmp(pending, next) != 0);
+}
+
 int main(void)
 {
+	test_expired_groundfix_recovery();
+	assert(gl_cub_is_expired_reservation_response(409U, "reservation_expired", "reserved"));
+	assert(!gl_cub_is_expired_reservation_response(409U, "reservation_expired", "uncertain"));
+	assert(!gl_cub_is_expired_reservation_response(409U, "conflict", "reserved"));
+	assert(!gl_cub_is_expired_reservation_response(0U, "reservation_expired", "reserved"));
+	assert(!gl_cub_is_expired_reservation_response(409U, NULL, "reserved"));
 	/* A persisted dispatch watermark has the same meaning after a reset.
 	 * Clock rollback cannot bypass it. */
 	const uint64_t last = 100000U;

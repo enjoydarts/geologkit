@@ -308,7 +308,8 @@ function usageError(c: Context, code: string) {
       : code === 'idempotency_conflict' ||
           code === 'grant_denied' ||
           code === 'attempt_denied' ||
-          code === 'reservation_required'
+          code === 'reservation_required' ||
+          code === 'reservation_expired'
         ? 409
         : 422;
   return c.json(

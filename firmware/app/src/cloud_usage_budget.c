@@ -178,6 +178,15 @@ int gl_cub_reconcile(struct gl_cloud_usage_budget *s, enum gl_cub_meter meter,
 	return 0;
 }
 
+bool gl_cub_is_expired_reservation_response(unsigned int http_status,
+					   const char *error_code,
+					   const char *result)
+{
+	return http_status == 409U && error_code != NULL && result != NULL &&
+		strcmp(error_code, "reservation_expired") == 0 &&
+		strcmp(result, "reserved") == 0;
+}
+
 /* Explicit little-endian, fixed-size persistence format. */
 struct writer { uint8_t *p; size_t n; };
 struct reader { const uint8_t *p; size_t n; };
