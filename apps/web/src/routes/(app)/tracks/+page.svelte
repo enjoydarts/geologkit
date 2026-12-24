@@ -1,24 +1,47 @@
 <script lang="ts">
+  import { onMount, untrack } from 'svelte';
   import MapView from '$lib/MapView.svelte';
   import { distanceKm, type LocationRecord } from '$lib/track';
   let { data } = $props();
   let method = $state('all');
-  let recoveryGaps = $state<any[] | null>(null);
-  let includeEstimates = $state(false);
-  let recoveryBusy = $state(false);
-  let recoveryStatus = $state('');
-  let recoveryError = $state('');
-  let recoveryMode = $state('road_vehicle');
-  let selectedDatasetId = $state('auto');
-  const compatibleDatasets = $derived(
-    (data.datasets ?? []).filter((item: any) => item.mode === recoveryMode),
+  let includeEstimates = $state<boolean | undefined>();
+  const preferenceKey = 'geologkit:automatic-road-recovery';
+  let automaticDevices = $state<string[]>([]);
+  let preferencesReady = $state(false);
+  const automaticViews = new Set<string>();
+  let requestSequence = 0;
+  let recovery = $state<{
+    key: string;
+    busy: boolean;
+    status: string;
+    error: string;
+    gaps?: any[];
+  } | null>(null);
+  const view = $derived(
+    data.device && typeof data.from === 'number' && typeof data.to === 'number'
+      ? {
+          device: data.device,
+          from: data.from,
+          to: data.to,
+          key: JSON.stringify([data.device, data.from, data.to]),
+        }
+      : null,
   );
-  const selectedDataset = $derived(
-    (data.datasets ?? []).find((item: any) => item.dataset_id === selectedDatasetId) ?? null,
-  );
-  const gaps = $derived(recoveryGaps ?? data.gaps ?? []);
+  const activeRecovery = $derived(recovery?.key === view?.key ? recovery : null);
+  const automaticEnabled = $derived(data.device ? automaticDevices.includes(data.device) : false);
+  const showEstimates = $derived(includeEstimates ?? automaticEnabled);
+  onMount(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(preferenceKey) ?? '[]');
+      if (Array.isArray(saved)) automaticDevices = saved.filter((id) => typeof id === 'string');
+    } catch {
+      // Keep the controls usable without browser storage.
+    }
+    preferencesReady = true;
+  });
+  const gaps = $derived(activeRecovery?.gaps ?? data.gaps ?? []);
   const estimatedRoutes = $derived(
-    includeEstimates
+    showEstimates
       ? gaps.flatMap((gap: any) => {
           if (gap.reconstruction_state !== 'accepted' || !gap.geometry_json) return [];
           try {
@@ -46,41 +69,68 @@
         : { ...r, data: { ...r.data, status: 'no_fix' } },
     ),
   );
-  async function evaluateRecovery(event: SubmitEvent) {
-    event.preventDefault();
+  function setAutomatic(enabled: boolean) {
     if (!data.device) return;
-    recoveryBusy = true;
-    recoveryStatus = '';
-    recoveryError = '';
+    automaticDevices = enabled
+      ? [...new Set([...automaticDevices, data.device])]
+      : automaticDevices.filter((id) => id !== data.device);
+    try {
+      localStorage.setItem(preferenceKey, JSON.stringify(automaticDevices));
+    } catch {
+      // Keep the preference for this session.
+    }
+  }
+  $effect(() => {
+    const current = view;
+    if (
+      !current ||
+      !automaticEnabled ||
+      !data.automaticRecoveryEligible ||
+      automaticViews.has(current.key)
+    )
+      return;
+    untrack(() => {
+      if (activeRecovery?.busy) return;
+      automaticViews.add(current.key);
+      void requestRecovery(current);
+    });
+  });
+  async function requestRecovery(current: NonNullable<typeof view>) {
+    const request = ++requestSequence;
+    recovery = { key: current.key, busy: true, status: '', error: '', gaps: activeRecovery?.gaps };
     try {
       const response = await fetch(
-        `/api/devices/${encodeURIComponent(data.device)}/route-recovery/jobs`,
+        `/api/devices/${encodeURIComponent(current.device)}/route-recovery/jobs`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            from_ms: data.from,
-            to_ms: data.to,
-            mode: recoveryMode,
-            ...(selectedDatasetId === 'auto'
-              ? { automatic: true }
-              : compatibleDatasets.some((item: any) => item.dataset_id === selectedDatasetId)
-                ? { dataset_id: selectedDatasetId }
-                : {}),
+            from_ms: current.from,
+            to_ms: current.to,
+            mode: 'road_vehicle',
+            automatic: true,
+            unattended: true,
           }),
         },
       );
       const result = await response.json();
       if (!response.ok) throw new Error(result.message ?? '復旧評価を開始できませんでした。');
-      recoveryGaps = result.gaps ?? [];
-      recoveryStatus = `評価完了 · 欠測区間 ${result.job?.gap_count ?? 0} 件 · 推定距離は計測距離に含めていません。`;
+      if (request !== requestSequence) return;
+      const gaps = result.gaps ?? [];
+      let status = `自動評価完了 · 欠測区間 ${gaps.length} 件`;
       if (String(result.job?.reason_codes ?? '').includes('automatic_search_limit')) {
-        recoveryStatus += ' 一部の区間は自動検索の処理上限に達しました。';
+        status += ' · 一部の区間は道路検索の処理上限に達しました。';
       }
+      recovery = { key: current.key, busy: false, status, error: '', gaps };
     } catch (error) {
-      recoveryError = String(error).replace(/^Error: /, '');
-    } finally {
-      recoveryBusy = false;
+      if (request !== requestSequence) return;
+      recovery = {
+        key: current.key,
+        busy: false,
+        status: '',
+        error: String(error).replace(/^Error: /, ''),
+        gaps: recovery?.gaps,
+      };
     }
   }
   const reasonLabel = (raw: string | null | undefined) => {
@@ -148,7 +198,11 @@
   </div>
   {#if gaps.some((gap: any) => gap.reconstruction_state === 'accepted')}
     <label class="estimated-toggle">
-      <input type="checkbox" bind:checked={includeEstimates} />
+      <input
+        type="checkbox"
+        checked={showEstimates}
+        onchange={(event) => (includeEstimates = event.currentTarget.checked)}
+      />
       推定ルートを表示（実測距離には含めない · 推定 {distanceKm(rows).toFixed(2)} km + {(
         estimatedDistance / 1000
       ).toFixed(2)} km）
@@ -163,53 +217,31 @@
 <section class="panel recovery-panel">
   <h3>測位欠測ルートの復旧評価</h3>
   <p>
-    評価は明示操作時だけ行います。失敗記録と同じ起動内の有効なGNSSアンカーがある区間のみ対象です。推定線は計測軌跡から分離され、距離集計に入りません。
+    道路車両で使う端末は、設定をオンにすると移動履歴を開いた際に評価します。推定ルートは実測距離に含めません。
   </p>
   {#if data.recoveryAvailable === false}
     <p class="muted">
       復旧APIを利用できません。データベースのroute recovery migration適用後に表示されます。
     </p>
   {:else}
-    <form onsubmit={evaluateRecovery}>
-      <label>
-        移動モード<select bind:value={recoveryMode}>
-          <option value="road_vehicle">道路車両</option><option value="walking">徒歩</option>
-          <option value="rail">鉄道（補間禁止）</option><option value="unknown">不明</option>
-        </select>
-      </label>
-      <label>
-        ローカル道路データセット
-        <select bind:value={selectedDatasetId}>
-          <option value="auto">自動選択（登録済みの地域データ）</option>
-          <option value="">道路データを使用しない</option>
-          {#each compatibleDatasets as dataset (dataset.dataset_id)}
-            <option value={dataset.dataset_id}>
-              {dataset.dataset_id} · {dataset.provenance.dataset_version}
-            </option>
-          {/each}
-        </select>
-      </label>
-      {#if selectedDataset}
-        <p class="dataset-attribution">
-          {selectedDataset.provenance.attribution} · {selectedDataset.provenance.license}
-          · {selectedDataset.provenance.source_uri}
-          {#if selectedDataset.incomplete_reasons?.length}
-            · 検索範囲に制限あり
-          {/if}
-        </p>
-      {:else if selectedDatasetId === 'auto'}
-        <p class="muted">公開OSM道路データから欠測区間ごとに対象地域を選択します。</p>
-      {:else if compatibleDatasets.length === 0}
-        <p class="muted">
-          このモードに対応するローカル道路データセットはありません。外部サービスには問い合わせません。
-        </p>
-      {/if}
-      <button class="primary" type="submit" disabled={recoveryBusy || !data.device}>
-        {recoveryBusy ? '欠測を評価中…' : 'この日の欠測を評価'}
-      </button>
-      <p role="status" class="muted">{recoveryStatus}</p>
-      {#if recoveryError}<p class="recovery-error" role="alert">{recoveryError}</p>{/if}
-    </form>
+    <label class="estimated-toggle">
+      <input
+        type="checkbox"
+        checked={automaticEnabled}
+        disabled={!data.device || !preferencesReady}
+        onchange={(event) => setAutomatic(event.currentTarget.checked)}
+      />
+      この端末の道路車両ルートを、移動履歴を開いたときに自動評価する
+    </label>
+    <p class="muted">
+      設定はこのブラウザに端末ごとに保存されます。徒歩や鉄道の履歴を見るときはオフにしてください。道路データは日本各地のOSM地域データから区間ごとに自動選択します。
+    </p>
+    <p role="status" class="muted">
+      {activeRecovery?.busy ? '欠測を自動評価中…' : (activeRecovery?.status ?? '')}
+    </p>
+    {#if activeRecovery?.error}<p class="recovery-error" role="alert">
+        {activeRecovery.error}
+      </p>{/if}
     {#if gaps.length}
       <h4>欠測区間と候補</h4>
       <ol class="recovery-gaps">
@@ -238,7 +270,7 @@
               </small>{/if}
           </li>{/each}
       </ol>
-    {:else if recoveryStatus}<p class="muted">対象となる明示的なGNSS失敗記録はありません。</p>{/if}
+    {:else if activeRecovery?.status}<p class="muted">評価対象の欠測区間はありません。</p>{/if}
   {/if}
 </section>
 
@@ -262,29 +294,12 @@
     margin-top: 18px;
     min-width: 0;
   }
-  .recovery-panel > *,
-  .recovery-panel form > * {
+  .recovery-panel > * {
     min-width: 0;
   }
-  .recovery-panel > p,
-  .recovery-panel form > p {
+  .recovery-panel > p {
     margin: 0;
     color: var(--glk-muted);
-  }
-  .recovery-panel form {
-    display: grid;
-    gap: 14px;
-  }
-  .recovery-panel form > label {
-    display: grid;
-    gap: 6px;
-  }
-  .recovery-panel form select {
-    width: 100%;
-    max-width: 100%;
-  }
-  .dataset-attribution {
-    overflow-wrap: anywhere;
   }
   .globe-link {
     flex: 0 0 auto;

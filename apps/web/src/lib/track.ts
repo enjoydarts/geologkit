@@ -1,5 +1,6 @@
 export type LocationRecord = {
   id: string;
+  boot_id?: string;
   observed_at_ms: number | null;
   data: {
     method: string;

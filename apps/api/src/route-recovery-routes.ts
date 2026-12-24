@@ -301,6 +301,7 @@ const jobSchema = z
     graph: graphSchema.optional(),
     dataset_id: z.string().regex(datasetId).optional(),
     automatic: z.boolean().optional(),
+    unattended: z.boolean().optional(),
   })
   .superRefine((input, context) => {
     if (
@@ -313,6 +314,15 @@ const jobSchema = z
         code: 'custom',
         path: ['dataset_id'],
         message: 'choose a single graph source',
+      });
+    if (
+      input.unattended &&
+      (!input.automatic || input.mode !== 'road_vehicle' || input.graph || input.dataset_id)
+    )
+      context.addIssue({
+        code: 'custom',
+        path: ['unattended'],
+        message: 'unattended recovery requires automatic road_vehicle mode',
       });
   });
 
@@ -578,6 +588,7 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
   if (
     input.to_ms <= input.from_ms ||
     input.to_ms - input.from_ms > 31 * day ||
+    (input.unattended && input.to_ms - input.from_ms > day) ||
     input.to_ms > Date.now() + day
   )
     return bad(c, 422, 'invalid_range');
@@ -609,6 +620,7 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
       to: input.to_ms,
       mode: input.mode,
       ...(input.automatic ? { automatic: true } : {}),
+      ...(input.unattended ? { unattended: true } : {}),
       graph: jobDataset
         ? {
             graph_sha256: jobDataset.graph_sha256,
@@ -658,6 +670,7 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
   }
   const gapIds: string[] = [];
   for (const group of groups.values()) {
+    if (input.unattended && !group.after) continue;
     const end = group.after?.observedAtMs ?? null;
     const previousOpen = group.after
       ? await c.env.DB.prepare(
@@ -711,10 +724,12 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
   const oldCells = new Map<string, RoadDataset[]>();
   const packedRegions: PackedRegionCache = new Map();
   const autoGraphs = new Map<string, Graph | null>();
-  const legacyDatasets = input.automatic ? ((await loadDatasetCatalog(c)) ?? []) : [];
+  let legacyDatasets: RoadDataset[] | null =
+    input.automatic && !input.unattended ? ((await loadDatasetCatalog(c)) ?? []) : null;
   const autoFingerprints: string[] = [];
   let reconstructionCount = 0;
   let acceptedCount = 0;
+  let eligibleCount = 0;
   for (const gapId of gapIds) {
     const gap = await c.env.DB.prepare(
       'SELECT * FROM route_gap WHERE id=? AND device_id=? AND owner_id=?',
@@ -722,6 +737,21 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
       .bind(gapId, id, c.get('ownerId'))
       .first<Record<string, any>>();
     if (!gap || !gap.anchor_after_id) continue;
+    if (input.unattended) {
+      // Never replace manual or earlier automatic work in the background. Do
+      // this check before any regional catalogue or graph reads.
+      const prior = await c.env.DB.prepare(
+        'SELECT id,state FROM route_reconstruction WHERE gap_id=? ORDER BY revision DESC LIMIT 1',
+      )
+        .bind(gapId)
+        .first<{ id: string; state: string }>();
+      if (prior) {
+        reconstructionCount++;
+        if (prior.state === 'accepted') acceptedCount++;
+        continue;
+      }
+    }
+    eligibleCount++;
     const [beforeRow, afterRow] = await Promise.all([
       c.env.DB.prepare('SELECT * FROM telemetry_records WHERE device_id=? AND record_id=?')
         .bind(id, gap.anchor_before_id)
@@ -741,6 +771,9 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
     let graphFingerprint = jobGraphFingerprint;
     let autoReason: string | null = null;
     if (input.automatic && (input.mode === 'road_vehicle' || input.mode === 'walking')) {
+      // For unattended work, defer the global v1 catalog read until after the
+      // prior-reconstruction check above. This retains legacy self-hosted data.
+      if (legacyDatasets === null) legacyDatasets = (await loadDatasetCatalog(c)) ?? [];
       const cells: RoadDataset[] = [];
       let cellLimitReached = false;
       for (const coordinate of [before.coordinate, after.coordinate]) {
@@ -881,11 +914,6 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
         graph: graphFingerprint,
       }),
     );
-    const previous = await c.env.DB.prepare(
-      'SELECT COALESCE(MAX(revision),0) AS revision FROM route_reconstruction WHERE gap_id=?',
-    )
-      .bind(gapId)
-      .first<{ revision: number }>();
     const existing = await c.env.DB.prepare(
       "SELECT id,state FROM route_reconstruction WHERE gap_id=? AND method='map_inferred' AND algorithm_version='local-graph-dijkstra-v1' AND graph_version=? AND input_fingerprint=?",
     )
@@ -896,40 +924,64 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
       if (existing.state === 'accepted') acceptedCount++;
       continue;
     }
-    const revision = (previous?.revision ?? 0) + 1;
-    const reconstructionId = `reconstruction-${(await digest(`${gapId}:${revision}:${inputFingerprint}`)).slice(0, 40)}`;
-    await c.env.DB.prepare(
-      "UPDATE route_reconstruction SET state='superseded' WHERE gap_id=? AND state IN ('accepted','ambiguous','unresolved','failed')",
-    )
-      .bind(gapId)
-      .run();
-    await c.env.DB.prepare(
-      `INSERT INTO route_reconstruction(id,owner_id,device_id,gap_id,revision,method,state,reason_codes,input_fingerprint,algorithm_version,graph_version,input_anchor_ids,input_capture_ids,geometry_json,estimated_distance_m,mean_speed_mps,uncertainty_m,quality,candidate_count,created_at_ms,provenance_json)
-       VALUES(?,?,?,?,?,'map_inferred',?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?)`,
-    )
-      .bind(
-        reconstructionId,
-        c.get('ownerId'),
-        id,
-        gapId,
-        revision,
-        state,
-        JSON.stringify(reasons),
-        inputFingerprint,
-        'local-graph-dijkstra-v1',
-        graphVersion,
-        JSON.stringify([before.recordId, after.recordId]),
-        JSON.stringify([]),
-        candidate ? JSON.stringify(candidate.geometry) : null,
-        candidate?.distanceM ?? null,
-        state === 'accepted' ? evaluation.meanSpeedMps : null,
-        candidate ? Math.max(before.accuracyM, after.accuracyM) + 5 : null,
-        state === 'accepted' ? 'estimated' : 'unresolved',
-        Math.min(ROUTE_LIMITS.maxCandidates, state === 'accepted' ? 1 : evaluation.candidateCount),
-        now,
-        JSON.stringify(provenance),
+    const reconstructionId = `reconstruction-${(
+      await digest(
+        `${gapId}:${inputFingerprint}:${input.unattended ? 'auto' : crypto.randomUUID()}`,
       )
-      .run();
+    ).slice(0, 40)}`;
+    const values = [
+      reconstructionId,
+      c.get('ownerId'),
+      id,
+      gapId,
+      state,
+      JSON.stringify(reasons),
+      inputFingerprint,
+      'local-graph-dijkstra-v1',
+      graphVersion,
+      JSON.stringify([before.recordId, after.recordId]),
+      JSON.stringify([]),
+      candidate ? JSON.stringify(candidate.geometry) : null,
+      candidate?.distanceM ?? null,
+      state === 'accepted' ? evaluation.meanSpeedMps : null,
+      candidate ? Math.max(before.accuracyM, after.accuracyM) + 5 : null,
+      state === 'accepted' ? 'estimated' : 'unresolved',
+      Math.min(ROUTE_LIMITS.maxCandidates, state === 'accepted' ? 1 : evaluation.candidateCount),
+      now,
+      JSON.stringify(provenance),
+    ];
+    const manualInsert = c.env.DB.prepare(
+      `INSERT INTO route_reconstruction(id,owner_id,device_id,gap_id,revision,method,state,reason_codes,input_fingerprint,algorithm_version,graph_version,input_anchor_ids,input_capture_ids,geometry_json,estimated_distance_m,mean_speed_mps,uncertainty_m,quality,candidate_count,created_at_ms,provenance_json)
+       SELECT ?,?,?,?,COALESCE((SELECT MAX(revision) FROM route_reconstruction WHERE gap_id=?),0)+1,'map_inferred',?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?
+       WHERE NOT EXISTS (SELECT 1 FROM route_reconstruction WHERE gap_id=? AND method='map_inferred' AND algorithm_version='local-graph-dijkstra-v1' AND graph_version=? AND input_fingerprint=?)`,
+    ).bind(...values.slice(0, 4), gapId, ...values.slice(4), gapId, graphVersion, inputFingerprint);
+    const inserted = input.unattended
+      ? await c.env.DB.prepare(
+          `INSERT INTO route_reconstruction(id,owner_id,device_id,gap_id,revision,method,state,reason_codes,input_fingerprint,algorithm_version,graph_version,input_anchor_ids,input_capture_ids,geometry_json,estimated_distance_m,mean_speed_mps,uncertainty_m,quality,candidate_count,created_at_ms,provenance_json)
+           SELECT ?,?,?,?,1,'map_inferred',?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?
+           WHERE NOT EXISTS (SELECT 1 FROM route_reconstruction WHERE gap_id=?)`,
+        )
+          .bind(...values, gapId)
+          .run()
+      : (
+          await c.env.DB.batch([
+            c.env.DB.prepare(
+              "UPDATE route_reconstruction SET state='superseded' WHERE gap_id=? AND state IN ('accepted','ambiguous','unresolved','failed') AND NOT EXISTS (SELECT 1 FROM route_reconstruction WHERE gap_id=? AND method='map_inferred' AND algorithm_version='local-graph-dijkstra-v1' AND graph_version=? AND input_fingerprint=?)",
+            ).bind(gapId, gapId, graphVersion, inputFingerprint),
+            manualInsert,
+          ])
+        )[1];
+    if (!inserted.meta?.changes) {
+      // A concurrent request won the insert or produced the same fingerprint.
+      reconstructionCount++;
+      const winner = await c.env.DB.prepare(
+        'SELECT state FROM route_reconstruction WHERE gap_id=? ORDER BY revision DESC LIMIT 1',
+      )
+        .bind(gapId)
+        .first<{ state: string }>();
+      if (winner?.state === 'accepted') acceptedCount++;
+      continue;
+    }
     reconstructionCount++;
     if (state === 'accepted') acceptedCount++;
   }
@@ -937,6 +989,10 @@ routes.post('/api/devices/:id/route-recovery/jobs', async (c) => {
     ? await digest(JSON.stringify([fingerprint, autoFingerprints]))
     : fingerprint;
   const jobId = `routejob-${finalFingerprint.slice(0, 40)}`;
+  if (input.unattended && eligibleCount === 0) {
+    const gaps = await getGaps(c, id, input.from_ms, input.to_ms);
+    return c.json({ job: null, gaps: gaps.results, estimated_distance_included: false });
+  }
   await c.env.DB.prepare(
     `INSERT OR IGNORE INTO route_recovery_job(id,owner_id,device_id,from_ms,to_ms,mode,input_fingerprint,state,reason_codes,gap_count,reconstruction_count,created_at_ms)
      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,

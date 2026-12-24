@@ -35,6 +35,18 @@ async function fixture(before: [number, number] = [139, 35]) {
         },
       };
     },
+    async batch(statements: Array<{ run: () => Promise<{ meta: { changes: number } }> }>) {
+      sqlite.exec('BEGIN IMMEDIATE');
+      try {
+        const results = [];
+        for (const statement of statements) results.push(await statement.run());
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    },
   };
   const objects = new Map<string, Uint8Array>();
   const EXPORTS = {
@@ -166,6 +178,102 @@ const graph = {
 };
 
 describe('owner route recovery jobs', () => {
+  it('runs unattended recovery only for a bounded road vehicle window and never replaces prior work', async () => {
+    const { sqlite, request, objects } = await fixture();
+    try {
+      const path = `/api/devices/${device}/route-recovery/jobs`;
+      const manual = await request(path, 'owner-token', 'POST', {
+        from_ms: 0,
+        to_ms: 500000,
+        mode: 'road_vehicle',
+      });
+      expect(manual.status).toBe(200);
+      const prior = sqlite.prepare('SELECT id,state FROM route_reconstruction LIMIT 1').get() as {
+        id: string;
+        state: string;
+      };
+      const jobsBefore = sqlite.prepare('SELECT count(*) AS n FROM route_recovery_job').get();
+      const auto = await request(path, 'owner-token', 'POST', {
+        from_ms: 0,
+        to_ms: 500000,
+        mode: 'road_vehicle',
+        automatic: true,
+        unattended: true,
+      });
+      expect(auto.status).toBe(200);
+      expect(await auto.json()).toMatchObject({
+        job: null,
+        gaps: [{ reconstruction_state: 'unresolved' }],
+      });
+      expect(sqlite.prepare('SELECT id,state FROM route_reconstruction LIMIT 1').get()).toEqual(
+        prior,
+      );
+      expect(sqlite.prepare('SELECT count(*) AS n FROM route_recovery_job').get()).toEqual(
+        jobsBefore,
+      );
+      expect(objects.size).toBe(0); // Prior results are skipped before R2 catalog access.
+
+      expect(
+        (
+          await request(path, 'owner-token', 'POST', {
+            from_ms: 0,
+            to_ms: 2 * 86400000,
+            mode: 'road_vehicle',
+            automatic: true,
+            unattended: true,
+          })
+        ).status,
+      ).toBe(422);
+      expect(
+        (
+          await request(path, 'owner-token', 'POST', {
+            from_ms: 0,
+            to_ms: 500000,
+            mode: 'walking',
+            automatic: true,
+            unattended: true,
+          })
+        ).status,
+      ).toBe(422);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('stores a first unattended reconstruction without a manual revision update', async () => {
+    const { sqlite, request, objects } = await fixture();
+    try {
+      seedDataset(objects, {
+        ...graph,
+        provenance: { ...graph.provenance, dataset_id: 'fixture-osm-v1' },
+      });
+      objects.set('roads/osm/v2/cells/2780_700.json', objects.get('roads/osm/v1/catalog.json')!);
+      objects.delete('roads/osm/v1/catalog.json');
+      const result = await request(
+        `/api/devices/${device}/route-recovery/jobs`,
+        'owner-token',
+        'POST',
+        {
+          from_ms: 0,
+          to_ms: 500000,
+          mode: 'road_vehicle',
+          automatic: true,
+          unattended: true,
+        },
+      );
+      expect(result.status).toBe(200);
+      expect(await result.json()).toMatchObject({
+        job: { reconstruction_count: 1 },
+        gaps: [{ reconstruction_state: 'accepted' }],
+      });
+      expect(sqlite.prepare('SELECT revision FROM route_reconstruction').get()).toMatchObject({
+        revision: 1,
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('loads a v3 packed graph with a range read and fails closed when packed bytes are corrupt', async () => {
     const { sqlite, request, objects } = await fixture();
     try {

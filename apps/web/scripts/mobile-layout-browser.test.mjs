@@ -148,6 +148,7 @@ const meter = {
   cap: 1000,
   rate_usd: 0.001,
 };
+const recoveryRequests = [];
 const pageOf = (records) => ({ records, next_cursor: null });
 const simDaily = {
   day: date,
@@ -187,12 +188,38 @@ const simLine = {
   missing: [],
   daily: [simDaily],
 };
-const api = createServer((req, res) => {
+const api = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   const p = url.pathname;
   res.setHeader('content-type', 'application/json');
   let value;
-  if (p === '/api/devices')
+  if (req.method === 'POST' && p.endsWith('/route-recovery/jobs')) {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    recoveryRequests.push(JSON.parse(raw));
+    value = {
+      job: { reason_codes: [] },
+      gaps: [
+        {
+          id: 'synthetic-estimate',
+          state: 'closed',
+          reconstruction_state: 'accepted',
+          start_ms: now - 180000,
+          end_ms: now - 60000,
+          estimated_distance_m: 1234,
+          mean_speed_mps: 2.1,
+          uncertainty_m: 120,
+          geometry_json: JSON.stringify({
+            type: 'LineString',
+            coordinates: [
+              [139.762, 35.682],
+              [139.764, 35.684],
+            ],
+          }),
+        },
+      ],
+    };
+  } else if (p === '/api/devices')
     value = { devices: [device, { id: 'second-device', name: 'セカンドデバイス' }] };
   else if (p.endsWith('/summary'))
     value = {
@@ -427,7 +454,6 @@ const api = createServer((req, res) => {
       scopes: ['geologkit:location'],
     };
   else if (p.endsWith('/route-recovery/gaps')) value = { gaps: [] };
-  else if (p === '/api/route-recovery/datasets') value = { datasets: [] };
   else {
     res.statusCode = 404;
     value = { code: 'synthetic_not_found' };
@@ -571,6 +597,47 @@ try {
     }
     console.log(`Checked ${route}`);
   }
+  await page.goto(base + '/tracks?device=' + device.id + '&date=' + date);
+  const automaticRecovery = page.getByLabel(
+    'この端末の道路車両ルートを、移動履歴を開いたときに自動評価する',
+  );
+  await page.getByRole('heading', { name: '測位欠測ルートの復旧評価' }).waitFor();
+  assert.equal(
+    await page.getByRole('button', { name: 'この日の欠測を評価' }).count(),
+    0,
+    'the tracks page does not expose manual evaluation',
+  );
+  assert.equal(
+    await page.getByLabel('道路データセット（手動評価用）').count(),
+    0,
+    'the tracks page does not expose manual dataset selection',
+  );
+  await automaticRecovery.check();
+  await page.waitForFunction(
+    () => document.querySelector('[role="status"]')?.textContent?.includes('自動評価完了'),
+    null,
+    { timeout: 5000 },
+  );
+  assert.equal(recoveryRequests.length, 1, 'enabling automatic recovery evaluates the open day');
+  assert.deepEqual(
+    {
+      mode: recoveryRequests[0].mode,
+      automatic: recoveryRequests[0].automatic,
+      unattended: recoveryRequests[0].unattended,
+    },
+    { mode: 'road_vehicle', automatic: true, unattended: true },
+    'automatic evaluation is restricted to unattended road vehicle recovery',
+  );
+  await page.getByText('推定ルートを表示（実測距離には含めない', { exact: false }).waitFor();
+  assert.match(
+    await page.locator('.estimated-toggle').first().innerText(),
+    /実測距離には含めない.*推定.*\+/s,
+    'estimated route distance is shown separately from recorded distance',
+  );
+  await page.reload();
+  await page.getByRole('status').filter({ hasText: '自動評価完了' }).waitFor();
+  assert.equal(recoveryRequests.length, 2, 'automatic recovery preference persists after reload');
+  assert.equal(recoveryRequests[1].unattended, true);
   await page.goto(base + '/location-usage?device=' + device.id + '&period=7d');
   await page.locator('.period a[aria-current="page"]').filter({ hasText: '7日' }).waitFor();
   await page.getByRole('link', { name: '24時間' }).click();
