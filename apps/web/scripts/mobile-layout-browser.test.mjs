@@ -568,6 +568,20 @@ try {
       );
       assert.match(rendered, /低頻度 20/, 'Power shows low-frequency sample count');
     }
+    if (route === '/usage') {
+      const meterTable = page
+        .locator('section')
+        .filter({ has: page.getByRole('heading', { name: expected, exact: true }) })
+        .getByRole('table');
+      assert.equal(
+        await meterTable.getByRole('columnheader', { name: '試行', exact: true }).count(),
+        1,
+      );
+      assert.equal(
+        await meterTable.getByRole('columnheader', { name: '経路', exact: true }).count(),
+        0,
+      );
+    }
     // Exercise disclosure content such as charts' data tables and comparison forms.
     await page.locator('main details').evaluateAll((items) => {
       for (const item of items) item.open = true;

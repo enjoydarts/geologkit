@@ -240,16 +240,15 @@
         <table>
           <thead>
             <tr>
-              <th>メーター</th><th>経路</th><th>試行</th><th>成功</th><th>失敗</th><th>
-                不確定
-              </th><th> 上限 </th><th>GeoLogKit推定額</th>
+              <th>メーター</th><th>試行</th><th>成功</th><th>失敗</th><th> 不確定 </th><th>
+                上限
+              </th><th>GeoLogKit推定額</th>
             </tr>
           </thead>
           <tbody>
             {#each meters as meter (meter.key)}
               <tr>
                 <td>{meterNames[meter.key] ?? meter.key}</td>
-                <td>経路内訳は未提供</td>
                 <td>{meter.attempted ?? '—'}</td><td>{meter.succeeded ?? '—'}</td>
                 <td>{meter.failed ?? '—'}</td><td>{meter.uncertain ?? '—'}</td>
                 <td>{meter.cap == null ? '—' : meter.cap}</td>
