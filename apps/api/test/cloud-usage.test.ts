@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import {
+  getNrfCloudUsageSpikes,
   getNrfCloudUsageOverview,
   issueNrfCloudGrant,
   reserveNrfCloudAttempt,
@@ -51,6 +52,93 @@ function dbFixture() {
 }
 
 describe('nRF Cloud usage controls', () => {
+  it('reports cap forecasts, meter success rates and one-hour usage spikes', async () => {
+    const { sqlite, db } = dbFixture();
+    try {
+      const now = Date.UTC(2026, 11, 10, 12);
+      const day = 86400000;
+      const input = {
+        plan: 'pro',
+        period_start_ms: Date.UTC(2026, 11, 1),
+        period_end_ms: Date.UTC(2027, 0, 1),
+        org_scope: 'org',
+        project_ref: 'project',
+        policy_version: 1,
+        rate_card_version: 1,
+        rates_confirmed: true,
+        budget_usd: 5,
+        enforcement: 'warn_only',
+        overage_consent: true,
+        c2c_enabled: false,
+        c2c_consent: false,
+      };
+      expect((await updateNrfCloudSettings(db, 'owner', input, 0, now)).ok).toBe(true);
+      sqlite.exec(
+        "UPDATE nrf_cloud_plan_meters SET monthly_cap=10 WHERE plan='pro' AND meter_key='wifi_cell_request'",
+      );
+      const grants: Array<{ deviceId: string; grantId: string }> = [];
+      for (let i = 0; i < 7; i++) {
+        const deviceId = i === 0 ? 'device' : `device-${i}`;
+        if (i > 0)
+          sqlite
+            .prepare(
+              "INSERT INTO devices(id,owner_id,name,token_hash,created_at_ms) VALUES(?,?,'test',?,0)",
+            )
+            .run(deviceId, 'owner', `hash-${i}`);
+        const issued = await issueNrfCloudGrant(db, 'owner', deviceId, 'groundfix', now);
+        if (!issued.ok) throw new Error('grant missing');
+        grants.push({ deviceId, grantId: issued.grant.grant_id });
+      }
+      const insertAttempt = (id: number, createdAt: number, status: string) =>
+        sqlite
+          .prepare(
+            `INSERT INTO nrf_cloud_usage_attempts
+              (attempt_id,owner_id,device_id,grant_id,request_id,meter_key,rate_micro_usd,estimated_micro_usd,status,created_at_ms,updated_at_ms)
+             VALUES(?,?,?,?,?,'wifi_cell_request',2000,2000,?,?,?)`,
+          )
+          .run(
+            `a-${id}`,
+            'owner',
+            grants[id].deviceId,
+            grants[id].grantId,
+            `r-${id}`,
+            status,
+            createdAt,
+            createdAt,
+          );
+      for (let i = 0; i < 6; i++)
+        insertAttempt(i, now - (i + 1) * 1000, i < 3 ? 'succeeded' : 'failed');
+      insertAttempt(6, now - 2 * day, 'failed');
+
+      const spikes = await getNrfCloudUsageSpikes(db, 'owner', now);
+      expect(spikes).toMatchObject([
+        {
+          meter_key: 'wifi_cell_request',
+          count: 6,
+          baseline_count: 1 / (7 * 24),
+          ratio: 1008,
+          threshold_count: 5,
+        },
+      ]);
+      const overview = await getNrfCloudUsageOverview(db, 'owner', now);
+      expect(overview.meters.find((meter) => meter.key === 'wifi_cell_request')).toMatchObject({
+        attempted: 7,
+        succeeded: 3,
+        success_rate_pct: (3 / 7) * 100,
+      });
+      expect(overview.analytics.cap_forecasts).toContainEqual({
+        meter_key: 'wifi_cell_request',
+        current_count: 7,
+        monthly_cap: 10,
+        average_daily_usage: 7 / 9.5,
+        estimated_exhaustion_at_ms: now + Math.ceil((3 / (7 / 9.5)) * day),
+      });
+      expect(overview.alerts).toContain('usage_spike');
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('rejects new reservations at grant expiry but keeps existing requests idempotent and reconcilable', async () => {
     const { sqlite, db } = dbFixture();
     try {

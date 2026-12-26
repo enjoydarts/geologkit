@@ -21,11 +21,12 @@ The unit/integration suite executes the actual OAuth provider and MCP SDK with i
 
 The following tools use the same stored data as the owner's dashboard and require `geologkit:read`.
 
-| Tool                        | Scope and data                                                                                                                                                                     |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `get_location_usage`        | Per device and UTC interval up to 31 days. Successful fixes, accuracy, daily totals and assistance request counts. Older records can lack a resolved Wi-Fi, SCELL or MCELL method. |
-| `get_nrf_cloud_usage`       | Organisation-wide overview for the configured billing period, including meter counts, budget, alerts and estimated costs.                                                          |
-| `get_nrf_cloud_daily_usage` | Organisation-wide request counts and estimated costs for UTC days overlapping the requested interval, up to 366 days, with optional meter filtering and pagination.                |
+| Tool                        | Scope and data                                                                                                                                                                       |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `get_location_usage`        | Per device and UTC interval up to 31 days. Successful fixes, accuracy, daily totals and cloud request success rates. Older records can lack a resolved Wi-Fi, SCELL or MCELL method. |
+| `get_nrf_cloud_usage`       | Organisation-wide overview for the configured billing period, including meter success rates, budget, cost forecast, planning cap projections and hourly spikes.                      |
+| `get_battery_estimate`      | One device, last 12 hours. Returns estimated hours to 5% charge, quality, reason codes and observed moving and stationary discharge rates in percentage points per hour.             |
+| `get_nrf_cloud_daily_usage` | Organisation-wide request counts and estimated costs for UTC days overlapping the requested interval, up to 366 days, with optional meter filtering and pagination.                  |
 
 Cloud metrics are from GeoLogKit's request ledger and configured rates. Billing estimates and forecasts are separate from provider-confirmed invoice charges. Use the device-level location tool when comparing individual devices, and the owner-wide cloud tools when analysing the shared budget.
 

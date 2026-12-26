@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { getDevicePowerEstimate } from './routes';
 import { date, payloadData, point, accurateFix, movementSegments } from './mcp-location';
 import { locationAggregate } from './mcp-location-rollup';
 import { readTerrain } from './mcp-terrain';
@@ -64,6 +65,7 @@ const comparisonInput = z
   })
   .refine((v) => new Set(v.run_ids).size === v.run_ids.length, 'duplicate run IDs');
 const locationCloudSchema = z.object({
+  success_rate_pct: z.number().nullable(),
   attempted: z.number(),
   succeeded: z.number(),
   uncertain: z.number(),
@@ -173,6 +175,7 @@ export const mcpToolSchemas = {
   get_environment_summary: envInput,
   get_network_quality: envInput,
   get_power_summary: envInput,
+  get_battery_estimate: z.strictObject({ device_id: deviceId }),
   get_visited_places: range.extend({ cursor: z.string().max(512).optional() }),
   get_movement_statistics: envInput,
   get_data_quality: range,
@@ -196,6 +199,7 @@ export const mcpToolScopes: Record<McpToolName, 'read' | 'precise'> = {
   get_environment_summary: 'read',
   get_network_quality: 'read',
   get_power_summary: 'read',
+  get_battery_estimate: 'read',
   get_visited_places: 'precise',
   get_movement_statistics: 'read',
   get_data_quality: 'read',
@@ -303,6 +307,48 @@ export const mcpToolOutputSchemas: Record<McpToolName, z.ZodType> = {
     pmic_sampling_assignment: z.literal('health_record_observation_time'),
     missing: missingSchema,
   }),
+  get_battery_estimate: z.object({
+    device_id: z.string(),
+    as_of_ms: z.number(),
+    current: z
+      .object({
+        soc_pct: z.number().nullable(),
+        power_source: z.string(),
+        charging_state: z.string(),
+        fresh: z.boolean(),
+        observed_at_ms: z.number().nullable(),
+      })
+      .nullable(),
+    estimate: z.object({
+      remaining_hours: z.number().nullable(),
+      range_low_hours: z.number().nullable(),
+      range_high_hours: z.number().nullable(),
+      discharge_pct_per_hour: z.number().nullable(),
+      reserve_soc_pct: z.number(),
+      method: z.string(),
+      quality: z.string(),
+      reason_codes: z.array(z.string()),
+      window: z.object({
+        from_ms: z.number().nullable(),
+        to_ms: z.number().nullable(),
+        duration_s: z.number().nullable(),
+        sample_count: z.number(),
+        coverage_ratio: z.number().nullable(),
+        mode: z.string().nullable(),
+      }),
+      movement_breakdown: z.array(
+        z.object({
+          state: z.enum(['moving', 'stationary']),
+          sample_count: z.number(),
+          duration_s: z.number(),
+          soc_drop_pct: z.number().nullable(),
+          discharge_pct_per_hour: z.number().nullable(),
+          eligible_intervals: z.number(),
+        }),
+      ),
+      movement_unclassified_sample_count: z.number(),
+    }),
+  }),
   get_visited_places: z.object({
     device_id: z.string(),
     period: z.object({ from: z.string().nullable(), to: z.string().nullable() }),
@@ -402,6 +448,7 @@ export const mcpToolOutputSchemas: Record<McpToolName, z.ZodType> = {
         rate_usd: z.number(),
         attempted: z.number(),
         succeeded: z.number(),
+        success_rate_pct: z.number().nullable(),
         failed: z.number(),
         uncertain: z.number(),
         reserved: z.number(),
@@ -410,6 +457,28 @@ export const mcpToolOutputSchemas: Record<McpToolName, z.ZodType> = {
         day_cap: z.number(),
       }),
     ),
+    analytics: z.object({
+      cap_forecasts: z.array(
+        z.object({
+          meter_key: z.string(),
+          current_count: z.number(),
+          monthly_cap: z.number(),
+          average_daily_usage: z.number().nullable(),
+          estimated_exhaustion_at_ms: z.number().nullable(),
+        }),
+      ),
+      spikes: z.array(
+        z.object({
+          meter_key: z.string(),
+          window_start_ms: z.number(),
+          window_end_ms: z.number(),
+          count: z.number(),
+          threshold_count: z.number(),
+          baseline_count: z.number(),
+          ratio: z.number().nullable(),
+        }),
+      ),
+    }),
     alerts: z.array(z.string()),
     rates_confirmed: z.boolean(),
     updated_at_ms: z.number().nullable(),
@@ -642,6 +711,7 @@ export async function executeMcpTool(
       status: overview.status,
       estimate: overview.estimate,
       meters: overview.meters,
+      analytics: overview.analytics,
       alerts: overview.alerts,
       rates_confirmed: overview.rates_confirmed,
       updated_at_ms: overview.updated_at_ms,
@@ -671,6 +741,13 @@ export async function executeMcpTool(
   }
   const id = args.device_id as string;
   if (!(await owned(db, ownerId, id))) throw Error('device_unavailable');
+  if (name === 'get_battery_estimate') {
+    const now = Date.now();
+    return {
+      device_id: id,
+      ...(await getDevicePowerEstimate(db, id, now - 12 * 3600000, now, now)),
+    };
+  }
   if (name === 'get_nrf_cloud_device_status') return getNrfCloudShadow(db, ownerId, id);
   if (name === 'get_location_usage')
     return {

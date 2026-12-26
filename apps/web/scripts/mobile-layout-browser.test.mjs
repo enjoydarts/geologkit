@@ -274,6 +274,29 @@ const api = createServer(async (req, res) => {
         battery_current_ma: { count: 6, min: 1, max: 31, average: 18 },
       },
     ]);
+  else if (p.endsWith('/power/estimate'))
+    value = {
+      current: {
+        soc_pct: 77,
+        fresh: true,
+        power_source: 'battery',
+        charging_state: 'not_charging',
+      },
+      estimate: {
+        remaining_hours: 60,
+        reserve_soc_pct: 5,
+        quality: 'medium',
+        movement_breakdown: [
+          { state: 'moving', sample_count: 10, duration_s: 3600, discharge_pct_per_hour: 2.15 },
+          {
+            state: 'stationary',
+            sample_count: 30,
+            duration_s: 14400,
+            discharge_pct_per_hour: 0.45,
+          },
+        ],
+      },
+    };
   else if (p.endsWith('/power/modes'))
     value = {
       records: [
@@ -371,7 +394,29 @@ const api = createServer(async (req, res) => {
         remaining_usd: 4.7,
         reserved_usd: 0.1,
       },
-      meters: [meter],
+      meters: [{ ...meter, success_rate_pct: (100 * meter.succeeded) / meter.attempted }],
+      analytics: {
+        cap_forecasts: [
+          {
+            meter_key: meter.key,
+            current_count: 300,
+            monthly_cap: 1000,
+            average_daily_usage: 50,
+            estimated_exhaustion_at_ms: day + 14 * 86400000,
+          },
+        ],
+        spikes: [
+          {
+            meter_key: meter.key,
+            count: 6,
+            baseline_count: 0,
+            ratio: null,
+            threshold_count: 5,
+            window_start_ms: now - 3600000,
+            window_end_ms: now,
+          },
+        ],
+      },
       alerts: ['budget_50_percent'],
       updated_at_ms: now,
     };
@@ -569,6 +614,17 @@ try {
       assert.match(rendered, /低頻度 20/, 'Power shows low-frequency sample count');
     }
     if (route === '/usage') {
+      assert.doesNotMatch(rendered, /利用枠の予約額|期限切れを含む|Freeプランの無料枠|null倍|NaN/);
+      assert.match(rendered, /2\.5\s*日/);
+      assert.match(rendered, /2\.15\s*%/);
+      assert.match(rendered, /0\.45\s*%/);
+      assert.match(rendered, /直近1時間/);
+      assert.match(rendered, /月末予測/);
+      assert.match(rendered, /月間目安の到達予測/);
+      assert.match(rendered, /300回/);
+      assert.match(rendered, /88%/);
+      assert.match(rendered, /90%/);
+      assert.equal(await page.locator('.daily-bar-stack').count(), 1);
       const meterTable = page
         .locator('section')
         .filter({ has: page.getByRole('heading', { name: expected, exact: true }) })

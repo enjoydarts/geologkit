@@ -10,6 +10,12 @@ Budget scope is the provider organization and billing period. USD values are rep
 
 The table contains configurable planning values, not provider entitlements or guaranteed prices. Verify current plan allowances, fees, other meters and external usage against the provider account before enabling requests. The 15-minute ground-fix cooldown applies to both profiles. Trial traffic, low-battery protection and the underlying cellular quota remain independent constraints.
 
+## Reading the dashboard
+
+The period-end cost forecast scales recorded variable costs by the elapsed share of the billing period after seven days. It adds the current device fees once and applies the monthly minimum. Planning cap dates use average attempts per day after the first 24 hours. A missing date can mean the cap has already been reached, there is too little history, or the projection falls outside the period. Check the attempt count against the cap first.
+
+Request success rates divide recorded successes by all attempts, including pending or uncertain outcomes. Zero attempts yield an unknown rate. A successful assistance download does not establish that GNSS subsequently obtained a fix. Ground Fix requests share one meter. Device records identify the returned Wi-Fi or cellular method when available. Daily buckets use UTC.
+
 ## Reservation and outcomes
 
 - Evaluate entitlement, active billing period, current rate card, total cap, meter cap and remaining cost in the same atomic reservation. Concurrent calls must compete against the same balance.
@@ -30,3 +36,6 @@ The legacy nRF Cloud `GET /v1/account/usage` endpoint is deprecated and has no r
 ## Email alerts
 
 Configure email alerts at the thresholds appropriate for your deployment. Deduplicate notification delivery by organization, billing period, meter and threshold. Usage-based monetary warnings have a distinct notification key so that a previous reservation-based warning cannot suppress a later usage-based warning. Keep sender credentials and recipient configuration outside source control. A provider timeout is an uncertain delivery and must not trigger uncontrolled duplicate notifications. No coordinates or credentials should appear in alert emails.
+
+
+An hourly spike requires at least five attempts for one meter and at least three times its mean hourly count over the preceding seven days. The comparison excludes the latest hour and includes hours with no requests. The dashboard shows active spikes. Verified plans with email configured and the 100% threshold enabled also send one spike notification per meter per UTC day at most. This warning does not change device permissions.

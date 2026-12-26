@@ -204,6 +204,7 @@ describe('location usage aggregation', () => {
 
       const usage = await getLocationUsage(db, 'owner', 'device', { from, to });
       expect(usage.cloud.groundfix).toEqual({
+        success_rate_pct: 25,
         attempted: 4,
         succeeded: 1,
         uncertain: 1,
@@ -212,6 +213,7 @@ describe('location usage aggregation', () => {
         reconciled: 1,
       });
       expect(usage.cloud.agnss_pgnss).toEqual({
+        success_rate_pct: 50,
         attempted: 2,
         succeeded: 1,
         uncertain: 0,

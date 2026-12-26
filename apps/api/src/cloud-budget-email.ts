@@ -106,6 +106,16 @@ function date(value: number): string {
 }
 
 function emailContent(alert: CloudBudgetThreshold) {
+  if (alert.kind === 'count' && alert.meterKey.startsWith('spike_')) {
+    const subject = 'GeoLogKit: nRF Cloudのリクエストが急増しました';
+    const detail = `${alert.meterKey.slice(6)} の試行が直近1時間で${alert.count}回に達しました。今回の検知基準は${alert.cap}回です。`;
+    const guidance = '「クラウド使用量」でリクエストの成功率と日別の推移を確認してください。';
+    return {
+      subject,
+      text: [detail, guidance].join('\n'),
+      html: `<p>${detail}</p><p>${guidance}</p>`,
+    };
+  }
   const pct = alert.thresholdPct;
   const status = pct >= 100 ? '到達または超過しました' : `約${pct}%に達しました`;
   const period = `${date(alert.periodStartMs)} – ${date(alert.periodEndMs)}`;

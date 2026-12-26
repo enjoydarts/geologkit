@@ -24,7 +24,8 @@ type CloudTotal = {
   pending: number;
   reconciled: number;
 };
-const zeroCloud = (): CloudTotal => ({
+const zeroCloud = () => ({
+  success_rate_pct: null,
   attempted: 0,
   succeeded: 0,
   uncertain: 0,
@@ -118,6 +119,7 @@ export async function getLocationUsage(
     return row
       ? {
           attempted: row.attempted,
+          success_rate_pct: row.attempted > 0 ? (row.succeeded / row.attempted) * 100 : null,
           succeeded: row.succeeded,
           uncertain: row.uncertain,
           failed: row.failed,

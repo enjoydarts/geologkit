@@ -91,6 +91,27 @@ describe('owner cloud budget notifications', () => {
     });
   });
 
+  it('deduplicates hourly spikes independently of the daily count alert', async () => {
+    usage.overview.mockResolvedValue({
+      ...verifiedOverview,
+      analytics: { spikes: [{ meter_key: 'wifi_cell_request', count: 8, threshold_count: 6 }] },
+    });
+    const email = fakeEmail();
+    const env = {
+      ...fakeDb(),
+      ...email,
+      ALERT_FROM: 'alerts@example.test',
+      ALERT_TO: 'owner@example.test',
+    };
+    await notifyOwnerCloudBudget(env, 'owner-1', now);
+    await notifyOwnerCloudBudget(env, 'owner-1', now + 60_000);
+    const spikes = email.messages.filter((m) => m.subject.includes('急増'));
+    expect(spikes).toHaveLength(1);
+    expect(spikes[0]?.text).toContain('直近1時間で8回');
+    expect(spikes[0]?.text).toContain('検知基準は6回');
+    expect(email.messages).toHaveLength(4);
+  });
+
   it('sends default 100% alerts for projected budget, monthly cap and daily cap', async () => {
     const db = fakeDb();
     const email = fakeEmail();

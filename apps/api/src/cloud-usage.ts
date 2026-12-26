@@ -685,11 +685,13 @@ export async function getNrfCloudUsageOverview(db: CloudDb, ownerId: string, now
     .first<{ rate_micro_usd: number }>();
   const meters = rates.results.map((rate: any) => {
     const counted = usageByMeter.get(rate.meter_key) ?? {};
+    const attempted = counted.attempted ?? 0;
     return {
       key: rate.meter_key,
       rate_usd: usd(rate.rate_micro_usd),
-      attempted: counted.attempted ?? 0,
+      attempted,
       succeeded: counted.succeeded ?? 0,
+      success_rate_pct: attempted > 0 ? ((counted.succeeded ?? 0) / attempted) * 100 : null,
       failed: counted.failed ?? 0,
       uncertain: counted.uncertain ?? 0,
       reserved: counted.reserved ?? 0,
@@ -728,6 +730,27 @@ export async function getNrfCloudUsageOverview(db: CloudDb, ownerId: string, now
     elapsedDays >= 7 && periodDays > elapsedDays
       ? Math.max(minCost, activeCost + Math.round((variableEstimate * periodDays) / elapsedDays))
       : null;
+  const capForecasts = meters
+    .filter((meter) => meter.cap > 0 && elapsedDays < periodDays)
+    .map((meter) => {
+      const averageDailyUsage = elapsedDays >= 1 ? meter.attempted / elapsedDays : null;
+      const remaining = Math.max(0, meter.cap - meter.attempted);
+      const exhaustionAt =
+        meter.attempted < meter.cap && averageDailyUsage && averageDailyUsage > 0
+          ? now + Math.ceil((remaining / averageDailyUsage) * 86400000)
+          : null;
+      return {
+        meter_key: meter.key,
+        current_count: meter.attempted,
+        monthly_cap: meter.cap,
+        average_daily_usage: averageDailyUsage,
+        estimated_exhaustion_at_ms:
+          exhaustionAt !== null && exhaustionAt < (settings?.period_end_ms ?? 0)
+            ? exhaustionAt
+            : null,
+      };
+    });
+  const spikes = await getNrfCloudUsageSpikes(db, ownerId, now);
   const blocked = settingDto.blocked_reason;
   const alerts: string[] = [];
   if (blocked) alerts.push(blocked);
@@ -761,12 +784,48 @@ export async function getNrfCloudUsageOverview(db: CloudDb, ownerId: string, now
       actual_usd: null,
       forecast_usd: !settingDto.rates_confirmed || forecast === null ? null : usd(forecast),
     },
+    analytics: { cap_forecasts: capForecasts, spikes },
     meters,
-    alerts: [...new Set(alerts)],
+    alerts: [...new Set([...alerts, ...(spikes.length ? ['usage_spike'] : [])])],
     rates_confirmed: settingDto.rates_confirmed,
     updated_at_ms: settings?.updated_at_ms ?? null,
     enforcement: settings?.enforcement ?? 'hard_stop',
   };
+}
+
+/** Detect a short-term increase against the preceding seven-day hourly average. */
+export async function getNrfCloudUsageSpikes(db: CloudDb, ownerId: string, now = Date.now()) {
+  const hourMs = 60 * 60 * 1000;
+  const currentStart = now - hourMs;
+  const baselineStart = currentStart - 7 * 24 * hourMs;
+  const rows = await db
+    .prepare(
+      `SELECT meter_key,
+        SUM(CASE WHEN created_at_ms>=? THEN 1 ELSE 0 END) AS current_count,
+        SUM(CASE WHEN created_at_ms<? THEN 1 ELSE 0 END) AS baseline_count
+       FROM nrf_cloud_usage_attempts
+       WHERE owner_id=? AND created_at_ms>=? AND created_at_ms<?
+       GROUP BY meter_key`,
+    )
+    .bind(currentStart, currentStart, ownerId, baselineStart, now)
+    .all<{ meter_key: string; current_count: number; baseline_count: number }>();
+  return rows.results
+    .map((row) => {
+      const count = row.current_count ?? 0;
+      const baselineCount = (row.baseline_count ?? 0) / (7 * 24);
+      const thresholdCount = Math.max(5, Math.ceil(baselineCount * 3));
+      return {
+        meter_key: row.meter_key,
+        window_start_ms: currentStart,
+        window_end_ms: now,
+        count,
+        baseline_count: baselineCount,
+        ratio: baselineCount > 0 ? count / baselineCount : null,
+        threshold_count: thresholdCount,
+      };
+    })
+    .filter((spike) => spike.count >= spike.threshold_count)
+    .sort((a, b) => (b.ratio ?? 0) - (a.ratio ?? 0) || a.meter_key.localeCompare(b.meter_key));
 }
 
 export async function getNrfCloudDailyUsage(

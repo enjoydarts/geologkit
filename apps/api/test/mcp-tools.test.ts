@@ -83,7 +83,7 @@ function fixture() {
 
 describe('MCP data tools', () => {
   it('defines a schema and output contract for every read tool', () => {
-    expect(Object.keys(mcpToolSchemas)).toHaveLength(20);
+    expect(Object.keys(mcpToolSchemas)).toHaveLength(21);
     expect(Object.keys(mcpToolOutputSchemas)).toEqual(Object.keys(mcpToolSchemas));
     expect(
       mcpToolSchemas.get_trip_summary.safeParse({
@@ -127,6 +127,8 @@ describe('MCP data tools', () => {
     expect(overview).toMatchObject({
       status: { usage_known: false },
       estimate: { actual_usd: null },
+      analytics: { cap_forecasts: [], spikes: [] },
+      meters: expect.arrayContaining([expect.objectContaining({ success_rate_pct: null })]),
     });
     const dailyFrom = new Date(Math.floor(base / 86400000) * 86400000).toISOString();
     const dailyTo = new Date(Math.floor(base / 86400000) * 86400000 + 2 * 86400000).toISOString();
@@ -186,6 +188,43 @@ describe('MCP data tools', () => {
       mcpToolSchemas.get_nrf_cloud_daily_usage.safeParse({ ...dailyInput, meter: 'invalid' })
         .success,
     ).toBe(false);
+  });
+
+  it('returns a usable battery estimate and excludes transitions from state rates', async () => {
+    const { db, record } = fixture();
+    const end = Date.now() - 60000;
+    for (let i = 0; i <= 7; i++) {
+      record(device, 'health', end - (7 - i) * 3600000, {
+        power: {
+          soc_pct: 90 - i,
+          soc_quality: 'estimated',
+          power_source: 'battery',
+          charging_state: 'not_charging',
+          elapsed_battery_only_s: 3600,
+          effective_mode: i < 4 ? 'walking' : 'stationary',
+        },
+      });
+    }
+    const result = mcpToolOutputSchemas.get_battery_estimate.parse(
+      await executeMcpTool(db, 'owner', 'get_battery_estimate', { device_id: device }),
+    );
+    expect(result.estimate.remaining_hours).toBe(78);
+    expect(result.estimate.movement_breakdown).toMatchObject([
+      { state: 'moving', duration_s: 10800, discharge_pct_per_hour: 1 },
+      { state: 'stationary', duration_s: 10800, discharge_pct_per_hour: 1 },
+    ]);
+    expect(result.estimate.window).not.toHaveProperty('boot_id');
+  });
+
+  it('reports unavailable runtime explicitly and rejects access to other devices', async () => {
+    const { db } = fixture();
+    const result = mcpToolOutputSchemas.get_battery_estimate.parse(
+      await executeMcpTool(db, 'owner', 'get_battery_estimate', { device_id: device }),
+    );
+    expect(result.estimate).toMatchObject({ remaining_hours: null, quality: 'unavailable' });
+    await expect(
+      executeMcpTool(db, 'owner', 'get_battery_estimate', { device_id: other }),
+    ).rejects.toThrow('device_unavailable');
   });
 
   it('keeps usage queries scoped to the authenticated owner', async () => {

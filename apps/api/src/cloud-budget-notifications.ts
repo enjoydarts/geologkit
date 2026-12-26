@@ -129,6 +129,27 @@ export async function notifyOwnerCloudBudget(
 
     const dayStartMs = Math.floor(now / DAY_MS) * DAY_MS;
     const dayEndMs = dayStartMs + DAY_MS;
+    // Keep spike claims separate from daily planning limits for the same meter.
+    for (const spike of overview.analytics?.spikes ?? []) {
+      results.push(
+        await sendCloudBudgetThresholdEmail(
+          env,
+          {
+            ownerId,
+            orgScope,
+            periodStartMs: dayStartMs,
+            periodEndMs: dayEndMs,
+            meterKey: `spike_${spike.meter_key}`,
+            thresholdPct: 100,
+            kind: 'count',
+            count: spike.count,
+            cap: spike.threshold_count,
+            unit: 'requests',
+          },
+          now,
+        ),
+      );
+    }
     const daily = await getNrfCloudDailyUsage(
       env.DB,
       ownerId,

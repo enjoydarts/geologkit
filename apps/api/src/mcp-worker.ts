@@ -38,6 +38,8 @@ const descriptions: Record<McpToolName, string> = {
   get_elevation_profile: 'Measured altitude series, reference datum, ascent and descent.',
   get_environment_summary: 'Environmental sensor aggregates including temperature and humidity.',
   get_network_quality: 'Measured radio signal quality and available transmission evidence.',
+  get_battery_estimate:
+    'Current remaining runtime to 5% charge and observed discharge by motion state for one owned device. Check quality and reason codes before using estimates.',
   get_power_summary: 'Battery and charging observations and available consumption metrics.',
   get_visited_places: 'Estimated dwell places from measured positions.',
   get_movement_statistics: 'Movement statistics for a bounded period.',
@@ -55,7 +57,7 @@ const descriptions: Record<McpToolName, string> = {
   get_location_usage:
     'Count recorded GNSS, Wi-Fi, SCELL and MCELL location methods and related nRF Cloud request ledger totals for one owned device; UTC range up to 31 days. It reads stored data only.',
   get_nrf_cloud_usage:
-    'Current owner scoped nRF Cloud usage overview, budget, counters and alerts. Dollar values are GeoLogKit ledger and configured rate estimates; actual provider usage is not known here and no Cloud API is called. Private organization and project references are omitted.',
+    'Current owner scoped nRF Cloud usage overview, budget, period-end forecast, planning cap projections, request success rates and hourly spikes. Pro caps are local planning targets. Reservations do not represent charges. Dollar values are GeoLogKit ledger and configured rate estimates; actual provider usage is not known here and no Cloud API is called. Private organization and project references are omitted.',
   get_nrf_cloud_daily_usage:
     'Paged owner scoped nRF Cloud daily usage ledger for a UTC range up to 366 days. Rows are UTC day buckets; requested bounds are rounded to UTC day boundaries by the service. Estimated dollars come from GeoLogKit ledger rates, not authoritative provider billing. No Cloud API is called.',
 };

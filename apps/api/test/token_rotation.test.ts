@@ -1129,6 +1129,26 @@ describe('telemetry ingestion against SQLite', () => {
           expect.objectContaining({ mode: 'stationary', sample_count: 3, duration_s: 20 * 60 }),
         ]),
       );
+      expect(result.estimate.movement_breakdown).toMatchObject([
+        {
+          state: 'moving',
+          sample_count: 5,
+          duration_s: 60 * 60,
+          soc_drop_pct: 1.5,
+          eligible_intervals: 3,
+        },
+        {
+          state: 'stationary',
+          sample_count: 7,
+          duration_s: 200 * 60,
+          eligible_intervals: 5,
+        },
+      ]);
+      expect(result.estimate.movement_breakdown[0].discharge_pct_per_hour).toBeCloseTo(1.5);
+      expect(result.estimate.movement_breakdown[1].soc_drop_pct).toBeCloseTo(0.7);
+      expect(result.estimate.movement_breakdown[1].discharge_pct_per_hour).toBeCloseTo(
+        0.7 / (200 / 60),
+      );
       vi.setSystemTime(now + 16 * 60_000);
       const stale = await getEstimate();
       expect(stale.current.fresh).toBe(false);

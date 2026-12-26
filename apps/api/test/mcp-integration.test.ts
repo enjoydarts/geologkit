@@ -244,6 +244,7 @@ describe('MCP OAuth and Streamable HTTP integration', () => {
       get_elevation_profile: { device_id: ownerDevice, from: start, to: end },
       get_environment_summary: { device_id: ownerDevice, from: start, to: end, bucket: 'hour' },
       get_network_quality: { device_id: ownerDevice, from: start, to: end, bucket: 'hour' },
+      get_battery_estimate: { device_id: ownerDevice },
       get_power_summary: { device_id: ownerDevice, from: start, to: end, bucket: 'hour' },
       get_visited_places: { device_id: ownerDevice, from: start, to: end },
       get_movement_statistics: { device_id: ownerDevice, from: start, to: end, bucket: 'hour' },
@@ -279,13 +280,14 @@ describe('MCP OAuth and Streamable HTTP integration', () => {
     }
   });
 
-  it('allows all three usage tools with read scope and rejects foreign device usage', async () => {
+  it('allows usage and battery tools with read scope and rejects foreign device usage', async () => {
     const f = fixture();
     const { token } = await authorize(f, false);
     const from = new Date(Date.now() - 60_000).toISOString();
     const to = new Date(Date.now() + 60_000).toISOString();
     for (const [name, args] of [
       ['get_location_usage', { device_id: ownerDevice, from, to }],
+      ['get_battery_estimate', { device_id: ownerDevice }],
       ['get_nrf_cloud_usage', {}],
       ['get_nrf_cloud_daily_usage', { from, to, meter: 'agnss_pgnss_request', limit: 5 }],
     ] as const) {

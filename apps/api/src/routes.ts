@@ -802,28 +802,40 @@ function estimatePower(
       : null;
   const rate = modes.length > 1 ? mixedRate : robustSlope;
   const medianRate = rate !== null && rate > 0 ? rate : null;
-  const modeBreakdown = modes.map((mode) => {
-    const points = candidate.filter((point) => point.mode === mode);
+  const movingModes = new Set(['normal_moving', 'walking', 'cycling', 'vehicle', 'eco_moving']);
+  const stationaryModes = new Set(['stationary', 'long_stationary']);
+  // Only count an interval when both endpoints belong to the same group.
+  const profile = (isState: (mode: string) => boolean) => {
+    const points = candidate.filter((point) => isState(point.mode));
     let durationMs = 0;
     let dischargePct = 0;
     let eligibleIntervals = 0;
     for (let i = 1; i < candidate.length; ++i) {
-      if (candidate[i - 1]!.mode === mode && candidate[i]!.mode === mode) {
-        durationMs += candidate[i]!.time - candidate[i - 1]!.time;
-        dischargePct += candidate[i - 1]!.soc - candidate[i]!.soc;
+      const previous = candidate[i - 1]!;
+      const current = candidate[i]!;
+      if (isState(previous.mode) && isState(current.mode)) {
+        durationMs += current.time - previous.time;
+        dischargePct += previous.soc - current.soc;
         eligibleIntervals += 1;
       }
     }
     const hours = durationMs / 3600000;
     return {
-      mode,
       sample_count: points.length,
       duration_s: durationMs / 1000,
-      soc_drop_pct: eligibleIntervals > 0 ? dischargePct : null,
+      soc_drop_pct: eligibleIntervals ? dischargePct : null,
       discharge_pct_per_hour: hours > 0 && dischargePct > 0 ? dischargePct / hours : null,
       eligible_intervals: eligibleIntervals,
     };
-  });
+  };
+  const modeBreakdown = modes.map((mode) => ({ mode, ...profile((value) => value === mode) }));
+  const movementBreakdown = [
+    { state: 'moving', ...profile((mode) => movingModes.has(mode)) },
+    { state: 'stationary', ...profile((mode) => stationaryModes.has(mode)) },
+  ];
+  const movementUnclassifiedSampleCount = candidate.filter(
+    (point) => !movingModes.has(point.mode) && !stationaryModes.has(point.mode),
+  ).length;
   const transitionDurationS = Math.max(
     0,
     spanMs / 1000 - modeBreakdown.reduce((sum, point) => sum + point.duration_s, 0),
@@ -874,6 +886,8 @@ function estimatePower(
         mode: estimateMode,
       },
       mode_breakdown: modeBreakdown,
+      movement_breakdown: movementBreakdown,
+      movement_unclassified_sample_count: movementUnclassifiedSampleCount,
       transition_duration_s: transitionDurationS,
     };
   } else {
@@ -910,6 +924,8 @@ function estimatePower(
         mode: estimateMode,
       },
       mode_breakdown: modeBreakdown,
+      movement_breakdown: movementBreakdown,
+      movement_unclassified_sample_count: movementUnclassifiedSampleCount,
       transition_duration_s: transitionDurationS,
       profile_assumption: 'future operation follows the observed mode mixture and cadence',
     };
@@ -927,6 +943,24 @@ function estimatePower(
       : null,
     estimate,
   };
+}
+
+export async function getDevicePowerEstimate(
+  db: D1Database,
+  deviceId: string,
+  from: number,
+  to: number,
+  now: number,
+  reserveSoc = 5,
+) {
+  const rows = await db
+    .prepare(
+      "SELECT record_id,observed_at_ms,received_at_ms,boot_id,payload_json FROM telemetry_records WHERE device_id=? AND kind='health' AND observed_at_ms>=? AND observed_at_ms<? ORDER BY observed_at_ms,record_id LIMIT ?",
+    )
+    .bind(deviceId, from, to, POWER_MAX_POINTS + 1)
+    .all<PowerPoint>();
+  if (rows.results.length > POWER_MAX_POINTS) throw Error('estimate_sample_limit');
+  return estimatePower(rows.results, from, to, now, reserveSoc);
 }
 
 ownerRoutes.get('/api/devices/:id/power', async (c) => {
@@ -1184,13 +1218,13 @@ ownerRoutes.get('/api/devices/:id/power/estimate', async (c) => {
     reserveSoc > 20
   )
     return err(c, 422, 'invalid_estimate_range');
-  const rows = await c.env.DB.prepare(
-    "SELECT record_id,observed_at_ms,received_at_ms,boot_id,payload_json FROM telemetry_records WHERE device_id=? AND kind='health' AND observed_at_ms>=? AND observed_at_ms<? ORDER BY observed_at_ms,record_id LIMIT ?",
-  )
-    .bind(id, from, to, POWER_MAX_POINTS + 1)
-    .all<PowerPoint>();
-  if (rows.results.length > POWER_MAX_POINTS) return err(c, 422, 'estimate_sample_limit');
-  return c.json(estimatePower(rows.results, from, to, now, reserveSoc));
+  try {
+    return c.json(await getDevicePowerEstimate(c.env.DB, id, from, to, now, reserveSoc));
+  } catch (cause) {
+    if (cause instanceof Error && cause.message === 'estimate_sample_limit')
+      return err(c, 422, 'estimate_sample_limit');
+    throw cause;
+  }
 });
 
 ownerRoutes.get('/api/devices/:id/rollups', async (c) => {
